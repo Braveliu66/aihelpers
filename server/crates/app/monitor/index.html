@@ -14,6 +14,7 @@
     <a href="#overview"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>运行概览</a>
     <a href="#sources"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="9" ry="3.5"/><path d="M3 6v12c0 5 18 5 18 0V6M3 12c0 5 18 5 18 0"/></svg>采集来源</a>
     <a href="#events"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6M9 12h6M9 16h4"/></svg>请求记录</a>
+    <a href="#admin"><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6q0 6-8 10-8-4-8-10V6zM8 12l3 3 5-6"/></svg>采集管理</a>
   </nav>
   <div class="foot"><span id="runtime">本机服务</span><small id="version">连接中</small></div>
 </aside>
@@ -22,6 +23,32 @@
 <div class="tools"><span id="updated" aria-live="polite"></span>
 <button id="pause">暂停更新</button><button id="refresh"><svg viewBox="0 0 24 24"><path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-15-3m-1 5a8 8 0 0 0 15 3"/></svg>刷新</button></div></header>
 <p id="warning" role="alert" hidden></p>
+<div id="admin" hidden>
+<section id="unlock" class="panel">
+<h2>管理员验证</h2>
+<p>输入电脑上 <code>.local/admin.token</code> 中的本地管理密钥。密钥仅在本页使用，刷新页面后需要重新验证。</p>
+<form id="unlockForm" class="line"><input id="secret" type="password" placeholder="本地管理密钥" aria-label="本地管理密钥" required autocomplete="off"><button class="primary">进入管理</button></form>
+</section>
+<p id="adminMessage" role="status"></p>
+<div id="private" hidden>
+<section class="panel">
+<div class="line"><h2>公开列表预览</h2><span class="pill green">仅本机管理员</span><button id="lock">退出管理</button></div>
+<p>来自公开列表页。预览结果只在内存中保留约 30 分钟，不写入校园库，不发送给手机。点击标题可在新窗口打开学校原文。</p>
+<div class="line"><select id="channel" aria-label="预览栏目"><option value="notices">通知公告</option><option value="lectures">学术讲座</option></select><span id="previewTime"></span><button id="clearPreview">清空两栏预览</button></div>
+<div id="previewItems"></div>
+<details><summary>从本地公开列表 HTML 更新当前栏目</summary><p>只选择公开列表页，勿上传登录后页面。服务仅解析日期、标题和官方链接。</p>
+<input id="sourceFile" type="file" accept=".html,.htm"><button id="parseHtml">解析列表</button></details>
+</section>
+<section class="panel">
+<div class="line"><h2>服务器专用账号</h2><span class="pill" id="draftState">尚未配置</span></div>
+<p>先登记用途和栏目。登录对接尚未启用，当前仅匿名读取公开列表。请勿填写真实学号、密码或登录凭据。</p>
+<form id="draftForm">
+<label for="alias">账号别名</label>
+<input id="alias" required maxlength="40" placeholder="例如 校园公告专用" autocomplete="off">
+<div class="line"><label><input type="checkbox" id="allowNotices"> 通知公告</label><label><input type="checkbox" id="allowLectures"> 学术讲座</label></div>
+<div class="line"><button class="primary">保存配置草稿</button><button type="button" id="removeDraft">删除草稿</button><span role="status" id="draftResult"></span></div>
+</form></section>
+</div></div>
 <div id="overview">
 <section class="cards">
 <article><label>API 服务</label><strong id="api">连接中</strong><small id="uptime">正在读取运行状态</small></article>
@@ -35,9 +62,9 @@
 </section>
 </div>
 <section id="sources"><div class="head"><h2>采集来源</h2><span id="active"></span><a href="#sources">查看详情 →</a></div>
-<div class="scroll"><table><thead><tr><th>栏目</th><th>采集状态</th><th>有效条目</th><th>最近检查</th><th>最近成功</th></tr></thead><tbody id="channels"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>栏目</th><th>采集状态</th><th>运行说明</th><th>有效条目</th><th>最近检查</th><th>最近成功</th></tr></thead><tbody id="channels"></tbody></table></div>
 <div id="policy"><h3>接入条件</h3>
-<p>来源未启用时不会向学校发送请求。每个栏目需分别确认列表访问、保存、展示范围和频率。配置生效后，服务按许可间隔检查最新列表。</p>
+<p>来源未启用时不会向学校发送请求。每个栏目需分别确认列表访问、保存、展示范围和频率。手动与定时采集共用同一个最小访问间隔。</p>
 <p>核实失败时保留尚可展示的数据。明确撤回后停止展示。网页刷新仅更新监控读数。</p></div></section>
 <section id="events"><div class="head"><h2>请求记录</h2><span>最近 20 条</span>
 <select id="filter" aria-label="筛选请求"><option value="all">全部状态</option><option value="failed">仅错误请求</option></select></div>

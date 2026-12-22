@@ -21,6 +21,7 @@ impl Channel {
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     pub enabled: bool,
+    pub manual_only: bool,
     pub evidence: String,
     pub allowed_until: Option<DateTime<Utc>>,
     pub interval_seconds: u32,
@@ -30,11 +31,19 @@ pub struct Policy {
 
 impl Policy {
     pub fn allowed(&self, now: DateTime<Utc>) -> bool {
-        self.enabled
-            && !self.evidence.trim().is_empty()
-            && self.allowed_until.is_some_and(|d| d > now)
-            && self.interval_seconds > 0
-            && (1..=87600).contains(&self.retain_hours)
+        self.blocked_reason(now).is_none()
+    }
+
+    pub fn blocked_reason(&self, now: DateTime<Utc>) -> Option<&'static str> {
+        match self.allowed_until {
+            _ if !self.enabled => Some("采集开关已关闭"),
+            _ if self.evidence.trim().is_empty() => Some("缺少接入依据"),
+            None => Some("缺少授权有效期"),
+            Some(end) if end <= now => Some("授权已到期"),
+            _ if self.interval_seconds == 0 => Some("未设置采集间隔"),
+            _ if !(1..=87600).contains(&self.retain_hours) => Some("保留期限无效"),
+            _ => None,
+        }
     }
 }
 

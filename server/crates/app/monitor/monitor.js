@@ -4,14 +4,16 @@ const elapsed = us => us == null ? "—" : (us < 1000 ? us + " μs" : (us/1000).
 let last, paused = false, pending = false;
 
 function navigate(){
-  const page = ["sources","events"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+  const page = ["sources","events","admin"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
   document.querySelectorAll("nav a").forEach(a => {
     a.classList.toggle("active", a.hash === "#" + page);
     if(a.classList.contains("active")) $("title").textContent = a.textContent;
   });
   $("overview").hidden = page !== "overview";
-  $("sources").hidden = page === "events";
-  $("events").hidden = page === "sources";
+  $("sources").hidden = page === "events" || page === "admin";
+  $("events").hidden = page === "sources" || page === "admin";
+  $("admin").hidden = page !== "admin";
+  if(page!=="admin")lockAdmin();
   $("policy").hidden = page !== "sources";
   $("sources").querySelector("a").hidden = page === "sources";
   window.scrollTo(0,0);
@@ -87,7 +89,7 @@ function render(d){
   for(const s of d.sources){
     const label=s.enabled ? ({pending:"等待检查",current:"已更新",disabled:"等待启动",failed:"核实失败"})[s.status]:"未启用";
     row("channels",[s.name==="notices"?"通知公告":"学术讲座",
-      pill(label,s.status==="failed"?"red":s.enabled?"green":""),String(s.items),fmt(s.checked),fmt(s.last_success)]);
+      pill(label,s.status==="failed"?"red":s.enabled?"green":""),s.detail,String(s.items),fmt(s.checked),fmt(s.last_success)]);
   }
   chart(d);logs();
 }
@@ -104,6 +106,83 @@ async function update(){
     state("api",false,"","离线");state("db",false,"","未知");
   } finally {pending=false}
 }
+let adminKey="",previews={};
+function lockAdmin(){
+  adminKey="";previews={};
+  $("private").hidden=true;$("unlock").hidden=false;
+  $("draftForm").reset();$("secret").value="";$("sourceFile").value="";
+  $("adminMessage").textContent="";$("draftResult").textContent="";
+  $("previewItems").replaceChildren();$("previewTime").textContent="";
+}
+async function operator(path="",method="GET",body){
+  const response=await fetch("/admin"+path,{method,body,cache:"no-store",redirect:"error",
+    headers:{Authorization:"Bearer "+adminKey,"Content-Type":path==="/account"?"application/json":"text/plain;charset=UTF-8"}});
+  if(response.status===401){lockAdmin();throw Error("本地管理密钥无效，请通过 127.0.0.1 访问。")}
+  if(response.status===400)throw Error("请填写别名并选择至少一个栏目。别名可用文字、数字、空格、短横线和下划线。");
+  if(response.status===422)throw Error("没有找到匹配的列表条目，请检查栏目和网页结构。");
+  if(!response.ok) throw Error("操作未完成，请检查管理配置和服务状态。");
+  if(response.status!==204)return response.json();
+}
+function showPreview(){
+  const list=$("previewItems"),name=$("channel").value;
+  const view=previews[name];
+  list.replaceChildren();
+  if(!view || Date.now()-Date.parse(view.inspected_at)>=1800000){
+    delete previews[name];$("previewTime").textContent="暂无预览";return;
+  }
+  $("previewTime").textContent=view.items.length+" 条 · "+fmt(view.inspected_at);
+  for(const item of view.items){
+    const a=document.createElement("a"),date=document.createElement("time");
+    a.href=item.url;a.target="_blank";a.rel="noopener noreferrer";a.textContent=item.title;
+    date.textContent=item.published_on;a.append(date);list.append(a);
+  }
+}
+async function adminAction(action){
+  $("adminMessage").textContent="";$("draftResult").textContent="";
+  try{await action()}catch(error){
+    const msg=error instanceof TypeError?"无法连接管理服务。":error.message;
+    $("adminMessage").textContent=msg;$("draftResult").textContent=msg;
+  }
+}
+async function loadAdmin(){
+  const key=adminKey,data=await operator();
+  if(!key || key!==adminKey)return;
+  const draft=data.draft;
+  $("alias").value=draft?.label||"";
+  $("allowNotices").checked=!!draft?.notices;$("allowLectures").checked=!!draft?.lectures;
+  $("draftState").textContent=draft?"已登记 · 尚未登录":"尚未配置";
+  $("removeDraft").hidden=!draft;
+  $("unlock").hidden=true;$("private").hidden=false;
+  previews=data.previews;showPreview();
+}
+$("unlockForm").onsubmit=e=>{
+  e.preventDefault();adminKey=$("secret").value.trim();$("secret").value="";
+  adminAction(loadAdmin);
+};
+$("lock").onclick=lockAdmin;
+$("channel").onchange=showPreview;
+$("clearPreview").onclick=()=>adminAction(async()=>{
+  await operator("/preview","DELETE");previews={};showPreview();
+});
+$("parseHtml").onclick=()=>adminAction(async()=>{
+  const file=$("sourceFile").files[0];
+  if(!file||file.size>2000000)throw Error("请选择 2 MB 以内的公开列表页。");
+  await operator("/preview/"+$("channel").value,"POST",file);
+  $("sourceFile").value="";
+  const data=await operator();if(adminKey){previews=data.previews;showPreview()}
+});
+$("draftForm").onsubmit=e=>{
+  e.preventDefault();
+  adminAction(async()=>{
+    await operator("/account","PUT",JSON.stringify({label:$("alias").value,notices:$("allowNotices").checked,lectures:$("allowLectures").checked}));
+    await loadAdmin();$("draftResult").textContent="已保存，未启用登录";
+  });
+};
+$("removeDraft").onclick=()=>adminAction(async()=>{
+  if(!confirm("删除服务器专用账号草稿？"))return;
+  await operator("/account","DELETE");await loadAdmin();$("draftResult").textContent="已删除";
+});
+setInterval(()=>{if(adminKey)showPreview()},30000);
 $("filter").onchange=()=>{if(last)logs()};
 $("refresh").onclick=update;
 $("pause").onclick=()=>{paused=!paused;$("pause").textContent=paused?"继续更新":"暂停更新";if(!paused)update()};

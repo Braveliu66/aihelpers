@@ -1,4 +1,4 @@
-//! Read-only operator UI on a separate, host-local listener.
+//! Monitoring and authenticated operator tools on a separate, host-local listener.
 use super::{Channel, Snapshot, Store};
 use axum::{
     Json, Router,
@@ -84,21 +84,41 @@ async fn status(State(m): State<Monitor>) -> Json<Value> {
     let mut sources = Vec::new();
     let policies = super::config().ok();
     for c in Channel::ALL {
-        let checked = match tokio::time::timeout(Duration::from_secs(1), m.store.checked(c)).await {
-            Ok(Ok(v)) => v,
-            _ => {
-                database = false;
-                None
-            }
-        };
+        let (checked, error) =
+            match tokio::time::timeout(Duration::from_secs(1), m.store.attempt(c)).await {
+                Ok(Ok(Some((when, reason)))) => (Some(when), reason),
+                Ok(Ok(None)) => (None, None),
+                _ => {
+                    database = false;
+                    (None, None)
+                }
+            };
         let (state, last_success, total) = m.snapshot.status(c);
-        let active = policies
-            .as_ref()
-            .and_then(|p| p.sources.get(c.name()))
-            .is_some_and(|p| p.allowed(Utc::now()));
+        let policy = policies.as_ref().and_then(|p| p.sources.get(c.name()));
+        let blocked = policy.map_or(Some("未配置此栏目"), |p| p.blocked_reason(Utc::now()));
+        let manual = policy.is_some_and(|p| p.manual_only);
+        let detail = blocked.unwrap_or_else(|| match error.as_deref() {
+            Some("running")
+                if checked.is_some_and(|t| Utc::now() - t > chrono::Duration::seconds(15)) =>
+            {
+                "上次采集中断"
+            }
+            Some("running") => "采集中",
+            Some("timeout") => "请求超时",
+            Some("network" | "read") => "网络读取失败",
+            Some("restricted") => "来源限制访问",
+            Some("rate_limited") => "来源限制频率",
+            Some("unrecognized_list") => "未识别到列表条目",
+            Some("encoding") => "网页编码异常",
+            Some("oversize") => "响应超出大小限制",
+            Some("policy_changed" | "expired") => "配置已变更，丢弃结果",
+            Some(_) => "来源响应异常",
+            None if manual => "仅手动采集",
+            None => "按间隔采集",
+        });
         sources.push(
             json!({"name":c.name(),"status":state,"last_success":last_success,
-            "checked":checked,"items":total,"enabled":active}),
+            "checked":checked,"items":total,"enabled":blocked.is_none(),"detail":detail}),
         );
     }
     let data = m.metrics.lock().unwrap();
@@ -155,6 +175,8 @@ pub async fn attach(
             }),
         )
         .route("/status", get(status))
+        .with_state(monitor.clone())
+        .merge(super::admin::routes(monitor.store.clone()))
         .layer(middleware::map_response(|mut res: Response| async move {
             res.headers_mut()
                 .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -165,8 +187,7 @@ pub async fn attach(
                     .unwrap(),
             );
             res
-        }))
-        .with_state(monitor.clone());
+        }));
     tokio::spawn(async move {
         if axum::serve(listener, ui).await.is_err() {
             tracing::error!("monitor stopped")

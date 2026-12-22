@@ -2,6 +2,7 @@
 # interval_seconds and retain_hours must come from the source's allowed scope.
 [sources.notices]
 enabled = false
+manual_only = true
 evidence = ""
 interval_seconds = 0
 retain_hours = 0
@@ -10,6 +11,7 @@ withdrawn = []
 
 [sources.lectures]
 enabled = false
+manual_only = true
 evidence = ""
 interval_seconds = 0
 retain_hours = 0

@@ -1,4 +1,14 @@
 *{box-sizing:border-box}
+[hidden]{display:none!important}
+.panel{padding:24px}.panel p,.panel details{line-height:1.75;color:#506970}
+.panel input:not([type=checkbox]){border:1px solid #cadada;border-radius:8px;padding:10px 12px;width:min(100%,360px);font:inherit;display:block;margin-block:10px}
+.panel input:focus{outline:2px solid #138878}.panel .primary{background:#006b5b;color:white;border-color:#006b5b}
+.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.line+.line{margin-top:18px}
+#lock,#clearPreview{margin-left:auto}.panel summary{cursor:pointer;color:#006b5b}.panel details{margin-top:20px}
+#previewItems a{display:flex;align-items:baseline;justify-content:space-between;gap:18px;padding:13px 0;border-bottom:1px solid #edf1f2;line-height:1.65}
+#previewItems a:hover{color:#007959}#previewItems time,#previewTime{color:#63767a;font-size:13px;flex:none}
+#adminMessage{color:#9d421d}#draftResult{color:#006b5b}nav{flex-wrap:wrap}
+@media(max-width:760px){.panel{padding:16px}#previewItems a{display:grid;gap:3px}#admin .line{gap:8px}}
 :root{font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:#19343a;background:#f3f6f6;font-variant-numeric:tabular-nums}
 body{margin:0;font-size:14px}aside{background:#102e34;color:white;position:fixed;inset:0 auto 0 0;width:215px;padding:32px 16px;display:flex;flex-direction:column}
 .brand,nav a,.tools,header,button,.head,.key{display:flex;align-items:center}

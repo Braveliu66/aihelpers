@@ -18,6 +18,7 @@ services:
     volumes:
       - ../.local/server.key:/srv/.local/server.key:ro
       - ../.local/cert.pem:/srv/.local/cert.pem:ro
+      - ../.local/admin.token:/srv/.local/admin.token:ro
       - ../.local/sources.toml:/srv/server/sources.toml:ro
   db:
     restart: unless-stopped

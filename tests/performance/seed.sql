@@ -1,7 +1,7 @@
 DO $$ BEGIN
   IF current_database() <> 'aihelper_load' THEN RAISE EXCEPTION 'isolated load DB only'; END IF;
 END $$;
-INSERT INTO feed_state
+INSERT INTO feed_state(channel,checked_at,last_success)
 SELECT c, now(), now() FROM unnest(ARRAY['notices','lectures']) AS c
 ON CONFLICT(channel) DO UPDATE SET checked_at=now(),last_success=now();
 INSERT INTO articles(channel,id,title,published_on,publisher,url,verified_at,expires_at)

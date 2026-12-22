@@ -4,8 +4,40 @@ use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 
 #[derive(Clone)]
 pub struct Store(PgPool);
+type FeedState = (DateTime<Utc>, Option<DateTime<Utc>>, Option<String>);
 
 impl Store {
+    pub async fn account_draft(&self) -> Result<Option<(String, bool, bool)>, sqlx::Error> {
+        sqlx::query_as("SELECT label, notices, lectures FROM source_account_draft WHERE singleton")
+            .fetch_optional(&self.0)
+            .await
+    }
+
+    pub async fn save_account_draft(
+        &self,
+        label: &str,
+        notices: bool,
+        lectures: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO source_account_draft(label, notices, lectures) VALUES($1,$2,$3)
+            ON CONFLICT(singleton) DO UPDATE SET label=$1,notices=$2,lectures=$3",
+        )
+        .bind(label)
+        .bind(notices)
+        .bind(lectures)
+        .execute(&self.0)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn clear_account_draft(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM source_account_draft WHERE singleton")
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
         let pool = PgPoolOptions::new().max_connections(6).connect(url).await?;
         sqlx::migrate!("../../migrations").run(&pool).await?;
@@ -19,10 +51,48 @@ impl Store {
             .await
     }
 
-    pub async fn failed(&self, c: Channel, at: DateTime<Utc>) -> Result<(), sqlx::Error> {
-        sqlx::query("INSERT INTO feed_state(channel,checked_at) VALUES($1,$2)
-            ON CONFLICT(channel) DO UPDATE SET checked_at=greatest(feed_state.checked_at, excluded.checked_at)")
-            .bind(c.name()).bind(at).execute(&self.0).await?;
+    pub async fn attempt(
+        &self,
+        c: Channel,
+    ) -> Result<Option<(DateTime<Utc>, Option<String>)>, sqlx::Error> {
+        sqlx::query_as("SELECT checked_at,error_kind FROM feed_state WHERE channel=$1")
+            .bind(c.name())
+            .fetch_optional(&self.0)
+            .await
+    }
+
+    // A manual invocation and a background worker share the same minimum interval.
+    pub async fn reserve(
+        &self,
+        c: Channel,
+        at: DateTime<Utc>,
+        interval: u32,
+    ) -> Result<bool, sqlx::Error> {
+        let r = sqlx::query(
+            "INSERT INTO feed_state(channel,checked_at,error_kind) VALUES($1,$2,'running')
+            ON CONFLICT(channel) DO UPDATE SET checked_at=$2,error_kind='running'
+            WHERE feed_state.checked_at <= $3 AND
+              (feed_state.error_kind IS DISTINCT FROM 'running' OR feed_state.checked_at <= $4)",
+        )
+        .bind(c.name())
+        .bind(at)
+        .bind(at - chrono::Duration::seconds(interval.into()))
+        .bind(at - chrono::Duration::seconds(15))
+        .execute(&self.0)
+        .await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    pub async fn failed(
+        &self,
+        c: Channel,
+        at: DateTime<Utc>,
+        reason: &'static str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO feed_state(channel,checked_at,error_kind) VALUES($1,$2,$3)
+            ON CONFLICT(channel) DO UPDATE SET checked_at=$2, error_kind=$3
+            WHERE feed_state.checked_at < $2 OR (feed_state.checked_at=$2 AND feed_state.error_kind='running')")
+            .bind(c.name()).bind(at).bind(reason).execute(&self.0).await?;
         Ok(())
     }
 
@@ -35,9 +105,9 @@ impl Store {
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.0.begin().await?;
         let count = sqlx::query(
-            "INSERT INTO feed_state VALUES($1,$2,$2)
-            ON CONFLICT(channel) DO UPDATE SET checked_at=$2,last_success=$2
-            WHERE feed_state.checked_at < $2",
+            "INSERT INTO feed_state(channel,checked_at,last_success) VALUES($1,$2,$2)
+            ON CONFLICT(channel) DO UPDATE SET checked_at=$2,last_success=$2,error_kind=NULL
+            WHERE feed_state.checked_at < $2 OR (feed_state.checked_at=$2 AND feed_state.error_kind='running')",
         )
         .bind(c.name())
         .bind(at)
@@ -101,14 +171,16 @@ impl Store {
     }
 
     pub async fn read(&self, c: Channel, cutoff: DateTime<Utc>) -> Result<Section, sqlx::Error> {
-        let state: Option<(DateTime<Utc>, Option<DateTime<Utc>>)> =
-            sqlx::query_as("SELECT checked_at,last_success FROM feed_state WHERE channel=$1")
-                .bind(c.name())
-                .fetch_optional(&self.0)
-                .await?;
+        let state: Option<FeedState> = sqlx::query_as(
+            "SELECT checked_at,last_success,error_kind FROM feed_state WHERE channel=$1",
+        )
+        .bind(c.name())
+        .fetch_optional(&self.0)
+        .await?;
         let (status, last_success) = match state {
-            Some((t, s)) if s == Some(t) => (Status::Current, s),
-            Some((_, s)) => (Status::Failed, s),
+            Some((t, s, _)) if s == Some(t) => (Status::Current, s),
+            Some((_, s, reason)) if reason.as_deref() == Some("running") => (Status::Pending, s),
+            Some((_, s, _)) => (Status::Failed, s),
             None => (Status::Pending, None),
         };
         let items:Vec<Item>=sqlx::query("SELECT id,title,published_on,publisher,url,verified_at

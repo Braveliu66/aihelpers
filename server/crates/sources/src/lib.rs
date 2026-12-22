@@ -1,7 +1,7 @@
 use campus::{Channel, Item, Policy};
 use chrono::{NaiveDate, Utc};
 use reqwest::{Client, Url};
-use scraper::{ElementRef, Html, Selector};
+use scraper::{Html, Selector};
 use std::{collections::HashSet, time::Duration};
 
 const ORIGIN: &str = "https://today.hitwh.edu.cn";
@@ -25,7 +25,9 @@ impl SourceAdapter for Today {
     }
     fn parse(&self, html: &str) -> Result<Vec<Item>, &'static str> {
         let doc = Html::parse_document(html);
-        let selector = Selector::parse("li a[href], .wp_article_list a[href], tr a[href]").unwrap();
+        let rows = Selector::parse(".list_list_wrap ul > li").unwrap();
+        let dates = Selector::parse("span.news-time2").unwrap();
+        let links = Selector::parse("a[href]").unwrap();
         let mut result = Vec::new();
         let mut seen = HashSet::new();
         let base = Url::parse(self.endpoint()).unwrap();
@@ -33,7 +35,10 @@ impl SourceAdapter for Today {
             Channel::Notices => "c1024a",
             Channel::Lectures => "c1452a",
         };
-        for a in doc.select(&selector) {
+        for row in doc.select(&rows) {
+            let Some(a) = row.select(&links).next() else {
+                continue;
+            };
             let Ok(link) = base.join(a.attr("href").unwrap_or_default()) else {
                 continue;
             };
@@ -57,21 +62,13 @@ impl SourceAdapter for Today {
                 || !number.bytes().all(|c| c.is_ascii_digit())
                 || year.len() != 4
                 || day.len() != 4
+                || !year.bytes().chain(day.bytes()).all(|b| b.is_ascii_digit())
             {
                 continue;
             }
-            let Some(row) = a
-                .ancestors()
-                .filter_map(ElementRef::wrap)
-                .find(|el| matches!(el.value().name(), "li" | "tr"))
-            else {
-                continue;
-            };
-            let Some(published_on) = row
-                .text()
-                .filter_map(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
-                .next()
-            else {
+            let Some(published_on) = row.select(&dates).next().and_then(|s| {
+                NaiveDate::parse_from_str(s.text().collect::<String>().trim(), "%Y-%m-%d").ok()
+            }) else {
                 continue;
             };
             let title = a
@@ -129,7 +126,16 @@ async fn fetch_list(
     if !policy.allowed(Utc::now()) {
         return Err("disabled");
     }
-    let mut response = client.get(endpoint).send().await.map_err(|_| "network")?;
+    let mut response = client
+        .get(endpoint)
+        .send()
+        .await
+        .map_err(|e| if e.is_timeout() { "timeout" } else { "network" })?;
+    match response.status().as_u16() {
+        401 | 403 => return Err("restricted"),
+        429 => return Err("rate_limited"),
+        _ => {}
+    }
     if !response.status().is_success() {
         return Err("http");
     }
@@ -166,7 +172,7 @@ mod tests {
         listener.set_nonblocking(false).unwrap();
         let server = std::thread::spawn(move || {
             for reply in [
-                "200 OK\r\nConnection: close\r\n\r\n<li>2026-01-15<a href=\"/2026/0115/c1024a77/page.htm\">通知示例</a></li>",
+                "200 OK\r\nConnection: close\r\n\r\n<div class=list_list_wrap><ul><li><span class=news-time2>2026-01-15</span><a href=\"/2026/0115/c1024a77/page.htm\">通知示例</a></li></ul></div>",
                 "302 Found\r\nLocation: /restricted\r\nConnection: close\r\n\r\n",
             ] {
                 let (mut socket, _) = listener.accept().unwrap();

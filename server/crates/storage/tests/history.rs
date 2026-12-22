@@ -10,10 +10,12 @@ async fn history_and_withdrawal() {
     let store = Store::connect(&url).await.unwrap();
     let channel = Channel::Notices;
     let now = Utc::now()
-        .max(store.checked(channel).await.unwrap().unwrap_or_default() + Duration::milliseconds(1));
+        .max(store.checked(channel).await.unwrap().unwrap_or_default() + Duration::seconds(61));
     let mut item = sample(now.timestamp_micros());
     let key = item.id.clone();
     let expiry = now + Duration::hours(1);
+    assert!(store.reserve(channel, now, 60).await.unwrap());
+    assert!(!store.reserve(channel, now, 60).await.unwrap());
     store
         .commit(channel, now, &[item.clone()], expiry)
         .await
@@ -38,7 +40,7 @@ async fn history_and_withdrawal() {
         "更正"
     );
     store
-        .failed(channel, now + Duration::milliseconds(1500))
+        .failed(channel, now + Duration::milliseconds(1500), "timeout")
         .await
         .unwrap();
     let failed = store.read(channel, now - Duration::hours(1)).await.unwrap();
