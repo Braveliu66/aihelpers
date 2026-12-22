@@ -1,0 +1,28 @@
+*{box-sizing:border-box}
+:root{font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:#19343a;background:#f3f6f6;font-variant-numeric:tabular-nums}
+body{margin:0;font-size:14px}aside{background:#102e34;color:white;position:fixed;inset:0 auto 0 0;width:215px;padding:32px 16px;display:flex;flex-direction:column}
+.brand,nav a,.tools,header,button,.head,.key{display:flex;align-items:center}
+.brand{font-size:23px;font-weight:700;gap:10px;margin:0 12px 56px}.brand svg{width:34px}
+nav{display:grid;gap:8px}a{color:inherit;text-decoration:none}nav a{color:#bed0d1;gap:13px;border-radius:9px;padding:14px 16px;font-weight:500;font-size:15px}
+nav a:hover{background:#1a4147}nav a.active{color:#a8f3dd;background:#20484c}
+nav svg,button svg{width:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.foot{margin-top:auto;border-top:1px solid #315055;padding:20px 14px 0;color:#d7e7e7}.foot small{color:#93abaf;display:block;margin-top:8px}
+main{margin-left:215px;padding:34px clamp(22px,4vw,68px) 48px;max-width:1640px}
+header,.head{justify-content:space-between;gap:12px}header{margin-bottom:26px}h1{font-size:29px;letter-spacing:-.5px;margin:8px 0 0}h2{font-size:17px;margin:0}small,.crumb,.tools span,.head span,.axis{color:#60767b;font-size:13px}
+.tools{gap:10px}.tools span{margin-right:6px}
+button,select{font:inherit;background:white;border:1px solid #dbe4e5;border-radius:8px;padding:9px 15px;cursor:pointer;color:inherit;gap:7px}
+button:hover,select:hover{background:#edf5f3}#refresh{background:#006b5b;color:white;border-color:#006b5b}#refresh:hover{background:#005446}#refresh svg{width:16px}
+section,article{background:#fff;border-radius:14px;border:1px solid #e0e8e8;overflow:hidden}
+section{margin-bottom:20px}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;background:transparent;border:0}
+article{padding:20px 22px;display:grid;gap:10px}label{color:#49616a;font-weight:500}strong{font-size:26px;letter-spacing:-.5px;line-height:36px}
+.ok,.bad{display:flex;align-items:center;gap:11px}.ok:before,.bad:before,.key:before{content:"";width:10px;height:10px;border-radius:50%;background:#10a779;box-shadow:0 0 0 4px #e3f8ef}.bad:before{background:#d75138;box-shadow:0 0 0 4px #ffe9e5}
+.key{gap:8px;margin-left:8px}.key:before{width:14px;height:3px;box-shadow:none;border-radius:3px}
+.head{padding:21px 24px}.head>:last-child{margin-left:auto}select{padding:6px 10px;font-size:13px}
+.head a{color:#006958;font-size:13px}#chart{width:100%;display:block;height:172px;padding:0 22px;overflow:visible}
+.axis{display:flex;justify-content:space-between;margin:6px 24px 20px 56px;font-size:12px}
+table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}th,td{padding:15px 24px;border-top:1px solid #edf1f2}th{font-size:13px;font-weight:500;background:#f8fafb;color:#61777b;padding-block:12px}
+td:first-child{font-weight:600}.scroll{overflow-x:auto}#logs td:nth-child(2){font-family:Consolas,monospace}
+.pill{display:inline-block;padding:4px 10px;border-radius:6px;font-size:13px;color:#526369;background:#eef2f4}.green{color:#007959;background:#e2f8ed}.red,#warning{background:#fff1e7;color:#9d421d}
+#policy,#warning{padding:16px 24px;line-height:1.8}#warning{border-radius:10px}#policy{border-top:1px solid #edf1f2}#policy p{color:#506970}#policy h3{margin:0}
+@media(max-width:1100px){aside{width:180px}main{margin-left:180px;padding:24px}.cards{grid-template-columns:1fr 1fr}.tools span{display:none}}
+@media(max-width:760px){aside{width:100%;position:static;padding:18px 16px 10px}.brand{margin:0 4px 14px;font-size:19px}.brand svg{width:28px}nav{display:flex;gap:4px}nav a{padding:10px;gap:6px;font-size:14px}nav svg,.foot,.crumb{display:none}main{margin:0;padding:20px 14px}header{margin-bottom:18px}h1{font-size:22px;margin:0}.tools{gap:6px}button{padding:8px 10px;font-size:13px}article{padding:14px;gap:6px}strong{font-size:20px}.cards{gap:10px}small{font-size:12px}.head,td,th{padding:15px}.head{gap:8px}.head span{font-size:12px}#chart{height:125px;padding:0 14px}.axis{margin:4px 14px 14px 38px;font-size:10px}}

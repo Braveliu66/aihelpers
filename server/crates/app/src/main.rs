@@ -12,6 +12,7 @@ use std::{
     collections::HashMap, env, error::Error, net::SocketAddr, sync::Arc, time::Duration as Wait,
 };
 use storage::Store;
+mod monitor;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -132,13 +133,22 @@ async fn main() -> Result<()> {
     if load && !url.ends_with("/aihelper_load") {
         return Err("isolated load database required".into());
     }
+    let container = env::var("AIHELPER_CONTAINER").is_ok_and(|v| v == "1");
     let addr: SocketAddr = env::var("AIHELPER_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:8443".into())
+        .unwrap_or_else(|_| {
+            if container {
+                "0.0.0.0:8443"
+            } else {
+                "127.0.0.1:8443"
+            }
+            .into()
+        })
         .parse()?;
-    if !matches!(addr.ip(),std::net::IpAddr::V4(v) if v.is_loopback() || v.is_private()) {
+    if !matches!(addr.ip(),std::net::IpAddr::V4(v) if v.is_loopback() || v.is_private() || (container && v.is_unspecified()))
+    {
         return Err("bind a specific private IPv4 or loopback address".into());
     }
-    let peer = if !addr.ip().is_loopback() {
+    let peer = if !addr.ip().is_loopback() && !container {
         let mobile: std::net::Ipv4Addr = env::var("AIHELPER_PHONE_IP")?.parse()?;
         if load || !mobile.is_private() {
             return Err("private phone IP required; load tests are local only".into());
@@ -171,7 +181,10 @@ async fn main() -> Result<()> {
         }
     }
     tracing::info!(%addr,load,"AIHelper HTTPS ready");
-    let mut routes = api::router(snapshot);
+    let mut routes = api::router(snapshot.clone());
+    if !load {
+        routes = monitor::attach(routes, store, snapshot, container).await?;
+    }
     if let Some(allowed) = peer {
         routes =
             routes.layer(middleware::from_fn(

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIHelper · 运行监控</title>
+<link rel="stylesheet" href="/monitor.css">
+<script defer src="/monitor.js"></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><svg viewBox="0 0 46 36" aria-hidden="true"><path fill="#91ecd5" d="M1 29 15 4h7L8 29zm17-11 8-14 16 25h-8l-8-13-7 13h-8z"/><path fill="white" d="M1 32h41v3H1z"/></svg>AIHelper</div>
+  <nav>
+    <a href="#overview"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>运行概览</a>
+    <a href="#sources"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="9" ry="3.5"/><path d="M3 6v12c0 5 18 5 18 0V6M3 12c0 5 18 5 18 0"/></svg>采集来源</a>
+    <a href="#events"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6M9 12h6M9 16h4"/></svg>请求记录</a>
+  </nav>
+  <div class="foot"><span id="runtime">本机服务</span><small id="version">连接中</small></div>
+</aside>
+<main>
+<header><div><span class="crumb">服务监控 &nbsp; / &nbsp; 哈工大（威海）</span><h1 id="title">运行概览</h1></div>
+<div class="tools"><span id="updated" aria-live="polite"></span>
+<button id="pause">暂停更新</button><button id="refresh"><svg viewBox="0 0 24 24"><path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-15-3m-1 5a8 8 0 0 0 15 3"/></svg>刷新</button></div></header>
+<p id="warning" role="alert" hidden></p>
+<div id="overview">
+<section class="cards">
+<article><label>API 服务</label><strong id="api">连接中</strong><small id="uptime">正在读取运行状态</small></article>
+<article><label>PostgreSQL</label><strong id="db">—</strong><small>数据库实时探测</small></article>
+<article><label>累计请求</label><strong id="requests">—</strong><small id="failures">服务启动以来</small></article>
+<article><label>平均处理耗时</label><strong id="mean">—</strong><small>API 处理时间，不含传输</small></article>
+</section>
+<section class="chart"><div class="head"><h2>请求趋势</h2><span class="key">每秒请求数</span><span id="peak"></span></div>
+<svg id="chart" viewBox="0 0 900 165" role="img" aria-label="最近 60 秒每秒请求数"></svg>
+<div class="axis"><span>60 秒前</span><span>45 秒前</span><span>30 秒前</span><span>15 秒前</span><span>现在</span></div>
+</section>
+</div>
+<section id="sources"><div class="head"><h2>采集来源</h2><span id="active"></span><a href="#sources">查看详情 →</a></div>
+<div class="scroll"><table><thead><tr><th>栏目</th><th>采集状态</th><th>有效条目</th><th>最近检查</th><th>最近成功</th></tr></thead><tbody id="channels"></tbody></table></div>
+<div id="policy"><h3>接入条件</h3>
+<p>来源未启用时不会向学校发送请求。每个栏目需分别确认列表访问、保存、展示范围和频率。配置生效后，服务按许可间隔检查最新列表。</p>
+<p>核实失败时保留尚可展示的数据。明确撤回后停止展示。网页刷新仅更新监控读数。</p></div></section>
+<section id="events"><div class="head"><h2>请求记录</h2><span>最近 20 条</span>
+<select id="filter" aria-label="筛选请求"><option value="all">全部状态</option><option value="failed">仅错误请求</option></select></div>
+<div class="scroll"><table><thead><tr><th>时间</th><th>接口</th><th>响应码</th><th>处理耗时</th></tr></thead><tbody id="logs"></tbody></table></div></section>
+</main>
+</body></html>

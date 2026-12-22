@@ -80,6 +80,11 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
+    pub fn status(&self, c: Channel) -> (campus::Status, Option<DateTime<Utc>>, usize) {
+        let cache = self.current();
+        let part = &cache.slots[c as usize].section;
+        (part.status, part.last_success, part.total)
+    }
     pub fn publish(&self, c: Channel, section: Section, until: Option<DateTime<Utc>>) {
         let mut cache = self.cache.write().unwrap();
         cache.slots[c as usize] = Slot { section, until };

@@ -117,11 +117,19 @@ pub async fn collect(
     policy: &Policy,
 ) -> Result<Vec<Item>, &'static str> {
     let source = plan(channel, policy).ok_or("disabled")?;
-    let mut response = client
-        .get(source.endpoint())
-        .send()
-        .await
-        .map_err(|_| "network")?;
+    fetch_list(client, &source, policy, source.endpoint()).await
+}
+
+async fn fetch_list(
+    client: &Client,
+    source: &impl SourceAdapter,
+    policy: &Policy,
+    endpoint: &str,
+) -> Result<Vec<Item>, &'static str> {
+    if !policy.allowed(Utc::now()) {
+        return Err("disabled");
+    }
+    let mut response = client.get(endpoint).send().await.map_err(|_| "network")?;
     if !response.status().is_success() {
         return Err("http");
     }
@@ -133,4 +141,64 @@ pub async fn collect(
         html.extend_from_slice(&chunk);
     }
     source.parse(std::str::from_utf8(&html).map_err(|_| "encoding")?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[tokio::test]
+    async fn http_gate_list_and_redirect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/list.htm", listener.local_addr().unwrap());
+        let source = Today(Channel::Notices);
+        let client = client().unwrap();
+        let mut policy = Policy::default();
+        let result = fetch_list(&client, &source, &policy, &endpoint).await;
+        assert_eq!(result.unwrap_err(), "disabled");
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        listener.set_nonblocking(false).unwrap();
+        let server = std::thread::spawn(move || {
+            for reply in [
+                "200 OK\r\nConnection: close\r\n\r\n<li>2026-01-15<a href=\"/2026/0115/c1024a77/page.htm\">通知示例</a></li>",
+                "302 Found\r\nLocation: /restricted\r\nConnection: close\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buffer = [0; 1024];
+                let n = socket.read(&mut buffer).unwrap();
+                assert!(buffer[..n].starts_with(b"GET /list.htm "));
+                write!(socket, "HTTP/1.1 {reply}").unwrap();
+            }
+        });
+        policy.enabled = true;
+        policy.interval_seconds = 60;
+        policy.retain_hours = 1;
+        policy.allowed_until = Some(Utc::now() + chrono::Duration::hours(1));
+        assert!(!policy.allowed(Utc::now()));
+        policy.evidence = "loopback-test".into();
+        let result = fetch_list(&client, &source, &policy, &endpoint)
+            .await
+            .unwrap();
+        assert_eq!(result[0].id, "notices-77");
+        assert_eq!(
+            fetch_list(&client, &source, &policy, &endpoint)
+                .await
+                .unwrap_err(),
+            "http"
+        );
+        server.join().unwrap();
+        policy.allowed_until = Some(Utc::now());
+        assert_eq!(
+            fetch_list(&client, &source, &policy, &endpoint)
+                .await
+                .unwrap_err(),
+            "disabled"
+        );
+    }
 }

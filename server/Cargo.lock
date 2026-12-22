@@ -40,6 +40,7 @@ dependencies = [
  "campus",
  "chrono",
  "serde",
+ "serde_json",
  "sources",
  "storage",
  "tokio",
@@ -1906,6 +1907,7 @@ dependencies = [
  "chrono",
  "reqwest",
  "scraper",
+ "tokio",
 ]
 
 [[package]]
