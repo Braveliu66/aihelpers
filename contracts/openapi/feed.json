@@ -1,0 +1,12 @@
+{
+  "notices": {
+    "status": "current", "last_success": "2026-10-22T01:00:00Z", "total": 1,
+    "items": [{
+      "id": "notices-123", "channel": "notices", "title": "通知示例",
+      "published_on": "2026-10-22", "publisher": null,
+      "url": "https://today.hitwh.edu.cn/2026/1022/c1024a123/page.htm",
+      "verified_at": "2026-10-22T01:00:00Z"
+    }]
+  },
+  "lectures": {"status": "disabled", "last_success": null, "total": 0, "items": []}
+}

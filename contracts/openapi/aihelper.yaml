@@ -1,0 +1,81 @@
+openapi: 3.1.0
+info: {title: AIHelper Campus, version: 0.1.0}
+paths:
+  /health:
+    get:
+      responses:
+        '200':
+          description: Service ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties: {status: {const: ok}}
+  /api/v1/feed:
+    get:
+      description: Latest 20 entries per channel. Revalidate cached responses via If-None-Match.
+      responses:
+        '200':
+          description: Current permitted channels
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Feed'}
+        '304': {description: Snapshot unchanged}
+        '429': {description: Rate limit exceeded}
+  /api/v1/notices:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+        '400': {description: Invalid pagination}
+        '429': {description: Rate limit exceeded}
+  /api/v1/lectures:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+        '400': {description: Invalid pagination}
+        '429': {description: Rate limit exceeded}
+components:
+  parameters:
+    Page: {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 2147483647, default: 1}}
+    Size: {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+  responses:
+    List:
+      description: Page sorted by publication date and id descending
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Section'}
+  schemas:
+    Feed:
+      type: object
+      required: [notices, lectures]
+      properties:
+        notices: {$ref: '#/components/schemas/Section'}
+        lectures: {$ref: '#/components/schemas/Section'}
+    Section:
+      type: object
+      required: [status, last_success, items, total]
+      properties:
+        status: {enum: [disabled, pending, current, failed]}
+        last_success: {type: [string, 'null'], format: date-time}
+        total: {type: integer, minimum: 0}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Item'}
+    Item:
+      type: object
+      required: [id, channel, title, published_on, publisher, url, verified_at]
+      properties:
+        id: {type: string, minLength: 1}
+        channel: {enum: [notices, lectures]}
+        title: {type: string, minLength: 1}
+        published_on: {type: string, format: date}
+        publisher: {type: [string, 'null']}
+        url: {type: string, format: uri, pattern: '^https://today\.hitwh\.edu\.cn/[0-9]{4}/[0-9]{4}/c[0-9]+a[0-9]+/page\.htm$'}
+        verified_at: {type: string, format: date-time}

@@ -1,0 +1,19 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+campus.workspace = true
+api.workspace = true
+axum.workspace = true
+sources.workspace = true
+storage.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+serde.workspace = true
+tracing.workspace = true
+toml = "0.9"
+tracing-subscriber = "0.3"
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
