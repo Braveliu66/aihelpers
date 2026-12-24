@@ -1,0 +1,23 @@
+services:
+  db:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_DB: market_hitwh
+      POSTGRES_PASSWORD_FILE: /run/secrets/relay_admin
+    secrets: [relay_admin, market_password]
+    ports:
+      - "127.0.0.1::5432"
+    volumes:
+      - relay_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "market_hitwh"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+secrets:
+  relay_admin:
+    file: ../.local/market-relay/admin-password
+  market_password:
+    file: ../.local/market-relay/app-password
+volumes:
+  relay_data:

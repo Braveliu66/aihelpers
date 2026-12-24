@@ -29,3 +29,6 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+Android/app/src/debug/res/xml/network_security_config.xml
+
+Android/.gradle-home/

@@ -1,0 +1,30 @@
+[package]
+name = "youpu-admin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+youpu-school = { path = "../school" }
+argon2 = "0.5"
+rand = "0.8"
+hex = "0.4"
+sha2 = "0.10"
+aes-gcm = "0.10"
+totp-rs = { version = "5.7", features = ["otpauth"] }
+qrcode = {version="0.14", default-features=false, features=["svg"]}
+rpassword = "7"
+bcrypt = "0.17"
+axum = "0.8"
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+rustls = {version="0.23",default-features=false,features=["ring"]}
+reqwest = { version="0.13", default-features=false, features=["json","query"] }
+serde_json = "1"
+serde = {version="1",features=["derive"]}
+sqlx = {version="0.8", default-features=false, features=["postgres","runtime-tokio","json"]}
+tokio = {version="1", features=["macros","rt-multi-thread","time","sync","process","net","io-util"]}
+sysinfo = "0.37"
+chrono = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }

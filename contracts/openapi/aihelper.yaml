@@ -1,0 +1,1107 @@
+openapi: 3.0.3
+info:
+  title: 有谱账号、教务、校园信息、AI 日报、好物分享与闲置集市
+  version: 0.11.0
+  description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份，USB 教务直登仅可读取本人课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
+externalDocs:
+  description: 独立本机管理端契约
+  url: ./admin.yaml
+servers:
+  - url: https://{host}:18765
+    variables:
+      host:
+        default: 192.168.137.1
+        description: 调试证书对应的电脑局域网 IPv4 地址
+paths:
+  /api/v1/market/items:
+    get:
+      operationId: marketItems
+      security: [{session: []}]
+      parameters:
+        - {in: query, name: scope, required: true, schema: {type: string, enum: [campus, city, mine, favorites]}}
+      responses:
+        '200':
+          description: 仅含有权查看的当前商品，按发布时间倒序，首期客户端筛选
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/MarketItem'}}
+        '401': {description: 会话无效}
+        '403': {description: 未关联教务身份不能进入校内范围}
+  /api/v1/market/photo/{id}:
+    get:
+      operationId: marketPhoto
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 已重编码并清除定位等元数据的商品图
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jpeg]
+                properties:
+                  jpeg: {type: string, format: byte}
+        '401': {description: 会话无效}
+        '404': {description: 图片不存在、商品已删除或不可见}
+  /api/v1/market/inbox:
+    get:
+      operationId: marketInbox
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 本人消息目录，不含正文。按 item 分组，mode 非 normal 或 blocked 时不进常规列表。仅本人 me 含 showGender。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [me, threads, relations, schoolsReady]
+                properties:
+                  me: {$ref: '#/components/schemas/MarketPerson'}
+                  schoolsReady: {type: boolean, description: 当前学校已配置中转路由}
+                  threads: {type: array, items: {$ref: '#/components/schemas/MarketThread'}}
+                  relations:
+                    type: array
+                    items:
+                      type: object
+                      required: [peer, mode]
+                      properties:
+                        peer: {$ref: '#/components/schemas/MarketPerson'}
+                        mode: {type: string, enum: [mute, block]}
+        '401': {description: 会话无效}
+  /api/v1/market/pending:
+    get:
+      operationId: marketPending
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 最多 100 条待接收消息。按 id 去重，本机完整保存后 ack，最长 72 小时。partial 表示部分学校暂不可用。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages, partial]
+                properties:
+                  partial: {type: boolean}
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, thread, clientId, at, text]
+                      properties:
+                        id: {type: string, format: uuid}
+                        thread: {type: string, format: uuid}
+                        clientId: {type: string, format: uuid}
+                        at: {type: integer, format: int64, description: Unix 毫秒}
+                        text: {type: string}
+        '401': {description: 会话无效}
+  /api/v1/market/action:
+    post:
+      operationId: marketAction
+      security: [{session: []}]
+      description: |
+        publish 发商品，reserve 需 item 和 thread，release、sold、withdraw 需 item。售出和下架删除商品及图片，已有会话保留。
+        favorite 需 item 与 favorite，report 需 reason 和 item 或 peer。profile 需 name 和 showGender。
+        ask 需 item，send 需 thread，均需 clientId 和 text，重试复用原 clientId。accept、ignore 需 thread。
+        read 需 thread 与 lastId，finish 需 item 与该组最新可见 lastId。ack 需 ids。relation 需 peer 和 mode。
+        mute 静默接收，block 双向禁止联系，normal 解除自己的限制。中转学校由服务端确定。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MarketAction'}
+      responses:
+        '200':
+          description: 发布返回商品 id，发送返回消息 id、thread 和 at。重复申请已有会话时仅返回 ok 与 thread。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: {type: boolean}
+                  id: {type: string, format: uuid}
+                  thread: {type: string, format: uuid}
+                  at: {type: integer, format: int64}
+        '400': {description: 无效参数}
+        '401': {description: 会话无效}
+        '403': {description: 权限不足或双方不能联系}
+        '404': {description: 不存在或不可见}
+        '409': {description: 申请、商品或最新消息状态已变化}
+        '503': {description: 对应卖方学校的中转库不可用}
+  /api/v1/shares:
+    get:
+      operationId: listShares
+      security: [{session: []}]
+      description: 只查本人学校，开发环境可按账号单独限时授权好物分享，不包含教务权限。先组合筛选再排序，每页 20 条。分类使用中文全名。金额单位分，含上下界。months 从北京时间当前时刻按自然月回推，省略不限。asc 和 desc 按价格排序。
+      parameters:
+        - {in: query, name: tab, schema: {type: string, enum: [goods, food]}}
+        - {in: query, name: category, schema: {type: string}}
+        - {in: query, name: q, schema: {type: string, maxLength: 80}}
+        - {in: query, name: minCents, schema: {$ref: '#/components/schemas/SharePrice'}}
+        - {in: query, name: maxCents, schema: {$ref: '#/components/schemas/SharePrice'}}
+        - {in: query, name: priceType, schema: {type: string, enum: [item, person]}}
+        - {in: query, name: months, schema: {type: integer, enum: [1, 3, 12]}}
+        - {in: query, name: tried, schema: {type: boolean}}
+        - {in: query, name: sort, schema: {type: string, enum: [latest, likes, favorites, asc, desc], default: latest}}
+        - {in: query, name: mine, schema: {type: string, enum: [posts, favorites, likes]}}
+        - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200': {$ref: '#/components/responses/ShareList'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+    post:
+      operationId: createShare
+      security: [{session: []}]
+      requestBody: {$ref: '#/components/requestBodies/ShareInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ShareSaved'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+  /api/v1/shares/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ShareId'
+    get:
+      operationId: getShare
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/ShareDetail'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+    put:
+      operationId: editShare
+      security: [{session: []}]
+      description: 作者全量更新，保留首次发布时间。
+      requestBody: {$ref: '#/components/requestBodies/ShareInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ShareSaved'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+    delete:
+      operationId: deleteShare
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/ShareDone'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+  /api/v1/shares/photos/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ShareId'
+    get:
+      operationId: getSharePhoto
+      security: [{session: []}]
+      description: 使用图片 UUID，按所属分享核对学校权限。
+      responses:
+        '200': {$ref: '#/components/responses/SharePhoto'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+  /api/v1/shares/{id}/like:
+    parameters:
+      - $ref: '#/components/parameters/ShareId'
+    put:
+      operationId: setShareLike
+      security: [{session: []}]
+      requestBody: {$ref: '#/components/requestBodies/ShareToggle'}
+      responses:
+        '200': {$ref: '#/components/responses/ShareDone'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+  /api/v1/shares/{id}/favorite:
+    parameters:
+      - $ref: '#/components/parameters/ShareId'
+    put:
+      operationId: setShareFavorite
+      security: [{session: []}]
+      requestBody: {$ref: '#/components/requestBodies/ShareToggle'}
+      responses:
+        '200': {$ref: '#/components/responses/ShareDone'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+  /api/v1/shares/{id}/comments:
+    parameters:
+      - $ref: '#/components/parameters/ShareId'
+    post:
+      operationId: commentOnShare
+      security: [{session: []}]
+      requestBody: {$ref: '#/components/requestBodies/ShareCommentInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ShareDone'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+  /api/v1/shares/{id}/reports:
+    parameters:
+      - $ref: '#/components/parameters/ShareId'
+    post:
+      operationId: reportShare
+      security: [{session: []}]
+      requestBody: {$ref: '#/components/requestBodies/ShareReportInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ShareDone'}
+        '400': {description: 参数或内容无效}
+        '401': {description: 登录已失效}
+        '403': {description: 没有可用的学校身份或无修改权限}
+        '404': {description: 内容不存在或不可见}
+  /api/v1/auth/refresh:
+    post:
+      operationId: renewDeviceSession
+      description: 轮换设备凭证和短期令牌，不重置首次登录起算的 12 个自然月期限。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              additionalProperties: false
+              properties:
+                refreshToken: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '400': {description: 请求格式无效}
+        '401': {description: 设备登录到期、凭证已使用或已撤销}
+  /api/v1/auth/school-session:
+    post:
+      operationId: exchangeVerifiedIdentity
+      description: 仅一次使用已核实本人身份的校方流程票据换取独立有谱会话。新会话不直接授权教务查询。
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '401': {description: 未核验、已停用或已兑换}
+  /api/v1/ai-daily/latest:
+    get:
+      operationId: getLatestAiDaily
+      description: 登录后阅读，未订阅也可用。仅返回符合来源时效的版本。
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 当期状态和有效日报
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, report]
+                properties:
+                  state: {type: string, enum: [ready, pending, failed, disabled]}
+                  report: {$ref: '#/components/schemas/AiDailyReport'}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/subscription:
+    get:
+      operationId: getAiDailySubscription
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/AiDailyReader'}
+        '401': {description: 需要有谱会话}
+    put:
+      operationId: setAiDailySubscription
+      description: 更新本人订阅状态。退订保留收藏和最后看完期号。
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subscribed]
+              additionalProperties: false
+              properties:
+                subscribed: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/AiDailyReader'}
+        '400': {description: 无效开关}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/read:
+    put:
+      operationId: finishAiDaily
+      description: 仅在点击看完时写入，补传旧期号不会回退状态。
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date]
+              additionalProperties: false
+              properties:
+                date: {type: string, format: date}
+      responses:
+        '200': {$ref: '#/components/responses/AiDailyReader'}
+        '400': {description: 期号无效或尚未发布}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/favorites:
+    get:
+      operationId: listAiDailyFavorites
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 本人收藏，最近收藏在前。撤回后不返回原内容。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/AiDailyLink'}
+                        - type: object
+                          required: [withdrawn]
+                          properties:
+                            withdrawn: {type: boolean}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/favorites/{item}:
+    parameters:
+      - {in: path, name: item, required: true, schema: {type: string, pattern: '^[a-zA-Z0-9]{1,64}$'}}
+    put:
+      operationId: saveAiDailyFavorite
+      description: 只接受资讯标识，服务端从核实过的日报提取书签。
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/FavoriteChanged'}
+        '401': {description: 需要有谱会话}
+        '404': {description: 当期无此资讯}
+        '503': {description: 暂无可核实的日报}
+    delete:
+      operationId: removeAiDailyFavorite
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/FavoriteChanged'}
+        '401': {description: 需要有谱会话}
+  /api/v1/campus/articles:
+    get:
+      operationId: listCampusArticles
+      description: 按北京时间发布时间倒序返回学期起点前一个自然月至今天的有效记录，发布满六个自然月删除。仅查询数据库，无有效数据时请同时查看栏目状态。
+      security: [{session: []}]
+      parameters:
+        - {in: query, name: site, schema: {type: string, enum: [today, employment]}}
+        - {in: query, name: activeOnly, description: 仅过滤已截止或结束的就业网信息，时间不明时保留, schema: {type: boolean, default: false}}
+        - {in: query, name: channel, schema: {$ref: '#/components/schemas/CampusChannel'}}
+        - {in: query, name: q, description: 标题、单位、岗位、类别或专业关键词, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: publisher, description: 发布单位包含此文本, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: degree, description: 仅筛选校招。学历缺失或不限时保留, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: major, description: 仅筛选校招。专业包含该名称或关键词，缺失或不限时保留。与学历分别匹配且同时生效, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: from, description: 发布日期起（含）, schema: {type: string, format: date}}
+        - {in: query, name: to, description: 发布日期止（含）, schema: {type: string, format: date}}
+        - {in: query, name: cursor, description: 上一页 nextCursor, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 当前学期校园信息
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/CampusArticle'}}
+                  nextCursor: {type: string, format: uuid, nullable: true}
+        '400': {description: 查询条件无效}
+        '401': {description: 未登录或会话失效}
+  /api/v1/campus/article-versions:
+    get:
+      operationId: listCampusArticleVersions
+      description: 仅返回符合当前筛选条件的全部标识及版本，供手机本地标记已读。
+      security: [{session: []}]
+      parameters:
+        - {in: query, name: site, schema: {type: string, enum: [today, employment]}}
+        - {in: query, name: activeOnly, description: 仅过滤已截止或结束的就业网信息，时间不明时保留, schema: {type: boolean, default: false}}
+        - {in: query, name: channel, schema: {$ref: '#/components/schemas/CampusChannel'}}
+        - {in: query, name: q, description: 标题、单位、岗位、类别或专业关键词, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: publisher, description: 发布单位包含此文本, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: degree, description: 仅筛选校招。学历缺失或不限时保留, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: major, description: 仅筛选校招。专业包含该名称或关键词，缺失或不限时保留。与学历分别匹配且同时生效, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: from, description: 发布日期起（含）, schema: {type: string, format: date}}
+        - {in: query, name: to, description: 发布日期止（含）, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: 未分页的版本清单
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  nextCursor: {type: string, nullable: true}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, revision]
+                      properties:
+                        id: {type: string, format: uuid}
+                        revision: {type: integer, minimum: 1}
+        '400': {description: 查询条件无效}
+        '401': {description: 未登录或会话失效}
+  /api/v1/campus/articles/{id}:
+    get:
+      operationId: getCampusArticle
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 获准公开的文章详情。通知公告保留公开正文。其他栏目缺少关键信息时返回可用的公开正文。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/CampusArticle'}
+                  - type: object
+                    properties:
+                      body: {type: string, nullable: true, description: 仅详情可见的公开文字正文，保留换行，排除私人联系方式与附件内容。非空时优先于摘要展示}
+        '400': {description: 无效标识}
+        '401': {description: 未登录或会话失效}
+        '404': {description: 不存在或已不可见}
+  /api/v1/campus/job-options:
+    get:
+      operationId: listCampusJobOptions
+      description: 打开校招筛选时从校区当前可见的校招信息提取学历和专业选项，按出现次数倒序排列，数据更新后重新打开即生效。专业也可自行输入关键词。
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 校招学历和专业候选项
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [degrees, majors]
+                properties:
+                  degrees: {type: array, items: {type: string}, uniqueItems: true}
+                  majors: {type: array, items: {type: string}, uniqueItems: true}
+        '401': {description: 未登录或会话失效}
+  /api/v1/campus/sources:
+    get:
+      operationId: listCampusSources
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 校区配置的学期和逐栏状态。失败时仍可能有在有效期内的上次结果。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [starts, ends, items]
+                properties:
+                  starts: {type: string, format: date}
+                  ends: {type: string, format: date}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [channel, site, name, state, attemptedAt, checkedAt]
+                      properties:
+                        channel: {$ref: '#/components/schemas/CampusChannel'}
+                        site: {type: string, enum: [today, employment]}
+                        name: {type: string}
+                        state: {type: string, enum: [disabled, pending, refreshing, ready, empty, failed, expired]}
+                        attemptedAt: {type: string, format: date-time, nullable: true}
+                        checkedAt: {type: string, format: date-time, nullable: true}
+        '401': {description: 未登录或会话失效}
+  /api/v1/school/login:
+    post:
+      operationId: startSchoolLogin
+      description: 仅限本机 USB 测试。优先恢复该设备及学号的独立普通浏览器配置。仅 password 状态提交密码。用 auth/logout 取消或退出。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [student, deviceKey]
+              properties:
+                student: {type: string, pattern: '^[0-9]{4,32}$'}
+                deviceKey: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true, description: 手机随机生成的 32 字节秘密，成功后仅在本机加密保存}
+      responses:
+        '200':
+          description: 取得用于轮询的随机令牌。ready 前不可读课表。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: {type: string}
+        '400': {description: 输入无效}
+        '409': {description: 已有认证正在进行}
+        '429': {description: 请求过于频繁}
+        '503': {description: 未启用联调}
+    get:
+      operationId: schoolLoginStatus
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 认证最长 5 分钟。ready 后流程令牌可读取本人课表 15 分钟。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, enum: [login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录并正在核对课表，ready 才可读。schedule_failed 不撤销门户登录。}
+                  hint: {type: string, description: 校方验证页的用户名回显}
+                  identityVerified: {type: boolean, description: 本人身份已核实，可换取平台会话，独立于课表加载结果}
+                  term: {type: string}
+                  week: {type: string}
+                  reason: {type: string}
+        '401': {description: 无有效令牌}
+  /api/v1/school/login/verify:
+    post:
+      operationId: schoolLoginVerification
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: {type: string, enum: [password, sms, app, send, submit]}
+                password: {type: string, format: password, writeOnly: true, description: 仅在 password 阶段提交一次}
+                code: {type: string, writeOnly: true, pattern: '^[0-9]{6}$', description: 仅 submit 提供}
+      responses:
+        '200': {description: 已接受本阶段的操作，继续轮询}
+        '400': {description: 验证方式或输入无效}
+        '401': {description: 令牌无效}
+        '409': {description: 操作已提交或阶段已变化}
+  /api/v1/school/{section}:
+    get:
+      operationId: schoolSnapshot
+      description: 只读数据库。jobs 返回最近 100 个任务，rooms 返回校区共享批次或 null，其余栏目返回本人记录数组。schedule 周表的 data.dates 是周一至周日的七个月日字符串（MM/DD）。总表和未核实日期的旧记录不含此字段。
+      security: [{session: []}]
+      parameters:
+        - name: section
+          in: path
+          required: true
+          schema: {type: string, enum: [profile, schedule, exams, gpa, scores, progress, cet, innovation, rooms, jobs]}
+        - in: query
+          name: week
+          description: 仅 schedule 和 rooms 支持，按校方教学周查询。
+          schema: {type: integer, minimum: 1, maximum: 53}
+        - in: query
+          name: term
+          description: 仅 scores 支持，按校方学期原文查询。
+          schema: {type: string, minLength: 1, maxLength: 64}
+        - in: query
+          name: scope
+          description: 仅 gpa 支持，依次为累计、单学期、学年、累计明细。
+          schema: {type: string, enum: [cumulative, semester, year, courses]}
+        - in: query
+          name: building
+          description: 仅 rooms 支持，教学楼原名，可与 week 一同传入。
+          schema: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        '200':
+          description: 最近核实的结果，不直接访问教务网站
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      oneOf:
+                        - {$ref: '#/components/schemas/SchoolRecord'}
+                        - {$ref: '#/components/schemas/SchoolJob'}
+                  - type: object
+                    nullable: true
+                    properties:
+                      school: {type: string}
+                      term: {type: string}
+                      first_week: {type: integer}
+                      last_week: {type: integer}
+                      checked_at: {type: string, format: date-time}
+                      rooms:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            campus: {type: string}
+                            week: {type: integer}
+                            building: {type: string}
+                            room: {type: string}
+                            ambiguous: {type: boolean}
+                            availableMondayToSunday:
+                              type: array
+                              minItems: 7
+                              maxItems: 7
+                              items: {type: array, items: {type: string}}
+        '400': {description: 未知栏目、筛选条件无效或不适用于本栏目}
+        '401': {description: 会话无效}
+        '403': {description: 未绑定或已停用}
+  /api/v1/school/{section}/refresh:
+    post:
+      operationId: refreshSchoolSection
+      security: [{session: []}]
+      parameters:
+        - name: section
+          in: path
+          required: true
+          schema: {type: string, enum: [profile, schedule, exams, gpa, scores, progress, cet, innovation]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                term: {type: string, pattern: '^20[0-9]{2}[春夏秋]季$', description: 仅查指定学期的个人成绩时填写}
+      responses:
+        '202':
+          description: 新建或复用同范围任务
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: integer, format: int64}
+        '400': {description: 栏目或学期无效}
+        '401': {description: 会话无效}
+        '403': {description: 未绑定或已停用}
+  /api/v1/school/jobs/{job}/cancel:
+    post:
+      operationId: cancelSchoolJob
+      security: [{session: []}]
+      parameters:
+        - name: job
+          in: path
+          required: true
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: 只有本人未结束的任务可取消，已完整交付的结果保留
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled: {type: boolean}
+        '401': {description: 会话无效}
+        '403': {description: 未绑定或已停用}
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      requestBody: {$ref: '#/components/requestBodies/Credentials'}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '400': {description: 用户名、密码或请求格式无效}
+        '409': {description: 用户名已注册}
+        '429': {description: 请求过多}
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      requestBody: {$ref: '#/components/requestBodies/Credentials'}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '400': {description: 用户名、密码或请求格式无效}
+        '401': {description: 用户名或密码错误}
+        '429': {description: 请求过多}
+  /api/v1/me:
+    get:
+      operationId: me
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 当前账号
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [username]
+                properties:
+                  username: {type: string}
+        '401': {description: 未登录、会话失效或已退出}
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 可用当前访问或续期凭证撤销该设备会话。重复撤销同一格式有效的令牌也返回成功。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+        '401': {description: 缺少令牌或格式错误}
+components:
+  parameters:
+    ShareId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  schemas:
+    MarketPerson:
+      type: object
+      required: [id, name, school, label, student, gender]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        school: {type: string}
+        label: {type: string}
+        student: {type: boolean, description: 当前拥有本校集市权限，不能用于判定教务身份}
+        temporary: {type: boolean, description: 仅限集市的限时授权，无教务权限，不提供性别}
+        gender: {type: string, description: 其他人只收到获准公开的值，没有则为空字符串}
+        showGender: {type: boolean}
+    MarketGoods:
+      type: object
+      properties:
+        scope: {type: string, enum: [campus, city], default: campus}
+        title: {type: string, minLength: 1, maxLength: 60}
+        price: {type: integer, minimum: 0, maximum: 999999999, description: 人民币分}
+        category: {type: string, minLength: 1, maxLength: 20}
+        condition: {type: string, minLength: 1, maxLength: 20}
+        description: {type: string, maxLength: 1000}
+        place: {type: string, minLength: 1, maxLength: 80}
+    MarketItem:
+      allOf:
+        - $ref: '#/components/schemas/MarketGoods'
+        - type: object
+          required: [id, title, price, category, condition, description, place, scope, seller, photo, favorite, reserved, reservedForMe, createdAt]
+          properties:
+            id: {type: string, format: uuid}
+            seller: {$ref: '#/components/schemas/MarketPerson'}
+            photo: {type: boolean}
+            favorite: {type: boolean}
+            reserved: {type: boolean}
+            reservedForMe: {type: boolean}
+            createdAt: {type: integer, format: int64, description: Unix 毫秒}
+    MarketThread:
+      type: object
+      required: [id, item, peer, selling, state, ended, title, price, photo, reserved, reservedHere, lastAt, lastId, unread, folded, mode, blocked]
+      properties:
+        id: {type: string, format: uuid}
+        item: {type: string, format: uuid, description: 商品删除后仍有效的聊天分组标识}
+        peer: {$ref: '#/components/schemas/MarketPerson'}
+        selling: {type: boolean}
+        state: {type: string, enum: [pending, accepted]}
+        ended: {type: string, enum: ['', sold, withdraw]}
+        title: {type: string}
+        price: {type: integer}
+        photo: {type: boolean}
+        reserved: {type: boolean}
+        reservedHere: {type: boolean}
+        lastId: {type: string, description: 最新可见消息 UUID，无则为空串}
+        lastAt: {type: integer, format: int64}
+        unread: {type: integer}
+        folded: {type: boolean}
+        mode: {type: string, enum: [normal, mute, block]}
+        blocked: {type: boolean}
+    MarketAction:
+      allOf:
+        - $ref: '#/components/schemas/MarketGoods'
+        - type: object
+          required: [op]
+          properties:
+            op: {type: string, enum: [publish, reserve, release, sold, withdraw, favorite, report, profile, ask, send, accept, ignore, read, finish, ack, relation]}
+            item: {type: string, format: uuid}
+            thread: {type: string, format: uuid}
+            clientId: {type: string, format: uuid}
+            lastId: {type: string, format: uuid}
+            peer: {type: string, format: uuid}
+            mode: {type: string, enum: [normal, mute, block]}
+            ids: {type: array, minItems: 1, maxItems: 100, items: {type: string, format: uuid}}
+            photo: {type: string, format: byte, description: 单张 JPEG，最大 512 KiB，长边不超过 2048 像素}
+            favorite: {type: boolean}
+            reason: {type: string, minLength: 1, maxLength: 300}
+            name: {type: string, minLength: 1, maxLength: 20}
+            showGender: {type: boolean}
+            text: {type: string, minLength: 1, maxLength: 1000}
+    SharePrice:
+      type: integer
+      minimum: 0
+      maximum: 999999999
+      description: 分享时价格，单位分
+    ShareContent:
+      type: object
+      required: [tab, category, title, cents, priceType, link, place, body, tried, photos]
+      properties:
+        tab: {type: string, enum: [goods, food]}
+        category: {type: string, enum: [宿舍神器, 数码电子, 学习用品, 服饰穿搭, 生活日用, 运动户外, 校内食堂, 校园周边, 外卖推荐, 奶茶甜品, 零食饮料, 聚餐探店, 其他]}
+        title: {type: string, minLength: 1, maxLength: 80}
+        cents: {$ref: '#/components/schemas/SharePrice'}
+        priceType: {type: string, enum: [item, person], description: 仅美食可选人均价 person}
+        link: {type: string, maxLength: 2048, description: 不带凭据的 HTTP(S) 商品链接。美食有位置可留空}
+        place: {type: string, maxLength: 160, description: 美食位置，未填写传空字符串}
+        body: {type: string, maxLength: 2000, description: 亲测必填，其他可为空字符串}
+        tried: {type: boolean}
+        photos:
+          type: array
+          minItems: 1
+          maxItems: 9
+          description: 首张为封面。写入使用 JPEG 的 Base64，单张解码后最多 512 KiB、长边不超过 4096、最多 1200 万像素。编辑可传原帖图片 UUID。读取只返回 UUID。
+          items: {type: string}
+    SharePost:
+      allOf:
+        - $ref: '#/components/schemas/ShareContent'
+        - type: object
+          required: [id, author, createdAt, owned, liked, favorited, likes, favorites, commentCount]
+          properties:
+            id: {type: string, format: uuid}
+            author: {type: string, description: 公开昵称，不包含登录名或学校账号}
+            createdAt: {type: integer, format: int64, description: 原始发布时间，Unix 秒}
+            owned: {type: boolean}
+            liked: {type: boolean}
+            favorited: {type: boolean}
+            likes: {type: integer}
+            favorites: {type: integer}
+            commentCount: {type: integer}
+    ShareComment:
+      type: object
+      required: [id, author, createdAt, body, replyTo]
+      properties:
+        id: {type: string, format: uuid}
+        author: {type: string}
+        createdAt: {type: integer, format: int64}
+        body: {type: string, minLength: 1, maxLength: 500}
+        replyTo: {type: string, format: uuid, nullable: true}
+    AiDailyLink:
+      type: object
+      required: [id, title, source, url, original]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        source: {type: string}
+        url: {type: string, description: AIHOT 阅读地址，缺失时为空串}
+        original: {type: string, description: 来源地址，撤回后为空串}
+    AiDailyReport:
+      type: object
+      nullable: true
+      required: [date, title, summary, url, items]
+      properties:
+        date: {type: string, format: date}
+        title: {type: string}
+        summary: {type: string}
+        url: {type: string, format: uri}
+        generatedAt: {type: string, format: date-time}
+        windowStart: {type: string, format: date-time}
+        windowEnd: {type: string, format: date-time}
+        attribution: {type: object, nullable: true, additionalProperties: true}
+        notice: {description: 上游使用说明，原样保留}
+        items:
+          type: array
+          items:
+            allOf:
+              - {$ref: '#/components/schemas/AiDailyLink'}
+              - type: object
+                required: [section, summary]
+                properties:
+                  section: {type: string}
+                  summary: {type: string}
+                  publishedAt: {type: string, format: date-time, nullable: true}
+                  attribution: {type: object, nullable: true, additionalProperties: true}
+    CampusChannel:
+      type: string
+      enum: [notice, lecture, abroad, disclosure, job, internship, startup, fair]
+    CampusArticle:
+      type: object
+      required: [id, channel, site, title, publisher, publishedAt, link, summary, facts, revision, verifiedAt]
+      properties:
+        id: {type: string, format: uuid}
+        channel: {$ref: '#/components/schemas/CampusChannel'}
+        site: {type: string, enum: [today, employment]}
+        title: {type: string}
+        publisher: {type: string, nullable: true}
+        activeUntil: {type: string, format: date-time, nullable: true, description: 截止或结束的排他时刻。仅有日期时取北京时间次日零时}
+        publishedAt: {type: string, format: date-time, description: 校方只提供日期时按北京时间零点表示}
+        link: {type: string, format: uri}
+        summary: {type: string, nullable: true}
+        facts:
+          type: object
+          description: 只提供来源明确给出的字段，截止日期及活动时间保留原文。
+          additionalProperties:
+            oneOf:
+              - {type: string}
+              - {type: array, items: {type: string}}
+        revision: {type: integer, minimum: 1}
+        verifiedAt: {type: string, format: date-time}
+    SchoolRecord:
+      type: object
+      required: [key, scope, data, revision, checkedAt]
+      properties:
+        key: {type: string}
+        scope: {type: string}
+        data: {type: object, additionalProperties: true}
+        revision: {type: integer}
+        checkedAt: {type: string, format: date-time}
+        scoreKey: {type: string, nullable: true, description: 唯一关联的期末成绩键}
+    SchoolJob:
+      type: object
+      required: [id, section, scope, state, updatedAt]
+      properties:
+        id: {type: integer, format: int64}
+        section: {type: string}
+        scope: {type: string}
+        state: {type: string, enum: [queued, running, partial, done, failed, verification, cancelled]}
+        reason: {type: string, nullable: true, description: partial 携带原因表示已结束但部分范围不可查}
+        updatedAt: {type: string, format: date-time}
+  securitySchemes:
+    session:
+      type: http
+      scheme: bearer
+  requestBodies:
+    ShareInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ShareContent'
+    ShareToggle:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [enabled]
+            properties:
+              enabled: {type: boolean}
+    ShareReportInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [body]
+            properties:
+              body: {type: string, minLength: 1, maxLength: 500}
+    ShareCommentInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [body]
+            properties:
+              body: {type: string, minLength: 1, maxLength: 500}
+              replyTo: {type: string, format: uuid, nullable: true, description: 仅允许回复当前分享中的评论}
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username, password]
+            additionalProperties: false
+            properties:
+              username:
+                type: string
+                description: 去除首尾空白并转小写后，允许字母、汉字、数字、下划线和短横线。
+                minLength: 3
+                maxLength: 32
+              password:
+                type: string
+                format: password
+                writeOnly: true
+                minLength: 8
+                maxLength: 128
+                description: 不能全为空白，确认密码仅在手机上校验。
+  responses:
+    ShareList:
+      description: 筛选结果
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, hasMore]
+            properties:
+              items: {type: array, items: {$ref: '#/components/schemas/SharePost'}}
+              hasMore: {type: boolean}
+    ShareDetail:
+      description: 分享及评论
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/SharePost'
+              - type: object
+                required: [comments]
+                properties:
+                  comments: {type: array, items: {$ref: '#/components/schemas/ShareComment'}}
+    ShareSaved:
+      description: 保存成功
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id]
+            properties:
+              id: {type: string, format: uuid}
+    SharePhoto:
+      description: JPEG 图片
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [jpeg]
+            properties:
+              jpeg: {type: string, format: byte}
+    ShareDone:
+      description: 操作完成
+      content:
+        application/json:
+          schema:
+            type: object
+    AiDailyReader:
+      description: 本人日报状态。日期均按北京时间。仅当已订阅、今日已出刊且尚未看完时提醒。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subscribed, readDate, date, ready]
+            properties:
+              subscribed: {type: boolean}
+              readDate: {type: string, format: date, nullable: true}
+              date: {type: string, format: date, nullable: true}
+              ready: {type: boolean}
+    FavoriteChanged:
+      description: 操作完成，重复请求幂等
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok]
+            properties:
+              ok: {type: boolean, enum: [true]}
+    Session:
+      description: 访问令牌最多 15 分钟，设备续期截止时间固定
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username, token, refreshToken, expiresAt, schoolLogin]
+            properties:
+              username: {type: string}
+              token: {type: string, pattern: '^[0-9a-f]{64}$'}
+              refreshToken: {type: string, pattern: '^[0-9a-f]{64}$'}
+              expiresAt: {type: integer, format: int64, description: 设备登录截止 Unix 秒}
+              schoolLogin: {type: boolean, description: 是否经核实的教务直登}

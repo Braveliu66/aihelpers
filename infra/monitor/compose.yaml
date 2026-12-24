@@ -1,0 +1,52 @@
+name: youpu-monitor
+x-monitor-logging: &monitor-logging
+  driver: local
+  options: {max-size: "10m", max-file: "3", compress: "true"}
+services:
+  prometheus:
+    logging: *monitor-logging
+    image: prom/prometheus:v3.5.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.config.file=/auth/web.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=90d
+      - --web.enable-remote-write-receiver
+    ports: ["127.0.0.1:18790:9090"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rules.yml:/etc/prometheus/rules.yml:ro
+      - ../../.local/admin/web.yml:/auth/web.yml:ro
+      - ../../.local/admin/monitor-password:/auth/password:ro
+      - metrics:/prometheus
+  alertmanager:
+    logging: *monitor-logging
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml","--storage.path=/alertmanager","--web.config.file=/auth/web.yml","--cluster.listen-address="]
+    ports: ["127.0.0.1:18793:9093"]
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ../../.local/admin/web.yml:/auth/web.yml:ro
+      - alarms:/alertmanager
+  grafana:
+    profiles: ["grafana"]
+    logging: *monitor-logging
+    image: grafana/grafana:12.3.1
+    ports: ["127.0.0.1:18731:3000"]
+    environment:
+      GF_SERVER_ROOT_URL: http://127.0.0.1:18730/
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /auth/grafana
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      YOUPU_METRICS_PASSWORD: ${YOUPU_METRICS_PASSWORD:?Use start-admin.ps1}
+    volumes:
+      - ../../.local/admin/grafana-password:/auth/grafana:ro
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboard.json:/dashboards/youpu.json:ro
+      - grafana:/var/lib/grafana
+volumes:
+  metrics:
+  alarms:
+  grafana:

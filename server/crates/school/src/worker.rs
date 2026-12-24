@@ -1,0 +1,419 @@
+use crate::{academic::*, sync::*};
+use chromiumoxide::Page;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::collections::BTreeSet;
+
+pub struct Worker<'a> {
+    pub db: &'a PgPool,
+    pub page: &'a Page,
+    pub id: i64,
+}
+impl Worker<'_> {
+    pub async fn state(&self, job: i64, state: &str, reason: Option<&str>) -> Result<()> {
+        let done=sqlx::query("UPDATE school_job SET state=$3,reason=$4,updated_at=now() WHERE id=$1 AND owner=$2 AND reason IS NULL AND state IN ('queued','partial','running') AND EXISTS(SELECT 1 FROM school_identity WHERE id=$2 AND active AND (NOT periodic OR background_until>now()))")
+ .bind(job).bind(self.id).bind(state).bind(reason).execute(self.db).await.map_err(|_|"job_update")?;
+        if done.rows_affected() == 0 {
+            return Err("cancelled");
+        }
+        Ok(())
+    }
+    async fn put(&self, job: i64, section: &str, data: &[Record]) -> Result<[i64; 3]> {
+        save(self.db, self.id, job, section, data).await
+    }
+    async fn partial(&self, job: i64) -> Result<()> {
+        self.state(job, "partial", None).await
+    }
+    pub async fn run(&self, job: i64, section: &str, scope: &str, person: &Value) -> Result<()> {
+        self.state(job, "running", None).await?;
+        let start = std::time::Instant::now();
+        let result = self.collect(job, section, scope, person).await;
+        let state = match result {
+            Ok(()) => "done",
+            Err("verification") => "verification",
+            Err("cancelled") => return result,
+            Err("term_not_open") => "partial",
+            Err(_) => "failed",
+        };
+        self.state(job, state, result.err()).await?;
+        println!(
+            "TASK {section} {state} {} ms={}",
+            result.err().unwrap_or("ok"),
+            start.elapsed().as_millis()
+        );
+        result
+    }
+    async fn collect(&self, job: i64, section: &str, scope: &str, person: &Value) -> Result<()> {
+        let p = self.page;
+        let data = match section {
+            "profile" => vec![record("current", "profile", person.clone())],
+            "schedule" => return self.schedule(job, scope).await,
+            "gpa" => return self.grades(job, scope).await,
+            "exams" => {
+                let (current, term, terms) = exams(p).await?;
+                self.note_term(&term, &terms.iter().map(String::as_str).collect::<Vec<_>>())
+                    .await?;
+                self.put(job, section, &current).await?;
+                self.partial(job).await?;
+                let index = terms
+                    .iter()
+                    .position(|t| *t == term)
+                    .ok_or("term_unknown")?;
+                // 本学期全部已含补考。另查上学期及下学期的补考，未开放不清掉旧结果。
+                let mut closed = false;
+                for (i, t) in terms
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i.abs_diff(index) == 1)
+                {
+                    self.partial(job).await?;
+                    match call(p, "filter", json!({"xnxq":t,"kssjd":"补考"}), &[]).await {
+                        Err("term_not_open") => {
+                            closed = true;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                        Ok(_) => (),
+                    }
+                    let v = table(
+                        p,
+                        &[
+                            "课程名称",
+                            "课程代码",
+                            "考试地点",
+                            "座位号",
+                            "考试具体时间",
+                            "考试时间段",
+                        ],
+                    )
+                    .await?;
+                    if selected(&v, "xnxq")? != t || selected(&v, "kssjd")? != "补考" {
+                        return Err("filter_changed");
+                    }
+                    let mut extra = exam_records(&v, t)?;
+                    let today: String = sqlx::query_scalar(
+                        "SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD')",
+                    )
+                    .fetch_one(self.db)
+                    .await
+                    .map_err(|_| "date")?;
+                    extra.retain(|r| {
+                        let date: String = r.data["考试具体时间"]
+                            .as_str()
+                            .unwrap_or("")
+                            .chars()
+                            .filter(char::is_ascii_digit)
+                            .take(8)
+                            .collect();
+                        if date.len() == 8 {
+                            date >= today
+                        } else {
+                            i < index
+                        }
+                    });
+                    if !extra.is_empty() {
+                        self.put(job, section, &extra).await?;
+                    }
+                }
+                return if closed { Err("term_not_open") } else { Ok(()) };
+            }
+            "scores" => {
+                let mut terms = vec![];
+                if scope == "refresh" {
+                    let (current, previous) = self.terms().await?;
+                    terms.push(current);
+                    if let Some(previous) = previous {
+                        terms.push(previous)
+                    }
+                    for row in array(&results(self.db, self.id, "scores").await?)? {
+                        let course = &row["data"]["course"];
+                        if course["成绩"].is_null() && course["最终成绩"].is_null() {
+                            terms.push(string(&row["scope"])?.to_owned())
+                        }
+                    }
+                    terms.sort();
+                    terms.dedup();
+                } else if let Some(term) = scope.strip_prefix("term:") {
+                    terms.push(term.to_owned())
+                }
+                let mut all = scores(p, "期中成绩查询", &terms).await?;
+                self.state(job, "running", None).await?;
+                all.extend(scores(p, "期末成绩查询", &terms).await?);
+                all
+            }
+            "progress" => progress(p).await?,
+            "cet" => cet(p).await?,
+            "innovation" => innovation(p).await?,
+            _ => return Err("invalid_section"),
+        };
+        let change = self.put(job, section, &data).await?;
+        if section == "scores" && change[0] + change[1] > 0 {
+            enqueue(self.db, self.id, "progress", "all").await?;
+        }
+        Ok(())
+    }
+    async fn note_term(&self, term: &str, terms: &[&str]) -> Result<()> {
+        let i = terms
+            .iter()
+            .position(|s| *s == term)
+            .ok_or("term_missing")?;
+        let old: Option<String> =
+            sqlx::query_scalar("SELECT current_term FROM academic.academic_terms WHERE owner=$1")
+                .bind(self.id)
+                .fetch_optional(self.db)
+                .await
+                .map_err(|_| "term_read")?;
+        sqlx::query("INSERT INTO academic.academic_terms(owner,current_term,previous_term) VALUES($1,$2,$3) ON CONFLICT(owner) DO UPDATE SET current_term=$2,previous_term=$3,checked_at=now()").bind(self.id).bind(term).bind(terms.get(i+1).copied()).execute(self.db).await.map_err(|_|"term_write")?;
+        if old.is_some_and(|o| o != term) {
+            for s in ["profile", "schedule", "progress", "gpa"] {
+                enqueue(
+                    self.db,
+                    self.id,
+                    s,
+                    if s == "gpa" { "rollover" } else { "all" },
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+    async fn terms(&self) -> Result<(String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT current_term,previous_term FROM academic.academic_terms WHERE owner=$1",
+        )
+        .bind(self.id)
+        .fetch_one(self.db)
+        .await
+        .map_err(|_| "term_missing")
+    }
+    async fn grades(&self, job: i64, scope: &str) -> Result<()> {
+        let p = self.page;
+        let records = results(self.db, self.id, "gpa").await?;
+        let old = array(&records)?;
+        let (current, _) = self.terms().await?;
+        let known = old
+            .iter()
+            .filter(|r| r["scope"] == "courses")
+            .filter_map(|r| r["data"]["term"].as_str())
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        let terms = if scope == "all"
+            && !known.is_empty()
+            && old.iter().any(|r| r["scope"] == "cumulative")
+        {
+            open(p, "学分绩查询").await?;
+            known.into_iter().collect::<Vec<_>>()
+        } else {
+            let (all, terms) = gpa(p).await?;
+            self.put(job, "gpa", &all).await?;
+            terms
+        };
+        self.partial(job).await?;
+        if scope == "first" {
+            return Ok(());
+        }
+        let mut unavailable = false;
+        for term in &terms {
+            if (scope == "all" || (scope != "rollover" && term != &current))
+                && old
+                    .iter()
+                    .any(|r| r["scope"] == "semester" && r["data"]["from"] == *term)
+            {
+                continue;
+            }
+            self.partial(job).await?;
+            match range(p, term, term, "semester").await {
+                Ok(rec) => {
+                    self.put(job, "gpa", &[rec]).await?;
+                }
+                Err("term_not_open" | "range_mismatch") => unavailable = true,
+                Err(e) => return Err(e),
+            }
+        }
+        for from in terms.iter().filter(|s| s.ends_with("秋季")) {
+            let y = from
+                .trim_end_matches("秋季")
+                .parse::<u32>()
+                .map_err(|_| "unknown_year")?
+                + 1;
+            let to = format!("{y}夏季");
+            if !terms.contains(&to) || to == current || !terms.contains(&format!("{y}春季")) {
+                continue;
+            }
+            if old
+                .iter()
+                .any(|r| r["scope"] == "year" && r["data"]["from"] == *from)
+            {
+                continue;
+            }
+            self.partial(job).await?;
+            let rec = range(p, from, &to, "year").await?;
+            self.put(job, "gpa", &[rec]).await?;
+        }
+        if unavailable {
+            Err("term_not_open")
+        } else {
+            Ok(())
+        }
+    }
+    async fn schedule(&self, job: i64, scope: &str) -> Result<()> {
+        let p = self.page;
+        let previous = results(self.db, self.id, "schedule").await?;
+        let old = array(&previous)?;
+        let week = weekly(p).await?;
+        let term = selected(&week, "xnxq")?;
+        self.note_term(term, &options(&week, "xnxq")?).await?;
+        let now = selected(&week, "zc")?;
+        let weeks = options(&week, "zc")?;
+        let pos = weeks.iter().position(|w| *w == now).ok_or("no_week")?;
+        let current = schedule(&week)?;
+        if scope == "first" {
+            self.put(job, "schedule", &[current]).await?;
+            return Ok(());
+        }
+        self.partial(job).await?;
+        open(p, "个人课表查询").await?;
+        let total = schedule(&grid(p).await?)?;
+        if total.scope != term || total.item != "total" {
+            return Err("term_changed");
+        }
+        let mut need = BTreeSet::new();
+        if let Some(prev) = old
+            .iter()
+            .find(|r| r["data"]["term"] == term && r["data"]["week"].is_null())
+            .filter(|_| scope == "refresh")
+        {
+            need.insert(pos + 1);
+            // 旧周表没有日期，只在首次补齐时多取缺失的周。
+            for (i, label) in weeks.iter().enumerate() {
+                if !old.iter().any(|r| {
+                    r["scope"] == term && r["key"] == *label && r["data"]["dates"].is_array()
+                }) {
+                    need.insert(i);
+                }
+            }
+            let a = array(&prev["data"]["entries"])?;
+            let b = array(&total.data["entries"])?;
+            for entry in a
+                .iter()
+                .filter(|e| !b.contains(e))
+                .chain(b.iter().filter(|e| !a.contains(e)))
+            {
+                for s in array(&entry["sessions"])? {
+                    for n in array(&s["weeks"])? {
+                        need.insert(n.as_u64().ok_or("week")? as usize - 1);
+                    }
+                }
+            }
+        } else {
+            need.extend(0..weeks.len());
+        }
+        let initial = scope == "all"
+            && !old
+                .iter()
+                .any(|r| r["scope"] == term && r["key"] == "total");
+        let mut batch = vec![total];
+        if !initial
+            || !old
+                .iter()
+                .any(|r| r["scope"] == term && r["data"] == current.data)
+        {
+            batch.push(current);
+        }
+        call(p, "sub", json!("学生周课表"), &[]).await?;
+        for i in need {
+            if i == pos || i >= weeks.len() {
+                continue;
+            }
+            if initial
+                && old
+                    .iter()
+                    .any(|r| r["scope"] == term && r["key"] == weeks[i])
+            {
+                continue;
+            }
+            self.partial(job).await?;
+            call(p, "filter", json!({"zc":weeks[i]}), &[]).await?;
+            let v = grid(p).await?;
+            if selected(&v, "zc")? != weeks[i] || selected(&v, "xnxq")? != term {
+                return Err("week_mismatch");
+            }
+            let r = schedule(&v)?;
+            if r.data["entries"] == json!([])
+                && old.iter().any(|prior| {
+                    prior["scope"] == term
+                        && prior["data"]["week"] == weeks[i]
+                        && prior["data"]["entries"] != json!([])
+                })
+            {
+                return Err("week_empty_unconfirmed");
+            }
+            if initial {
+                self.put(job, "schedule", &[r]).await?;
+            } else {
+                batch.push(r);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        }
+        self.put(job, "schedule", &batch).await?;
+        Ok(())
+    }
+}
+pub async fn first(db: &PgPool, id: i64) -> Result<()> {
+    // 调用方已持有浏览器独占锁，恢复本次身份上次意外中止的任务。
+    sqlx::query(
+        "UPDATE school_job SET state='queued' WHERE owner=$1 AND structured
+       AND state IN ('running','partial') AND reason IS NULL",
+    )
+    .bind(id)
+    .execute(db)
+    .await
+    .map_err(|_| "job_recovery")?;
+    let finished:Vec<(String,String)>=sqlx::query_as(
+        "SELECT DISTINCT section,scope FROM school_job WHERE owner=$1 AND structured
+         AND (state='done' OR (section='exams' AND state='partial' AND reason='term_not_open'))
+         AND CASE section
+          WHEN 'profile' THEN EXISTS(SELECT FROM academic.students WHERE owner=$1)
+          WHEN 'schedule' THEN EXISTS(SELECT FROM academic.schedules WHERE owner=$1 AND
+               (item='total' OR school_job.scope='first'))
+          WHEN 'scores' THEN EXISTS(SELECT FROM academic.grades WHERE owner=$1)
+          WHEN 'gpa' THEN EXISTS(SELECT FROM academic.gpa_statistics WHERE owner=$1 AND scope='cumulative')
+          WHEN 'exams' THEN EXISTS(SELECT FROM academic.exam_arrangements WHERE owner=$1)
+          WHEN 'progress' THEN EXISTS(SELECT FROM academic.learning_progress WHERE owner=$1)
+          WHEN 'cet' THEN EXISTS(SELECT FROM academic.cet_scores WHERE owner=$1)
+          WHEN 'innovation' THEN EXISTS(SELECT FROM academic.innovation_credits WHERE owner=$1)
+          ELSE false END"
+    ).bind(id).fetch_all(db).await.map_err(|_|"job_read")?;
+    for (section, scope) in [
+        ("profile", "all"),
+        ("schedule", "first"),
+        ("exams", "all"),
+        ("gpa", "first"),
+        ("schedule", "all"),
+        ("scores", "all"),
+        ("gpa", "all"),
+        ("progress", "all"),
+        ("cet", "all"),
+        ("innovation", "all"),
+    ] {
+        if !finished.iter().any(|(s, r)| s == section && r == scope) {
+            enqueue(db, id, section, scope).await?;
+        }
+    }
+    Ok(())
+}
+pub async fn drain(worker: &Worker<'_>, person: &Value) -> Result<()> {
+    loop {
+        let next:Option<(i64,String,String)>=sqlx::query_as("SELECT j.id,section,scope FROM school_job j JOIN school_identity i ON i.id=owner WHERE owner=$1 AND structured AND state='queued' AND active AND (NOT periodic OR background_until>now()) ORDER BY j.id LIMIT 1")
+ .bind(worker.id).fetch_optional(worker.db).await.map_err(|_|"job_read")?;
+        let Some((job, section, scope)) = next else {
+            break;
+        };
+        if let Err(e @ ("verification" | "manual_dialog")) =
+            worker.run(job, &section, &scope, person).await
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
+}

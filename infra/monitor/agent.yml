@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 30s
+  scrape_timeout: 4s
+scrape_configs:
+  - job_name: youpu
+    authorization:
+      credentials_file: scrape
+    http_sd_configs:
+      - url: http://127.0.0.1:18767/targets
+        refresh_interval: 5s
+        authorization:
+          credentials_file: scrape
+remote_write:
+  - url: http://127.0.0.1:18790/api/v1/write
+    basic_auth:
+      username: youpu
+      password_file: monitor-password

@@ -1,0 +1,254 @@
+package cn.youpu.campus
+
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.*
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import cn.youpu.campus.R.drawable as Art
+
+// 只重编码用户主动挑选的像素，不上传原图的定位、拍摄信息或本机路径。
+private fun preparePhoto(resolver: ContentResolver, uri: Uri): ByteArray {
+    val bitmap = if (Build.VERSION.SDK_INT >= 28) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val edge = maxOf(info.size.width, info.size.height)
+            if (edge > 1280) decoder.setTargetSampleSize((edge + 1279) / 1280)
+        }
+    } else {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, options) }
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1280) options.inSampleSize *= 2
+        options.inJustDecodeBounds = false
+        requireNotNull(resolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, options) })
+    }
+    try {
+        val bytes = ByteArrayOutputStream()
+        for (quality in listOf(88, 72, 55, 35)) {
+            bytes.reset()
+            check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes))
+            if (bytes.size() <= 512 * 1024) return bytes.toByteArray()
+        }
+        error("photo size")
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+@Composable
+internal fun MarketPhoto(market: MarketState, id: String, present: Boolean, modifier: Modifier, draft: ByteArray? = null,
+    full: Boolean = false) {
+    var retry by remember(id) { mutableIntStateOf(0) }
+    var failed by remember(id, retry) { mutableStateOf(false) }
+    val image by produceState<Bitmap?>(null, id, present, draft, retry) {
+        value = null
+        if (present) try {
+            val data = draft ?: market.photo(id)
+            value = withContext(Dispatchers.Default) {
+                val opts = BitmapFactory.Options().apply { inSampleSize = if (full) 1 else 2 }
+                requireNotNull(BitmapFactory.decodeByteArray(data, 0, data.size, opts))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        val current = image
+        when {
+            !present -> Glyph(Art.ic_shopping_bag, size = 28)
+            current != null -> Image(current.asImageBitmap(), "商品照片", Modifier.fillMaxSize(),
+                contentScale = if (full) ContentScale.Fit else ContentScale.Crop)
+            failed -> Text("重试", Modifier.clickable { retry++ }, fontSize = 13.sp)
+            else -> CircularProgressIndicator(Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+internal fun MarketPublish(pages: MarketPages) {
+    val market = pages.market
+    val me = market.me
+    MarketTop("发布闲置", pages::back)
+    if (me?.student != true) {
+        Text("请使用教务账号登录后发布。")
+        return
+    }
+    val context = LocalContext.current
+    val jobs = rememberCoroutineScope()
+    var photo by remember { mutableStateOf<ByteArray?>(null) }
+    var encoding by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) jobs.launch {
+            encoding = true
+            try {
+                photo = withContext(Dispatchers.IO) { preparePhoto(context.contentResolver, uri) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                pages.info = "图片无法读取或过大，请重新选择。"
+            } finally {
+                encoding = false
+            }
+        }
+    }
+    var title by remember { mutableStateOf("") }
+    var price by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var place by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf(marketCategories.first()) }
+    var condition by remember { mutableStateOf(marketConditions.first()) }
+    var city by remember { mutableStateOf(false) }
+    val cents = marketCents(price)
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp), verticalArrangement = marketGap) {
+        MarketPanel {
+            photo?.let { MarketPhoto(market, "", true, Modifier.fillMaxWidth().height(180.dp), it, true) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+                    enabled = !encoding) {
+                    Text(if (encoding) "处理图片中…" else if (photo == null) "添加商品照片" else "更换照片")
+                }
+                if (photo != null) TextButton({ photo = null }) { Text("移除") }
+            }
+            MarketField("商品标题", title, 60) { title = it }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MarketMenus("分类 · $category ▾", marketCategories) { category = it }
+                MarketMenus("成色 · $condition ▾", marketConditions) { condition = it }
+            }
+            MarketField("价格（元）", price, 10, numeric = true) { price = it }
+            if (price.isNotEmpty() && cents == null) Text("请输入不超过七位整数、两位小数的金额", color = MaterialTheme.colorScheme.error)
+            MarketField("使用情况、配件与瑕疵（选填）", description, 1000, lines = 5) { description = it }
+            MarketField("面交区域，建议选择校园公共区域", place, 80) { place = it }
+        }
+        MarketPanel {
+            Text(me.name + " · " + if (city) me.school else me.label, fontWeight = FontWeight.Bold)
+            if (market.showGender && me.gender.isNotBlank()) Text("公开性别 · " + me.gender)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (city) "威海同城，校外用户也能联系" else "仅本校可见", Modifier.weight(1f))
+                Switch(city, { city = it })
+            }
+            Button({
+                val body = marketOp("publish", "title" to title.trim(), "category" to category, "condition" to condition,
+                    "description" to description.trim(), "place" to place.trim(), "price" to requireNotNull(cents),
+                    "scope" to if (city) "city" else "campus")
+                photo?.let { body.put("photo", Base64.getEncoder().encodeToString(it)) }
+                market.action(body) { pages.browse("mine") }
+            }, Modifier.fillMaxWidth(), enabled = !encoding && !market.busy && title.isNotBlank() &&
+                place.isNotBlank() && cents != null) { Text("确认发布") }
+        }
+    }
+}
+
+@Composable
+internal fun MarketDetails(pages: MarketPages, id: String) {
+    val market = pages.market
+    MarketTop("闲置详情", pages::back)
+    var item by remember { mutableStateOf<MarketItem?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var retry by remember { mutableIntStateOf(0) }
+    val related = market.threads.filter { it.item == id }
+    LaunchedEffect(id, market.items, related, retry) {
+        loading = true
+        item = null
+        try {
+            if (related.none { it.ended.isNotEmpty() }) item = market.item(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            item = null
+        } finally {
+            loading = false
+        }
+    }
+    val goods = item
+    if (goods == null) {
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        else {
+            Text("商品已移除、当前不可见或暂时无法加载。")
+            TextButton({ retry++; market.refresh() }) { Text("刷新") }
+        }
+        return
+    }
+    val mine = goods.seller.id == market.me?.id
+    val contact = related.find { !it.selling && it.state != "closed" }
+    var asking by remember { mutableStateOf(false) }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp), verticalArrangement = marketGap) {
+        MarketPanel {
+            if (goods.photo) MarketPhoto(market, id, true, Modifier.fillMaxWidth().height(270.dp), full = true)
+            Text(goods.title, fontWeight = FontWeight.Bold, fontSize = 21.sp)
+            Text("¥" + marketPrice(goods.price), color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold, fontSize = 26.sp)
+            Text(listOf(goods.category, goods.condition, if (goods.reserved) "已预留" else "在售",
+                if (goods.scope == "city") "威海同城" else "仅本校").joinToString(" · "))
+            if (goods.description.isNotBlank()) Text(goods.description)
+            Text("面交 · " + goods.place)
+            Text(marketTime(goods.createdAt) + " 发布", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        MarketPanel {
+            Text(goods.seller.name + " · " + goods.seller.identity, fontWeight = FontWeight.Bold)
+            if (goods.seller.school.isNotBlank()) Text(goods.seller.school)
+            if (mine) {
+                TextButton({ pages.go("inbox") }) { Text("查看购买申请与聊天") }
+                if (goods.reserved) TextButton({ market.action(marketOp("release", "item" to id)) },
+                    enabled = !market.busy) { Text("取消预留") }
+                Row {
+                    TextButton({ pages.removal = id to "sold" }) { Text("标记售出") }
+                    TextButton({ pages.removal = id to "withdraw" }) { Text("下架") }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ market.action(marketOp("favorite", "item" to id, "favorite" to !goods.favorite)) {
+                        item = goods.copy(favorite = !goods.favorite)
+                        if (market.scope == "favorites" && goods.favorite) pages.back()
+                    } }, enabled = !market.busy) { Text(if (goods.favorite) "取消收藏" else "收藏") }
+                    Button({ if (contact != null) pages.go("chat/" + contact.id) else asking = true },
+                        Modifier.weight(1f), enabled = !market.busy && (contact != null || !goods.reserved)) {
+                        Text(if (contact != null) "查看对话" else if (goods.reserved) "已预留" else "我想要")
+                    }
+                }
+                Row {
+                    TextButton({ pages.report = "item" to id }) { Text("举报商品") }
+                    MarketPeerMenu(pages, goods.seller)
+                }
+            }
+        }
+    }
+    if (asking) {
+        var message by remember { mutableStateOf("你好，这件闲置还在吗？") }
+        AlertDialog({ asking = false }, title = { Text("申请联系卖家") }, text = {
+            Column(verticalArrangement = marketGap) {
+                Text("对方接受后即可聊天。请勿提前转账。")
+                MarketField("给卖家的留言", message, 1000, lines = 4) { message = it }
+                MarketDialogError(market)
+            }
+        }, dismissButton = { TextButton({ asking = false }) { Text("取消") } }, confirmButton = {
+            if (market.canRetry) Button({ market.retry() }, enabled = !market.busy) { Text("重试原申请") }
+            else Button({
+                market.action(marketOp("ask", "item" to id, "text" to message.trim())) {
+                    asking = false
+                    pages.go("chat/" + it.getString("thread"))
+                }
+            }, enabled = !market.busy && message.isNotBlank()) { Text("发送申请") }
+        })
+    }
+}

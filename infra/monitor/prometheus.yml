@@ -1,0 +1,10 @@
+global:
+  evaluation_interval: 15s
+rule_files: [/etc/prometheus/rules.yml]
+alerting:
+  alertmanagers:
+    - basic_auth:
+        username: youpu
+        password_file: /auth/password
+      static_configs:
+        - targets: ["alertmanager:9093"]
