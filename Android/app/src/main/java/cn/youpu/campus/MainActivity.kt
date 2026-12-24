@@ -1,5 +1,6 @@
 package cn.youpu.campus
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,10 +8,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<CampusModel>()
+    internal val dailyLink = mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        dailyLink.value = intent.action == OPEN_DAILY
+    }
     override fun onStart() {
         super.onStart()
         model.visibility(true)
@@ -21,6 +29,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dailyLink.value = savedInstanceState == null && intent.action == OPEN_DAILY
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme(

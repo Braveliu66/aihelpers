@@ -49,16 +49,31 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     var schedule by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
     var site by rememberSaveable { mutableStateOf("") }
+    val reader = model.reader?.takeUnless { guest }
+    val link = (androidx.activity.compose.LocalActivity.current as? MainActivity)?.dailyLink
+    val daily = reader?.let {
+        val device = remember(it) { DailyDevice(model.getApplication(), it) }
+        rememberDaily(device, site == "daily", tab == 0 && site.isEmpty() && !schedule)
+    }
+    LaunchedEffect(link?.value, reader) {
+        if (link?.value == true && reader != null) {
+            link.value = false
+            dialog = ""
+            schedule = false
+            site = "daily"
+        }
+    }
     fun openFunction(name: String) {
         dialog = ""
         when (name) {
+            "AI 日报" -> if (daily == null) dialog = "登录后查看" else site = "daily"
             "校园资讯", "校招信息" -> if (guest) dialog = "登录后查看" else
                 site = if (name == "校园资讯") "today" else "employment"
             else -> dialog = name
         }
     }
     val scroll = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState())
-    val academic = !guest && !model.preview && model.account == null
+    val academic = !guest && !model.preview && model.academic
     val week = model.weeks.find { it.number == model.currentWeek }
     val status = when {
         !academic -> "请使用教务账号登录后查看课表"
@@ -69,7 +84,11 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     fun openSchedule() {
         if (week != null) schedule = true else dialog = "课程表"
     }
-    if (site.isNotEmpty() && !guest) {
+    if (site == "daily" && daily != null) {
+        key(reader) { DailyScreen(daily) { site = "" } }
+        return
+    }
+    if (site.isNotEmpty() && site != "daily" && !guest) {
         key(model.reader, site) { FeedScreen(model, site) { site = "" } }
         return
     }
@@ -102,6 +121,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 Text(model.error.orEmpty(), color = colors.error)
                 if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }
             }
+            if (tab == 0 && daily != null) DailyCard(daily) { site = "daily" }
             when (tab) {
                 0 -> Today(model.tasks, week, status, ::openSchedule) { dialog = it }
                 1 -> Functions(week, ::openSchedule, ::openFunction)
@@ -125,7 +145,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 when (dialog) {
-                    "登录后查看" -> Text("使用有谱账号或已验证的教务账号登录后，即可查看校园资讯和校招信息。")
+                    "登录后查看" -> Text("登录有谱后即可查看 AI 日报、校园资讯和校招信息。")
                     "搜索功能" -> {
                         OutlinedTextField(query, { query = it }, placeholder = { Text("搜索校园功能") }, singleLine = true)
                         val results = tools.filter { it.first.contains(query.trim()) }
@@ -148,8 +168,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                         TextButton({ dialog = ""; openSchedule() }) { Text("课程表") }
                     }
                     "应用设置", "隐私与安全", "数据与同步" -> Text(if (academic)
-                        "教务账号和密码在手机加密保存，课表仅保留在内存中。退出登录会清除本机登录资料。"
-                        else if (guest) "体验模式不读取教务资料。" else "当前有谱账号会话有效期为 15 分钟。")
+                        "有谱手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
+                        else if (guest) "体验模式不读取教务资料。" else "有谱手机登录有效期为一年。")
                     "待办清单" -> { Text("本次使用期间可在首页添加临时待办。")
                         TextButton({ dialog = ""; tab = 0 }) { Text("前往首页") } }
                     else -> Text("此功能暂未开放。")
@@ -162,7 +182,6 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 if (exiting) when {
                     guest -> leaveGuest()
                     model.preview -> model.leavePreview()
-                    academic -> model.leaveSchool()
                     else -> model.logout()
                 }
             }) { Text(if (exiting) "确认退出" else "知道了") }
@@ -267,7 +286,8 @@ private val tools = listOf(
     "待办清单" to Art.ic_list_checks, "校园知识库" to Art.ic_landmark,
     "校招信息" to Art.ic_briefcase_business, "校园资讯" to Art.ic_megaphone,
     "闲置集市" to Art.ic_shopping_bag, "同频交友" to Art.ic_users_round,
-    "好物推荐" to Art.ic_gift, "经验分享" to Art.ic_messages_square
+    "好物推荐" to Art.ic_gift, "经验分享" to Art.ic_messages_square,
+    "AI 日报" to Art.ic_notebook_pen
 )
 
 private val tones = listOf(0xFF78B643, 0xFFF68C37, 0xFF498DEF, 0xFF8074EC, 0xFFF96858, 0xFFAB80EB)
@@ -307,6 +327,16 @@ private fun Functions(week: Week?, schedule: () -> Unit, show: (String) -> Unit)
                     }
                 }
             }
+            if (title == "学习与规划") {
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Row(Modifier.fillMaxWidth().clickable { show("AI 日报") }.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(Art.ic_notebook_pen)
+                    Text("AI 日报", Modifier.weight(1f).padding(start = 10.dp), fontWeight = FontWeight.Bold)
+                    Text("每天 08:30 更新", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Glyph(Art.ic_chevron_right)
+                }
+            }
         }
     }
 }
@@ -314,13 +344,13 @@ private fun Functions(week: Week?, schedule: () -> Unit, show: (String) -> Unit)
 @Composable
 private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, show: (String) -> Unit) {
     val account = model.account
-    val academic = account == null && !guest && !model.preview
+    val academic = !guest && !model.preview && model.academic
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(14.dp)) {
             Glyph(Art.ic_user_round, size = 27)
         }
         Column {
-            Text(if (model.preview) "威海校区学生" else account?.username ?: if (guest) "体验访客" else "教务账号", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text(if (model.preview) "威海校区学生" else if (academic) "教务账号" else account?.username ?: "体验访客", fontSize = 19.sp, fontWeight = FontWeight.Bold)
             Text(if (model.preview) "$school · 仅公开信息" else if (academic) school else if (guest) "尚未登录" else "有谱账号",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

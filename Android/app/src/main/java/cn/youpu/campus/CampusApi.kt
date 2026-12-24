@@ -11,7 +11,6 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 
-class Account(val token: String, val username: String)
 class ApiError(val status: Int) : Exception()
 
 class CampusApi(private val assets: AssetManager) {
@@ -29,7 +28,8 @@ class CampusApi(private val assets: AssetManager) {
     private suspend fun request(path: String, body: JSONObject? = null, token: String? = null) =
         JSONObject(raw(path, body, token))
 
-    private suspend fun raw(path: String, body: JSONObject? = null, token: String? = null) = withContext(Dispatchers.IO) {
+    private suspend fun raw(path: String, body: JSONObject? = null, token: String? = null,
+                            method: String = if (body == null) "GET" else "POST") = withContext(Dispatchers.IO) {
         val connection = URL("https://$host:18765/api/v1/$path").openConnection() as HttpsURLConnection
         try {
             connection.sslSocketFactory = tls
@@ -38,24 +38,23 @@ class CampusApi(private val assets: AssetManager) {
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
             connection.instanceFollowRedirects = false
             connection.useCaches = false
+            connection.requestMethod = method
             if (body != null) {
-                connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
                 val payload = body.toString().toByteArray()
                 connection.setFixedLengthStreamingMode(payload.size)
                 connection.outputStream.use { it.write(payload) }
             }
-            if (connection.responseCode != 200) throw ApiError(connection.responseCode)
-            connection.inputStream.bufferedReader().use { it.readText() }
+            if (connection.responseCode !in 200..299) throw ApiError(connection.responseCode)
+            connection.inputStream.bufferedReader().use { it.readText() }.ifBlank { "{}" }
         } finally {
             connection.disconnect()
         }
     }
 
-    internal suspend fun feed(path: String, token: String) = withContext(Dispatchers.IO) {
-        request("campus/$path", token = token)
-    }
+    internal suspend fun authenticated(path: String, method: String, body: JSONObject?, token: String) =
+        JSONObject(raw(path, body, token, method))
 
     suspend fun startSchool(login: SchoolLogin): String =
         request("school/login", JSONObject().put("student", login.student).put("deviceKey", login.deviceKey)).getString("token")
@@ -81,15 +80,16 @@ class CampusApi(private val assets: AssetManager) {
     suspend fun enter(username: String, password: String, register: Boolean): Account {
         val result = request(if (register) "auth/register" else "auth/login",
             JSONObject().put("username", username.trim()).put("password", password))
-        return Account(result.getString("token"), result.getString("username"))
+        return Account.parse(result)
     }
 
-    suspend fun profile(account: Account) {
-        val me = request("me", token = account.token)
-        check(me.getString("username") == account.username)
-    }
+    suspend fun renew(refreshToken: String) = Account.parse(
+        request("auth/refresh", JSONObject().put("refreshToken", refreshToken)))
+
+    suspend fun exchange(token: String, owner: String) =
+        Account.parse(request("auth/school-session", JSONObject(), token), owner)
 
     suspend fun logout(account: Account) {
-        request("auth/logout", JSONObject(), account.token)
+        request("auth/logout", JSONObject(), account.refreshToken)
     }
 }

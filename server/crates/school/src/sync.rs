@@ -18,10 +18,28 @@ pub async fn init(db: &PgPool) -> Result<()> {
         .execute(&mut *tx)
         .await
         .map_err(|_| "schema_failed")?;
+    // 002～004 同一事务完成。重复 ALTER 会与在途的账号和教务读取争抢表锁。
+    let base_ready: bool =
+        sqlx::query_scalar("SELECT to_regprocedure('academic.link_courses(bigint)') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| "schema_failed")?;
+    if !base_ready {
+        for sql in [
+            include_str!("../../../migrations/002_accounts.sql"),
+            include_str!("../../../migrations/003_academic.sql"),
+            include_str!("../../../migrations/004_academic_tables.sql"),
+        ] {
+            sqlx::raw_sql(sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| "schema_failed")?;
+        }
+    }
     for sql in [
-        include_str!("../../../migrations/002_accounts.sql"),
-        include_str!("../../../migrations/003_academic.sql"),
-        include_str!("../../../migrations/004_academic_tables.sql"),
+        include_str!("../../../migrations/009_device_sessions.sql"),
+        include_str!("../../../migrations/010_daily.sql"),
+        include_str!("../../../migrations/011_daily_reader.sql"),
     ] {
         sqlx::raw_sql(sql)
             .execute(&mut *tx)

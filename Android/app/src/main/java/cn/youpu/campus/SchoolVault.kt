@@ -20,12 +20,22 @@ class SchoolLogin(val student: String, val password: String, val deviceKey: Stri
     ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) })
 
 class SchoolVault(context: Context, scope: String = "hitwh") {
+    private val data = EncryptedFile(context, scope)
+    suspend fun save(login: SchoolLogin) = data.save(JSONObject().put("student", login.student)
+        .put("password", login.password).put("key", login.deviceKey))
+    suspend fun load(): SchoolLogin? = data.load()?.let {
+        SchoolLogin(it.getString("student"), it.getString("password"), it.getString("key"))
+    }
+    suspend fun forget() = data.forget()
+}
+
+internal class EncryptedFile(context: Context, scope: String) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "$scope.login"))
     private val alias = "youpu.$scope.v1"
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun key() = store().getKey(alias, null) as? SecretKey
 
-    suspend fun save(login: SchoolLogin) = withContext(Dispatchers.IO) {
+    suspend fun save(data: JSONObject) = withContext(Dispatchers.IO) {
         val secret = key() ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -34,8 +44,7 @@ class SchoolVault(context: Context, scope: String = "hitwh") {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secret)
         check(cipher.iv.size == 12)
-        val encrypted = cipher.doFinal(JSONObject().put("student",login.student)
-            .put("password",login.password).put("key",login.deviceKey).toString().toByteArray())
+        val encrypted = cipher.doFinal(data.toString().toByteArray())
         val out = file.startWrite()
         try {
             out.write(cipher.iv)
@@ -47,13 +56,12 @@ class SchoolVault(context: Context, scope: String = "hitwh") {
         }
     }
 
-    suspend fun load(): SchoolLogin? = withContext(Dispatchers.IO) {
+    suspend fun load(): JSONObject? = withContext(Dispatchers.IO) {
         if (!file.baseFile.exists()) return@withContext null
         val bytes = file.readFully()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, requireNotNull(key()), GCMParameterSpec(128, bytes, 0, 12))
-        val data = JSONObject(String(cipher.doFinal(bytes,12,bytes.size-12),Charsets.UTF_8))
-        SchoolLogin(data.getString("student"),data.getString("password"),data.getString("key"))
+        JSONObject(String(cipher.doFinal(bytes,12,bytes.size-12),Charsets.UTF_8))
     }
 
     suspend fun forget() = withContext(Dispatchers.IO) {

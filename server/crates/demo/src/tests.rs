@@ -195,12 +195,16 @@ async fn login_is_scoped_revocable_and_expires() {
     call(&db, "me", None, token, 401).await;
     let new = call(&db, "auth/login", creds, "", 200).await;
     assert_ne!(first["token"], new["token"]);
-    sqlx::query("UPDATE app_session SET expires_at=now()")
+    sqlx::query("UPDATE app_session SET expires_at=now() WHERE account_id=$1")
+        .bind(owner)
         .execute(&db)
         .await
         .unwrap();
     call(&db, "me", None, new["token"].as_str().unwrap(), 401).await;
 }
+
+#[path = "daily_tests.rs"]
+mod daily_tests;
 
 async fn feed_state(db: &PgPool, token: &str) -> Value {
     let response = call(db, "campus/sources", None, token, 200).await;

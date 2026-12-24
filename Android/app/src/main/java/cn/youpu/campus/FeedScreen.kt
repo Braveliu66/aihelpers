@@ -222,7 +222,7 @@ internal fun FeedScreen(model: CampusModel, site: String, close: () -> Unit) {
         }
     }
     if (filters) Filters(model, filter, { filters = false }) { filter = it; filters = false }
-    if (sorting) JobTabOrder(tabs, { sorting = false }) { order ->
+    if (sorting) TabOrder("校招栏目排序", tabs, jobTabs(null), { channels[it] ?: "全部" }, { sorting = false }) { order ->
         tabs = order
         if (owner != null) preferences?.edit()?.putString(owner, order.joinToString(","))?.apply()
         sorting = false
@@ -230,12 +230,13 @@ internal fun FeedScreen(model: CampusModel, site: String, close: () -> Unit) {
 }
 
 @Composable
-private fun JobTabOrder(current: List<String>, cancel: () -> Unit, save: (List<String>) -> Unit) {
+internal fun TabOrder(title: String, current: List<String>, defaults: List<String>, label: (String) -> String,
+                      cancel: () -> Unit, save: (List<String>) -> Unit) {
     var draft by remember { mutableStateOf(current) }
-    AlertDialog(onDismissRequest = cancel, title = { Text("校招栏目排序") }, text = {
+    AlertDialog(onDismissRequest = cancel, title = { Text(title) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             draft.forEachIndexed { index, key ->
-                val name = channels[key] ?: "全部"
+                val name = label(key)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text((index + 1).toString(), Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary)
                     Text(name, Modifier.weight(1f), fontSize = 16.sp)
@@ -251,7 +252,7 @@ private fun JobTabOrder(current: List<String>, cancel: () -> Unit, save: (List<S
                     }
                 }
             }
-            TextButton({ draft = jobTabs(null) }) { Text("恢复默认") }
+            TextButton({ draft = defaults }) { Text("恢复默认") }
         }
     }, dismissButton = { TextButton(cancel) { Text("取消") } },
         confirmButton = { Button({ save(draft) }) { Text("保存") } })

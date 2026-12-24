@@ -32,8 +32,19 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun CampusScreen(model: CampusModel) {
     var guest by rememberSaveable { mutableStateOf(false) }
-    if (model.preview || enteredCampus(model.account != null, model.stage) || guest) {
+    if (enteredCampus(model.account != null, model.preview, guest)) {
         CampusTabs(model, guest) { model.tasks.clear(); guest = false }
+        if (model.academic && model.stage in listOf("choose", "selected", "code")) {
+            AlertDialog(
+                onDismissRequest = model::leaveSchool,
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        SchoolChallenge(model)
+                    }
+                },
+                confirmButton = {}
+            )
+        }
         return
     }
     val colors = MaterialTheme.colorScheme
@@ -162,7 +173,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
         Spacer(Modifier.height(10.dp))
         Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
     }
-    if (school) Text("验证通过后，教务账号和密码将加密保存在本机用于自动登录。退出教务登录即删除。",
+    if (school) Text("验证通过后，教务账号和密码将加密保存在本机，用于打开 App 时恢复教务登录。退出有谱即删除。",
         Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     Spacer(Modifier.height(14.dp))
     Button(onClick = ::submit, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBAD65D), contentColor = Color(0xFF203317)), enabled = !model.busy, shape = shape,

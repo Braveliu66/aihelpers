@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
-  title: 有谱账号、教务与校园信息
-  version: 0.8.0
+  title: 有谱账号、教务、校园信息与 AI 日报
+  version: 0.9.0
   description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份，USB 教务直登仅可读取本人课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
 servers:
   - url: https://{host}:18765
@@ -10,6 +10,134 @@ servers:
         default: 192.168.137.1
         description: 调试证书对应的电脑局域网 IPv4 地址
 paths:
+  /api/v1/auth/refresh:
+    post:
+      operationId: renewDeviceSession
+      description: 轮换设备凭证和短期令牌，不重置首次登录起算的 12 个自然月期限。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              additionalProperties: false
+              properties:
+                refreshToken: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '400': {description: 请求格式无效}
+        '401': {description: 设备登录到期、凭证已使用或已撤销}
+  /api/v1/auth/school-session:
+    post:
+      operationId: exchangeVerifiedIdentity
+      description: 仅一次使用已核实本人身份的校方流程票据换取独立有谱会话。新会话不直接授权教务查询。
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '401': {description: 未核验、已停用或已兑换}
+  /api/v1/ai-daily/latest:
+    get:
+      operationId: getLatestAiDaily
+      description: 登录后阅读，未订阅也可用。仅返回符合来源时效的版本。
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 当期状态和有效日报
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, report]
+                properties:
+                  state: {type: string, enum: [ready, pending, failed, disabled]}
+                  report: {$ref: '#/components/schemas/AiDailyReport'}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/subscription:
+    get:
+      operationId: getAiDailySubscription
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/AiDailyReader'}
+        '401': {description: 需要有谱会话}
+    put:
+      operationId: setAiDailySubscription
+      description: 更新本人订阅状态。退订保留收藏和最后看完期号。
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subscribed]
+              additionalProperties: false
+              properties:
+                subscribed: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/AiDailyReader'}
+        '400': {description: 无效开关}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/read:
+    put:
+      operationId: finishAiDaily
+      description: 仅在点击看完时写入，补传旧期号不会回退状态。
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date]
+              additionalProperties: false
+              properties:
+                date: {type: string, format: date}
+      responses:
+        '200': {$ref: '#/components/responses/AiDailyReader'}
+        '400': {description: 期号无效或尚未发布}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/favorites:
+    get:
+      operationId: listAiDailyFavorites
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 本人收藏，最近收藏在前。撤回后不返回原内容。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/AiDailyLink'}
+                        - type: object
+                          required: [withdrawn]
+                          properties:
+                            withdrawn: {type: boolean}
+        '401': {description: 需要有谱会话}
+  /api/v1/ai-daily/favorites/{item}:
+    parameters:
+      - {in: path, name: item, required: true, schema: {type: string, pattern: '^[a-zA-Z0-9]{1,64}$'}}
+    put:
+      operationId: saveAiDailyFavorite
+      description: 只接受资讯标识，服务端从核实过的日报提取书签。
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/FavoriteChanged'}
+        '401': {description: 需要有谱会话}
+        '404': {description: 当期无此资讯}
+        '503': {description: 暂无可核实的日报}
+    delete:
+      operationId: removeAiDailyFavorite
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/FavoriteChanged'}
+        '401': {description: 需要有谱会话}
   /api/v1/campus/articles:
     get:
       operationId: listCampusArticles
@@ -174,7 +302,7 @@ paths:
       security: [{session: []}]
       responses:
         '200':
-          description: 认证最长 5 分钟。ready 后令牌可读取本人课表 15 分钟。未绑定普通账号。
+          description: 认证最长 5 分钟。ready 后流程令牌可读取本人课表 15 分钟。
           content:
             application/json:
               schema:
@@ -183,6 +311,7 @@ paths:
                 properties:
                   state: {type: string, enum: [login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录并正在核对课表，ready 才可读。schedule_failed 不撤销门户登录。}
                   hint: {type: string, description: 校方验证页的用户名回显}
+                  identityVerified: {type: boolean, description: 本人身份已核实，可换取平台会话，独立于课表加载结果}
                   term: {type: string}
                   week: {type: string}
                   reason: {type: string}
@@ -363,7 +492,7 @@ paths:
       security: [{session: []}]
       responses:
         '200':
-          description: 当前令牌已撤销。重复撤销同一格式有效的令牌也返回成功。
+          description: 可用当前访问或续期凭证撤销该设备会话。重复撤销同一格式有效的令牌也返回成功。
           content:
             application/json:
               schema:
@@ -374,6 +503,41 @@ paths:
         '401': {description: 缺少令牌或格式错误}
 components:
   schemas:
+    AiDailyLink:
+      type: object
+      required: [id, title, source, url, original]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        source: {type: string}
+        url: {type: string, description: AIHOT 阅读地址，缺失时为空串}
+        original: {type: string, description: 来源地址，撤回后为空串}
+    AiDailyReport:
+      type: object
+      nullable: true
+      required: [date, title, summary, url, items]
+      properties:
+        date: {type: string, format: date}
+        title: {type: string}
+        summary: {type: string}
+        url: {type: string, format: uri}
+        generatedAt: {type: string, format: date-time}
+        windowStart: {type: string, format: date-time}
+        windowEnd: {type: string, format: date-time}
+        attribution: {type: object, nullable: true, additionalProperties: true}
+        notice: {description: 上游使用说明，原样保留}
+        items:
+          type: array
+          items:
+            allOf:
+              - {$ref: '#/components/schemas/AiDailyLink'}
+              - type: object
+                required: [section, summary]
+                properties:
+                  section: {type: string}
+                  summary: {type: string}
+                  publishedAt: {type: string, format: date-time, nullable: true}
+                  attribution: {type: object, nullable: true, additionalProperties: true}
     CampusChannel:
       type: string
       enum: [notice, lecture, abroad, disclosure, job, internship, startup, fair]
@@ -446,13 +610,37 @@ components:
                 maxLength: 128
                 description: 不能全为空白，确认密码仅在手机上校验。
   responses:
-    Session:
-      description: 注册或登录成功，会话有效 15 分钟
+    AiDailyReader:
+      description: 本人日报状态。日期均按北京时间。仅当已订阅、今日已出刊且尚未看完时提醒。
       content:
         application/json:
           schema:
             type: object
-            required: [username, token]
+            required: [subscribed, readDate, date, ready]
+            properties:
+              subscribed: {type: boolean}
+              readDate: {type: string, format: date, nullable: true}
+              date: {type: string, format: date, nullable: true}
+              ready: {type: boolean}
+    FavoriteChanged:
+      description: 操作完成，重复请求幂等
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok]
+            properties:
+              ok: {type: boolean, enum: [true]}
+    Session:
+      description: 访问令牌最多 15 分钟，设备续期截止时间固定
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username, token, refreshToken, expiresAt, schoolLogin]
             properties:
               username: {type: string}
               token: {type: string, pattern: '^[0-9a-f]{64}$'}
+              refreshToken: {type: string, pattern: '^[0-9a-f]{64}$'}
+              expiresAt: {type: integer, format: int64, description: 设备登录截止 Unix 秒}
+              schoolLogin: {type: boolean, description: 是否经核实的教务直登}

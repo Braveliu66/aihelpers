@@ -1,6 +1,7 @@
 pub mod academic;
 pub mod browser;
 pub mod campus;
+pub mod daily;
 pub mod entry;
 pub mod grades;
 pub mod inventory;

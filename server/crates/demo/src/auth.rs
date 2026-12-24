@@ -15,6 +15,10 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod session_tests;
+
 pub type Reply = Result<Json<Value>, StatusCode>;
 type Input<T> = Result<Json<T>, JsonRejection>;
 const SERVER: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
@@ -97,12 +101,13 @@ async fn password_auth(state: Accounts, body: Input<Credentials>, new: bool) -> 
         return Err(INVALID);
     }
     state.limit()?;
-    let stored: Option<(i64, String)> =
-        sqlx::query_as("SELECT id,password_hash FROM app_account WHERE username=$1")
-            .bind(&username)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|_| SERVER)?;
+    let stored: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id,password_hash FROM app_account WHERE username=$1 AND password_hash IS NOT NULL",
+    )
+    .bind(&username)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| SERVER)?;
     let permit = HASHERS.try_acquire().map_err(|_| LIMIT)?;
     let saved = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -134,19 +139,100 @@ async fn password_auth(state: Accounts, body: Input<Credentials>, new: bool) -> 
         None=>sqlx::query_scalar("INSERT INTO app_account(username,password_hash) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id")
             .bind(&username).bind(saved.1).fetch_optional(&mut *tx).await.map_err(|_|SERVER)?.ok_or(StatusCode::CONFLICT)?
     };
+    issue(tx, id, username, false).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Refresh {
+    refresh_token: String,
+}
+
+fn session(token: String, refresh: String, username: String, until: i64, school: bool) -> Reply {
+    Ok(Json(
+        json!({"token":token,"refreshToken":refresh,"username":username,
+        "expiresAt":until,"schoolLogin":school}),
+    ))
+}
+
+async fn issue(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    id: i64,
+    username: String,
+    school: bool,
+) -> Reply {
     let secret = token();
-    sqlx::query("DELETE FROM app_session WHERE expires_at<=now()")
+    let refresh = token();
+    sqlx::query("DELETE FROM app_session WHERE coalesce(device_until,expires_at)<=now()")
         .execute(&mut *tx)
         .await
         .map_err(|_| SERVER)?;
-    sqlx::query("INSERT INTO app_session(digest,account_id) VALUES($1,$2)")
+    let until = sqlx::query_scalar(
+        "INSERT INTO app_session(digest,account_id,refresh_digest,school_login,device_until)
+         VALUES($1,$2,$3,$4,((now() AT TIME ZONE 'Asia/Shanghai')+interval '12 months') AT TIME ZONE 'Asia/Shanghai')
+         RETURNING floor(extract(epoch FROM device_until))::bigint")
         .bind(digest(&secret))
         .bind(id)
-        .execute(&mut *tx)
+        .bind(digest(&refresh))
+        .bind(school)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|_| SERVER)?;
     tx.commit().await.map_err(|_| SERVER)?;
-    Ok(Json(json!({"token":secret,"username":username})))
+    session(secret, refresh, username, until, school)
+}
+
+pub async fn refresh(State(state): State<Accounts>, body: Input<Refresh>) -> Reply {
+    let Json(input) = body.map_err(|_| INVALID)?;
+    if input.refresh_token.len() != 64 {
+        return Err(DENIED);
+    }
+    let secret = token();
+    let refresh = token();
+    let (name, until, school) = sqlx::query_as(
+        "UPDATE app_session s SET digest=$2, refresh_digest=$3,
+         expires_at=least(device_until, now()+interval '15 minutes')
+         FROM app_account a WHERE s.account_id=a.id AND refresh_digest=$1 AND device_until>now()
+         RETURNING a.username,floor(extract(epoch FROM device_until))::bigint,school_login",
+    )
+    .bind(digest(&input.refresh_token))
+    .bind(digest(&secret))
+    .bind(digest(&refresh))
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| SERVER)?
+    .ok_or(DENIED)?;
+    session(secret, refresh, name, until, school)
+}
+
+pub async fn school_session(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
+    let student = crate::mobile::take_verified(&state, &bearer(&headers)?).ok_or(DENIED)?;
+    let mut tx = state.db.begin().await.map_err(|_| SERVER)?;
+    let bound: Option<(bool, Option<i64>)> = sqlx::query_as(
+        "SELECT active, account_id FROM school_identity WHERE school='hitwh' AND student=$1 FOR UPDATE")
+        .bind(&student).fetch_optional(&mut *tx).await.map_err(|_| SERVER)?;
+    let (id, name) = match bound {
+        Some((false, _)) => return Err(DENIED),
+        Some((true, Some(id))) => sqlx::query_as("SELECT id,username FROM app_account WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| SERVER)?,
+        _ => {
+            // 保留名称包含冒号，普通注册无法占用。仅用校方已核实的主体，绝不按用户名猜测关联。
+            sqlx::query_as(
+                "INSERT INTO app_account(username,school_subject) VALUES($1,$2)
+                 ON CONFLICT(school_subject) DO UPDATE SET school_subject=excluded.school_subject
+                 RETURNING id,username",
+            )
+            .bind(format!("hitwh:{}", &token()[..32]))
+            .bind(digest(&format!("hitwh:{student}")))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| SERVER)?
+        }
+    };
+    issue(tx, id, name, true).await
 }
 
 pub async fn me(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
@@ -159,7 +245,7 @@ pub async fn me(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
 pub async fn logout(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
     let key = bearer(&headers)?;
     state.mobile.lock().map_err(|_| SERVER)?.remove(&key);
-    sqlx::query("DELETE FROM app_session WHERE digest=$1")
+    sqlx::query("DELETE FROM app_session WHERE digest=$1 OR refresh_digest=$1")
         .bind(key)
         .execute(&state.db)
         .await

@@ -17,6 +17,7 @@ use youpu_school::mobile::{Action, Stage};
 
 pub type Sessions = Arc<Mutex<HashMap<Vec<u8>, Flow>>>;
 pub struct Flow {
+    student: Option<String>,
     status: watch::Receiver<Stage>,
     action: mpsc::Sender<Action>,
     expires: Instant,
@@ -52,6 +53,15 @@ pub fn schedule_owner(s: &Accounts, key: &[u8]) -> Option<i64> {
     })
     .flatten()
 }
+
+pub fn take_verified(s: &Accounts, key: &[u8]) -> Option<String> {
+    access(s, key, |flow| match &*flow.status.borrow() {
+        Stage::Ready(..) | Stage::ScheduleFailed(_, true) => flow.student.take(),
+        _ => None,
+    })
+    .flatten()
+}
+
 pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>) -> Reply {
     let student = input.student.trim().to_owned();
     if !(4..=32).contains(&student.len())
@@ -74,7 +84,7 @@ pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>
     if sessions.values().any(|v| {
         !matches!(
             *v.status.borrow(),
-            Stage::Ready(..) | Stage::Failed(_) | Stage::ScheduleFailed(_)
+            Stage::Ready(..) | Stage::Failed(_) | Stage::ScheduleFailed(..)
         )
     }) {
         return Err(StatusCode::CONFLICT);
@@ -82,6 +92,7 @@ pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>
     sessions.insert(
         key.clone(),
         Flow {
+            student: Some(student.clone()),
             status,
             action,
             expires: Instant::now() + Duration::from_secs(310),
@@ -101,12 +112,12 @@ pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>
             Err(reason) => {
                 eprintln!("MOBILE_LOGIN {reason}");
                 v.expires = Instant::now() + Duration::from_secs(60);
-                let portal = matches!(*tx.borrow(), Stage::Portal);
-                tx.send_replace(if portal {
-                    Stage::ScheduleFailed(reason)
-                } else {
-                    Stage::Failed(reason)
-                });
+                let failure = match *tx.borrow() {
+                    Stage::Verified => Stage::ScheduleFailed(reason, true),
+                    Stage::Portal => Stage::ScheduleFailed(reason, false),
+                    _ => Stage::Failed(reason),
+                };
+                tx.send_replace(failure);
             }
         });
     });
@@ -124,8 +135,10 @@ pub async fn status(State(state): State<Accounts>, headers: HeaderMap) -> Reply 
             match &*status {
                 Stage::Login => json!({"state":"login"}),
                 Stage::Password => json!({"state":"password"}),
-                Stage::Portal => json!({"state":"portal"}),
-                Stage::ScheduleFailed(reason) => json!({"state":"schedule_failed","reason":reason}),
+                Stage::Portal | Stage::Verified => json!({"state":"portal"}),
+                Stage::ScheduleFailed(reason, verified) => {
+                    json!({"state":"schedule_failed","reason":reason,"identityVerified":verified})
+                }
                 Stage::Choose => json!({"state":"choose"}),
                 Stage::Selected(hint) => json!({"state":"selected","hint":hint}),
                 Stage::Sent(hint) => json!({"state":"code","hint":hint}),
@@ -133,7 +146,9 @@ pub async fn status(State(state): State<Accounts>, headers: HeaderMap) -> Reply 
                     json!({"state":"code","hint":hint,"reason":"code_rejected"})
                 }
                 Stage::Opening => json!({"state":"opening"}),
-                Stage::Ready(_, term, week) => json!({"state":"ready","term":term,"week":week}),
+                Stage::Ready(_, term, week) => {
+                    json!({"state":"ready","term":term,"week":week,"identityVerified":true})
+                }
                 Stage::Failed(reason) => json!({"state":"failed","reason":reason}),
             }
         })
@@ -185,6 +200,93 @@ pub async fn verify(
 mod tests {
     use super::*;
     use axum::http::header::AUTHORIZATION;
+
+    #[tokio::test]
+    #[ignore = "requires isolated aihelper_test"]
+    async fn school_session_tests_keep_app_separate_from_course_authority() {
+        let db = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT current_database()")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            "aihelper_test"
+        );
+        crate::init(&db).await.unwrap();
+        let state = Accounts::new(db.clone());
+        let student = token();
+        let exchange = || {
+            let secret = token();
+            let (action, _) = mpsc::channel(1);
+            let (_, status) = watch::channel(Stage::ScheduleFailed("no_schedule", true));
+            state.mobile.lock().unwrap().insert(
+                digest(&secret),
+                Flow {
+                    student: Some(student.clone()),
+                    status,
+                    action,
+                    expires: Instant::now() + Duration::from_secs(30),
+                    sent: false,
+                },
+            );
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, format!("Bearer {secret}").parse().unwrap());
+            crate::auth::school_session(State(state.clone()), headers)
+        };
+        let anon = exchange().await.unwrap().0;
+        assert_eq!(anon["schoolLogin"], true);
+        assert_eq!(exchange().await.unwrap().0["username"], anon["username"]);
+        let no_password: bool =
+            sqlx::query_scalar("SELECT password_hash IS NULL FROM app_account WHERE username=$1")
+                .bind(anon["username"].as_str().unwrap())
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(no_password);
+        let account: i64 = sqlx::query_scalar(
+            "INSERT INTO app_account(username,password_hash) VALUES($1,'disabled') RETURNING id",
+        )
+        .bind(&student)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let identity: i64 = sqlx::query_scalar(
+            "INSERT INTO school_identity(school,student,profile_id,account_id)
+            VALUES ('hitwh',$1,gen_random_uuid(),$2) RETURNING id",
+        )
+        .bind(&student)
+        .bind(account)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let linked = exchange().await.unwrap().0;
+        assert_eq!(linked["username"], student);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            format!("Bearer {}", linked["token"].as_str().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let blocked = crate::school::read(
+            State(state.clone()),
+            headers.clone(),
+            axum::extract::Path("schedule".to_string()),
+            axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
+        )
+        .await;
+        assert!(matches!(blocked, Err(StatusCode::FORBIDDEN)));
+        sqlx::query("UPDATE school_identity SET active=false WHERE id=$1")
+            .bind(identity)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(matches!(exchange().await, Err(StatusCode::UNAUTHORIZED)));
+        assert!(crate::auth::me(State(state.clone()), headers).await.is_ok());
+    }
+
     #[tokio::test]
     async fn challenge_has_no_access_until_verified_and_expires() {
         let state = Accounts::new(
@@ -199,6 +301,7 @@ mod tests {
         state.mobile.lock().unwrap().insert(
             key.clone(),
             Flow {
+                student: Some("test-user".to_owned()),
                 status,
                 action,
                 expires: Instant::now() + Duration::from_secs(5),
@@ -270,8 +373,13 @@ mod tests {
                 .0["state"],
             "portal"
         );
-        tx.send_replace(Stage::ScheduleFailed("week_changed"));
+        assert_eq!(take_verified(&state, &key), None);
+        tx.send_replace(Stage::ScheduleFailed("identity_mismatch", false));
+        assert_eq!(take_verified(&state, &key), None);
+        tx.send_replace(Stage::ScheduleFailed("week_changed", true));
         assert_eq!(schedule_owner(&state, &key), None);
+        assert_eq!(take_verified(&state, &key).as_deref(), Some("test-user"));
+        assert_eq!(take_verified(&state, &key), None);
         tx.send_replace(Stage::Ready(123, "T".into(), "第1周".into()));
         assert_eq!(schedule_owner(&state, &key), Some(123));
         assert_eq!(schedule_owner(&state, &digest(&token())), None);

@@ -5,12 +5,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DashboardTest {
-    @Test fun onlyAuthenticatedStatesOpenTheDashboard() {
-        for (stage in listOf("", "choose", "selected", "code", "failed", "opening", "login"))
-            assertFalse(enteredCampus(false, stage))
-        for (stage in listOf("portal", "schedule_failed", "ready"))
-            assertTrue(enteredCampus(false, stage))
-        assertTrue(enteredCampus(true, ""))
+    @Test fun schoolFailureDoesNotCloseAnExistingAppSession() {
+        assertTrue(enteredCampus(hasAccount = true, preview = false, guest = false))
+        assertFalse(enteredCampus(hasAccount = false, preview = false, guest = false))
+        assertTrue(enteredCampus(hasAccount = false, preview = true, guest = false))
+        assertTrue(enteredCampus(hasAccount = false, preview = false, guest = true))
     }
 
     @Test fun todayChecksDatesAndKeepsSimultaneousLessons() {

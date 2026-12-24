@@ -1,5 +1,6 @@
 mod auth;
 mod campus;
+mod daily;
 mod mobile;
 mod school;
 use sqlx::PgPool;
@@ -13,7 +14,7 @@ use axum::{
     extract::{DefaultBodyLimit, MatchedPath, Request},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use axum_server::tls_rustls::RustlsConfig;
 use std::{net::Ipv4Addr, time::Instant};
@@ -50,8 +51,21 @@ fn api(db: PgPool) -> Router {
     Router::new()
         .route("/api/v1/auth/register", post(auth::register))
         .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/refresh", post(auth::refresh))
+        .route("/api/v1/auth/school-session", post(auth::school_session))
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/me", get(auth::me))
+        .route("/api/v1/ai-daily/latest", get(daily::latest))
+        .route(
+            "/api/v1/ai-daily/subscription",
+            get(daily::subscription).put(daily::subscribe),
+        )
+        .route("/api/v1/ai-daily/read", put(daily::finish))
+        .route("/api/v1/ai-daily/favorites", get(daily::favorites))
+        .route(
+            "/api/v1/ai-daily/favorites/{item}",
+            put(daily::save).delete(daily::remove),
+        )
         .route("/api/v1/campus/sources", get(campus::sources))
         .route("/api/v1/campus/job-options", get(campus::job_options))
         .route("/api/v1/campus/articles", get(campus::articles))

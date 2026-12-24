@@ -11,6 +11,8 @@ sha2 = "0.10"
 chromiumoxide = "0.9.1"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls-no-alpn", "form"] }
+flate2 = "1"
+httpdate = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 regex = "1"
 base64 = "0.22"

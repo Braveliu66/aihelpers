@@ -6,9 +6,8 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLException
@@ -18,8 +17,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     private val vault = SchoolVault(app)
     private var pending: SchoolLogin? = null
     private var submitted = false
-    private var foreground = false
     private var restoreOnStart = true
+    private val sessions = DeviceSession(app)
     var account by mutableStateOf<Account?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -28,54 +27,30 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     var lastCheck by mutableStateOf<String?>(null)
         private set
     private var expiry: Job? = null
+    private var schoolExpiry: Job? = null
+    private var schoolDeadline = 0L
     private var job: Job? = null
     private var schoolToken: String? = null
+    private var checkingSchool = false
     private var schoolReader: String? = null
     var preview by mutableStateOf(BuildConfig.HITWH_PREVIEW)
         private set
-    private val previewVault = SchoolVault(app, "campus-preview")
-    private val previewLock = Mutex()
-    private var previewAccount: Account? = null
-
-    // 调试包用设备独立的普通账号读公开信息，不授予教务身份。
-    private suspend fun previewSession(expired: Account? = null): Account = previewLock.withLock {
-        previewAccount?.takeIf { it !== expired } ?: kotlin.run {
-            val saved = previewVault.load()
-            val login = saved ?: SchoolLogin("hitwh_" + java.util.UUID.randomUUID().toString().take(18),
-                java.util.UUID.randomUUID().toString())
-            val result = api.enter(login.student, login.password, saved == null)
-            if (saved == null) previewVault.save(login)
-            if (!preview) throw CancellationException()
-            previewAccount = result
-            result
-        }
+    init {
+        if (preview) sessions.select(previewOwner)
     }
 
     fun leavePreview() {
-        preview = false
         restoreOnStart = false
-        val old = previewAccount
-        previewAccount = null
-        if (old != null) viewModelScope.launch { runCatching { api.logout(old) } }
+        logout()
     }
 
+    val academic get() = account?.schoolLogin == true
     internal val reader: String?
-        get() = if (preview) readOwner("preview", "hitwh") else account?.let { readOwner("account", it.username) } ?: schoolReader
+        get() = if (preview) previewOwner else account?.owner
     internal val readStore = ReadStore(app)
 
-    internal suspend fun feed(path: String): org.json.JSONObject {
-        if (preview) {
-            val session = previewSession()
-            return try { api.feed(path, session.token) } catch (e: ApiError) {
-                if (e.status != 401 || !preview) throw e
-                api.feed(path, previewSession(session).token)
-            }
-        }
-        val token = account?.token ?: schoolToken?.takeIf { stage == "ready" } ?: throw ApiError(401)
-        val data = api.feed(path, token)
-        if (token != (account?.token ?: schoolToken)) throw CancellationException()
-        return data
-    }
+    internal suspend fun feed(path: String) =
+        sessions.request(reader ?: throw ApiError(401), "campus/$path")
 
     override fun onCleared() {
         readStore.close()
@@ -96,9 +71,11 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     // 临时待办不落盘，不跨账号保留。
     val tasks = androidx.compose.runtime.mutableStateListOf<Pair<String, Boolean>>()
 
-    private fun clear() {
+    private fun clearSchool() {
+        schoolExpiry?.cancel()
+        schoolExpiry = null
+        schoolDeadline = 0L
         schoolReader = null
-        tasks.clear()
         pending = null
         submitted = false
         schoolToken = null
@@ -108,26 +85,23 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         hint = ""
         codeRejected = false
         term = ""
-        account = null
-        lastCheck = null
-        expiry?.cancel()
-        expiry = null
     }
 
     private fun run(block: suspend () -> Unit) {
         if (busy) return
         busy = true
         error = null
+        checkingSchool = false
         job = viewModelScope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiError) {
-                if (stage.isNotEmpty()) {
-                    if (e.status == 401 || e.status == 403 || schoolToken == null) clear()
+                if (checkingSchool) {
+                    if (e.status == 401 || e.status == 403 || schoolToken == null) clearSchool()
                     error = when (e.status) {
-                        401, 403 -> "教务授权已结束，请重新登录。"
+                        401, 403 -> "教务授权已结束，请重新验证教务身份。"
                         409 -> "已有验证正在进行，请稍后再试。"
                         429 -> "操作过于频繁，请稍后再试。"
                         503 -> "本机尚未开启 USB 教务联调。"
@@ -138,8 +112,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 error = when (e.status) {
                     400 -> "用户名需 3–32 位，密码需 8–128 位。"
                     401 -> if (account == null) "用户名或密码错误" else {
-                        clear()
-                        "登录已过期，请重新登录。"
+                        logout()
+                        "有谱登录已过期，请重新登录。"
                     }
                     409 -> "用户名已存在，换一个或直接登录。"
                     429 -> "请求过于频繁，请稍后重试。"
@@ -153,27 +127,54 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 error = "无法读取服务返回的资料。"
             } finally {
-                if (isActive && stage == "login" && schoolToken == null) clear()
+                if (isActive && checkingSchool && error != null) {
+                    weeks = emptyList()
+                    if (stage == "login" && schoolToken == null) clearSchool()
+                }
                 if (isActive) busy = false
             }
         }
     }
 
     fun visibility(visible: Boolean) {
-        foreground = visible
-        if (!preview && visible && restoreOnStart && !busy) {
+        if (preview || !visible) return
+        val current = account
+        if (current != null && current.expiresAt <= Instant.now().epochSecond) {
+            logout()
+            error = "有谱登录已满一年，请重新登录。"
+            return
+        }
+        if (busy) return
+        if (schoolDeadline != 0L && SystemClock.elapsedRealtime() >= schoolDeadline) clearSchool()
+        if (restoreOnStart) {
             restoreOnStart = false
-            restore()
+            run {
+                val saved = sessions.restore() ?: return@run
+                activate(saved)
+                if (saved.expiresAt <= Instant.now().epochSecond) {
+                    logout()
+                    error = "有谱登录已满一年，请重新登录。"
+                    return@run
+                }
+                loadProfile(saved)
+                if (saved.schoolLogin) restoreSchool()
+            }
+        } else if (current != null && stage.isEmpty()) {
+            run {
+                loadProfile(current)
+                if (current.schoolLogin) restoreSchool()
+            }
         }
     }
 
-    fun restore() = run {
-        val login = try { vault.load() } catch (e: CancellationException) { throw e }
-        catch (_: Exception) {
-            error = "无法解锁手机保存的教务账号，请重新登录。"
-            return@run
+    private suspend fun restoreSchool() {
+        checkingSchool = true
+        val login = vault.load()
+        if (login == null || account?.matchesSchool(login.student) != true) {
+            error = "无法恢复教务登录资料，请重新验证教务身份。"
+            return
         }
-        if (login != null) start(login)
+        start(login)
     }
 
     fun schoolLogin(student: String, password: String) = run {
@@ -181,8 +182,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun start(login: SchoolLogin) {
-        schoolToken = null
-        submitted = false
+        checkingSchool = true
+        clearSchool()
         schoolReader = readOwner("school", login.student)
         pending = login
         stage = "login"
@@ -191,14 +192,15 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun advance(action: String? = null, code: String? = null) = run {
-        val token = schoolToken ?: return@run
-        if (action != null) api.verify(token, action, code)
-        try { poll() } catch (e: ApiError) {
-            if (e.status != 401 || weeks.isEmpty()) throw e
-            clear()
-            val login = vault.load() ?: throw e
-            start(login)
+        checkingSchool = true
+        val token = schoolToken
+        if (academic && (token == null || stage in listOf("failed", "schedule_failed"))) {
+            restoreSchool()
+            return@run
         }
+        if (token == null) return@run
+        if (action != null) api.verify(token, action, code)
+        poll()
     }
 
     private suspend fun poll() {
@@ -209,13 +211,15 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             stage = state.getString("state")
             hint = state.optString("hint")
             codeRejected = state.optString("reason") == "code_rejected"
-            if (stage in listOf("choose", "portal", "schedule_failed", "ready")) {
-                pending?.let { login ->
-                    try { vault.save(login) } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { error = "本机未能保存登录资料，下次需重新输入。" }
-                    pending = null
-                }
+            if (account == null && canExchange(stage, state.optBoolean("identityVerified"))) {
+                val login = requireNotNull(pending)
+                val session = api.exchange(token, requireNotNull(schoolReader))
+                require(session.matchesSchool(login.student))
+                vault.save(login)
+                sessions.save(session)
+                activate(session)
             }
+            if (stage in listOf("ready", "schedule_failed", "failed")) pending = null
             when (stage) {
                 "password" -> {
                     val login = pending
@@ -237,7 +241,6 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 }
                 "choose", "selected", "code" -> return
                 "failed" -> {
-                    pending = null
                     error = when (state.optString("reason")) {
                         "school_busy" -> "教务窗口正在使用，请稍后再试。"
                         "no_schedule" -> "此教务身份尚未采集课表。"
@@ -255,14 +258,11 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 "ready" -> {
                     term = state.getString("term")
                     currentWeek = requireNotNull(weekNumber(state.getString("week")))
-                    if (expiry == null) {
-                        val deadline = SystemClock.elapsedRealtime() + 900000L
-                        expiry = viewModelScope.launch {
-                            while (SystemClock.elapsedRealtime() < deadline) delay(1000)
-                            while (busy) delay(250)
-                            clear()
-                            restoreOnStart = true
-                            if (foreground) visibility(true)
+                    if (schoolExpiry == null) {
+                        schoolDeadline = SystemClock.elapsedRealtime() + 900000L
+                        schoolExpiry = viewModelScope.launch {
+                            delay(900000L)
+                            if (schoolToken == token) clearSchool()
                         }
                     }
                     val result = api.weeks(token, term)
@@ -277,41 +277,70 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
 
     fun leaveSchool() {
         val token = schoolToken
-        val previous = job
-        previous?.cancel()
-        clear()
-        restoreOnStart = false
-        busy = true
-        error = null
-        viewModelScope.launch {
-            previous?.join()
-            try { vault.forget() } catch (_: Exception) { error = "请检查手机本地登录资料是否已清除。" }
-            finally { busy = false }
+        job?.cancel()
+        clearSchool()
+        busy = false
+        error = if (academic) "教务验证已取消，其他功能可继续使用。" else null
+        if (token != null) viewModelScope.launch { runCatching { api.closeSchool(token) } }
+    }
+
+    private fun activate(session: Account) {
+        account = session
+        expiry?.cancel()
+        expiry = viewModelScope.launch {
+            val remaining = session.expiresAt * 1000L - System.currentTimeMillis()
+            if (remaining <= 0) return@launch
+            delay(remaining)
+            if (account === session) {
+                logout()
+                error = "有谱登录已满一年，请重新登录。"
+            }
         }
-        if (token != null) viewModelScope.launch { try { api.closeSchool(token) } catch (_: Exception) {} }
     }
 
     fun enter(name: String, password: String, register: Boolean) = run {
         val session = api.enter(name, password, register)
-        account = session
-        val deadline = SystemClock.elapsedRealtime() + 900000L
-        expiry = viewModelScope.launch {
-            while (SystemClock.elapsedRealtime() < deadline) delay(1000)
-            job?.cancel()
-            clear()
-            error = "登录已过期，请重新登录。"
-        }
+        sessions.save(session)
+        activate(session)
         loadProfile(session)
     }
 
     private suspend fun loadProfile(session: Account) {
-        api.profile(session)
+        val me = sessions.request(session.owner, "me")
+        check(me.getString("username") == session.username)
         lastCheck = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
     }
 
     fun refresh() = run { account?.let { loadProfile(it) } }
-    fun logout() = run {
-        val session = account ?: return@run
-        try { api.logout(session) } finally { clear() }
+
+    fun logout() {
+        val owner = reader ?: return leaveSchool()
+        val token = schoolToken
+        val school = academic
+        sessions.select(null)
+        cancelDaily(getApplication(), owner)
+        preview = false
+        val previous = job
+        previous?.cancel()
+        expiry?.cancel()
+        clearSchool()
+        account = null
+        tasks.clear()
+        lastCheck = null
+        error = null
+        busy = true
+        viewModelScope.launch {
+            previous?.join()
+            try {
+                val current = sessions.remove(owner)
+                if (school) vault.forget()
+                if (token != null) launch { runCatching { api.closeSchool(token) } }
+                if (current != null) launch { runCatching { api.logout(current) } }
+            } catch (_: Exception) {
+                error = "请检查手机本地登录资料是否已清除。"
+            } finally {
+                busy = false
+            }
+        }
     }
 }

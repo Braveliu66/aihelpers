@@ -23,7 +23,8 @@ pub enum Stage {
     Login,
     Password,
     Portal,
-    ScheduleFailed(&'static str),
+    Verified,
+    ScheduleFailed(&'static str, bool),
     Choose,
     Selected(String),
     Sent(String),
@@ -324,6 +325,8 @@ pub async fn login(
         if person["学号"] != student {
             return Err("identity_mismatch");
         }
+        // 学号核验独立于课表是否已采集、是否与本周一致。
+        tx.send_replace(Stage::Verified);
         let id: i64 = sqlx::query_scalar(
             "SELECT id FROM school_identity WHERE school='hitwh' AND active AND student=$1",
         )

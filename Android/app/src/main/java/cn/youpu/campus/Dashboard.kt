@@ -3,8 +3,9 @@ package cn.youpu.campus
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-fun enteredCampus(hasAccount: Boolean, stage: String) =
-    hasAccount || stage in listOf("portal", "ready", "schedule_failed")
+// 教务认证进度不代替有谱登录，已有的有谱会话也不会随教务失效。
+fun enteredCampus(hasAccount: Boolean, preview: Boolean, guest: Boolean) =
+    hasAccount || preview || guest
 
 // 校方日期只有月日，调用方仅传入本次验证的当前周。
 fun Week.onDate(date: LocalDate): List<Lesson>? {

@@ -11,7 +11,7 @@ type Reply = Result<Json<Value>, StatusCode>;
 const SERVER: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 
 async fn owner(db: &mut sqlx::PgConnection, headers: &HeaderMap) -> Result<i64, StatusCode> {
-    let row:Option<(Option<i64>,)>=sqlx::query_as("SELECT i.id FROM app_session s LEFT JOIN school_identity i ON s.account_id=i.account_id AND i.active AND i.school='hitwh' WHERE digest=$1 AND expires_at>now()")
+    let row:Option<(Option<i64>,)>=sqlx::query_as("SELECT i.id FROM app_session s LEFT JOIN school_identity i ON NOT s.school_login AND s.account_id=i.account_id AND i.active AND i.school='hitwh' WHERE digest=$1 AND expires_at>now()")
  .bind(bearer(headers)?).fetch_optional(db).await.map_err(|_|SERVER)?;
     row.ok_or(StatusCode::UNAUTHORIZED)?
         .0

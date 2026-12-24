@@ -71,7 +71,9 @@ fun SchoolChallenge(model: CampusModel) {
         }
     }
     Spacer(Modifier.height(16.dp))
-    TextButton(model::leaveSchool, wide) { Text(if (model.busy) "取消登录" else "返回登录") }
+    TextButton(model::leaveSchool, wide) {
+        Text(if (model.academic) "稍后验证" else if (model.busy) "取消登录" else "返回登录")
+    }
 }
 
 private val shades = listOf(0xFFCCE9D9,0xFFDDE8FD,0xFFFBE3C8,0xFFE6DFF9,0xFFF7DDE3,0xFFCDEBED)
