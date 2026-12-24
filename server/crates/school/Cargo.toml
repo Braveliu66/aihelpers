@@ -1,0 +1,11 @@
+[package]
+name = "youpu-school"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+scraper = "0.24"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "process", "time"] }
+url = "2"

@@ -1,81 +1,98 @@
-openapi: 3.1.0
-info: {title: AIHelper Campus, version: 0.1.0}
+openapi: 3.0.3
+info:
+  title: 有谱普通账号
+  version: 0.2.0
+  description: 真机通过电脑热点使用 HTTPS。只处理有谱账号。响应禁止缓存。
+servers:
+  - url: https://{host}:18765
+    variables:
+      host:
+        default: 192.168.137.1
+        description: 调试证书对应的电脑局域网 IPv4 地址
 paths:
-  /health:
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      requestBody: {$ref: '#/components/requestBodies/Credentials'}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '400': {description: 用户名、密码或请求格式无效}
+        '409': {description: 用户名已注册}
+        '429': {description: 请求过多}
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      requestBody: {$ref: '#/components/requestBodies/Credentials'}
+      responses:
+        '200': {$ref: '#/components/responses/Session'}
+        '400': {description: 用户名、密码或请求格式无效}
+        '401': {description: 用户名或密码错误}
+        '429': {description: 请求过多}
+  /api/v1/me:
     get:
+      operationId: me
+      security: [{session: []}]
       responses:
         '200':
-          description: Service ready
+          description: 当前账号
           content:
             application/json:
               schema:
                 type: object
-                required: [status]
-                properties: {status: {const: ok}}
-  /api/v1/feed:
-    get:
-      description: Latest 20 entries per channel. Revalidate cached responses via If-None-Match.
+                required: [username]
+                properties:
+                  username: {type: string}
+        '401': {description: 未登录、会话失效或已退出}
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      security: [{session: []}]
       responses:
         '200':
-          description: Current permitted channels
+          description: 当前令牌已撤销。重复撤销同一格式有效的令牌也返回成功。
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Feed'}
-        '304': {description: Snapshot unchanged}
-        '429': {description: Rate limit exceeded}
-  /api/v1/notices:
-    get:
-      parameters:
-        - {$ref: '#/components/parameters/Page'}
-        - {$ref: '#/components/parameters/Size'}
-      responses:
-        '200': {$ref: '#/components/responses/List'}
-        '400': {description: Invalid pagination}
-        '429': {description: Rate limit exceeded}
-  /api/v1/lectures:
-    get:
-      parameters:
-        - {$ref: '#/components/parameters/Page'}
-        - {$ref: '#/components/parameters/Size'}
-      responses:
-        '200': {$ref: '#/components/responses/List'}
-        '400': {description: Invalid pagination}
-        '429': {description: Rate limit exceeded}
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+        '401': {description: 缺少令牌或格式错误}
 components:
-  parameters:
-    Page: {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 2147483647, default: 1}}
-    Size: {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-  responses:
-    List:
-      description: Page sorted by publication date and id descending
+  securitySchemes:
+    session:
+      type: http
+      scheme: bearer
+  requestBodies:
+    Credentials:
+      required: true
       content:
         application/json:
-          schema: {$ref: '#/components/schemas/Section'}
-  schemas:
-    Feed:
-      type: object
-      required: [notices, lectures]
-      properties:
-        notices: {$ref: '#/components/schemas/Section'}
-        lectures: {$ref: '#/components/schemas/Section'}
-    Section:
-      type: object
-      required: [status, last_success, items, total]
-      properties:
-        status: {enum: [disabled, pending, current, failed]}
-        last_success: {type: [string, 'null'], format: date-time}
-        total: {type: integer, minimum: 0}
-        items:
-          type: array
-          items: {$ref: '#/components/schemas/Item'}
-    Item:
-      type: object
-      required: [id, channel, title, published_on, publisher, url, verified_at]
-      properties:
-        id: {type: string, minLength: 1}
-        channel: {enum: [notices, lectures]}
-        title: {type: string, minLength: 1}
-        published_on: {type: string, format: date}
-        publisher: {type: [string, 'null']}
-        url: {type: string, format: uri, pattern: '^https://today\.hitwh\.edu\.cn/[0-9]{4}/[0-9]{4}/c[0-9]+a[0-9]+/page\.htm$'}
-        verified_at: {type: string, format: date-time}
+          schema:
+            type: object
+            required: [username, password]
+            additionalProperties: false
+            properties:
+              username:
+                type: string
+                description: 去除首尾空白并转小写后，允许字母、汉字、数字、下划线和短横线。
+                minLength: 3
+                maxLength: 32
+              password:
+                type: string
+                format: password
+                writeOnly: true
+                minLength: 8
+                maxLength: 128
+                description: 不能全为空白，确认密码仅在手机上校验。
+  responses:
+    Session:
+      description: 注册或登录成功，会话有效 15 分钟
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username, token]
+            properties:
+              username: {type: string}
+              token: {type: string, pattern: '^[0-9a-f]{64}$'}
