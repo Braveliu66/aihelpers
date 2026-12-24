@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.sp
 fun CampusScreen(model: CampusModel) {
     var guest by rememberSaveable { mutableStateOf(false) }
     if (enteredCampus(model.account != null, model.preview, guest)) {
-        CampusTabs(model, guest) { model.tasks.clear(); guest = false }
+        CampusTabs(model, guest) { model.closeJournal(); guest = false }
         if (model.academic && model.stage in listOf("choose", "selected", "code")) {
             AlertDialog(
                 onDismissRequest = model::leaveSchool,

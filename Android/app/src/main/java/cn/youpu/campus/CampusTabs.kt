@@ -16,11 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -47,6 +44,8 @@ private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScop
 fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val owner = if (guest || model.preview) GUEST else model.reader ?: GUEST
+    val journal = remember(owner) { model.journal(owner) }
+    JournalErrors(journal)
     LaunchedEffect(owner) { FocusStore.get(context).select(owner) }
     var tab by rememberSaveable { mutableIntStateOf(if (model.preview) 1 else 0) }
     var schedule by rememberSaveable { mutableStateOf(false) }
@@ -71,6 +70,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         when (name) {
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
+            "每日复盘" -> site = "review"
+            "待办清单" -> site = "tasks"
             "番茄专注" -> context.startActivity(android.content.Intent(context, FocusActivity::class.java))
             "AI 日报" -> if (daily == null) dialog = "登录后查看" else site = "daily"
             "校园资讯", "校招信息" -> if (guest) dialog = "登录后查看" else
@@ -89,6 +90,14 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     }
     fun openSchedule() {
         if (week != null) schedule = true else dialog = "课程表"
+    }
+    if (site == "review") {
+        key(owner) { JournalScreen(journal) { site = "" } }
+        return
+    }
+    if (site == "tasks") {
+        key(owner) { TaskScreen(journal) { site = "" } }
+        return
     }
     if (site == "market" && reader != null && !model.preview) {
         key(reader) { MarketScreen(model) { site = "" } }
@@ -137,7 +146,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             }
             if (tab == 0 && daily != null) DailyCard(daily) { site = "daily" }
             when (tab) {
-                0 -> Today(model.tasks, week, status, ::openSchedule) { dialog = it }
+                0 -> Today(journal, week, status, ::openSchedule, ::openFunction)
                 1 -> Functions(week, ::openSchedule, ::openFunction)
                 else -> MyPage(model, guest, ::openSchedule) { dialog = it }
             }
@@ -186,8 +195,6 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     "应用设置", "隐私与安全", "数据与同步" -> Text(if (academic)
                         "有谱手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
                         else if (guest) "体验模式不读取教务资料。" else "有谱手机登录有效期为一年。")
-                    "待办清单" -> { Text("本次使用期间可在首页添加临时待办。")
-                        TextButton({ dialog = ""; tab = 0 }) { Text("前往首页") } }
                     else -> Text("此功能暂未开放。")
                 }
             }
@@ -206,44 +213,12 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
 }
 
 @Composable
-private fun Today(tasks: MutableList<Pair<String, Boolean>>, week: Week?, status: String, schedule: () -> Unit, show: (String) -> Unit) {
-    val zone = ZoneId.of("Asia/Shanghai")
-    var date by remember { mutableStateOf(LocalDate.now(zone)) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            date = LocalDate.now(zone)
-            delay(60000)
-        }
-    }
+private fun Today(journal: JournalSession, week: Week?, status: String, schedule: () -> Unit, show: (String) -> Unit) {
+    val date = localToday(ZoneId.of("Asia/Shanghai"))
     val lessons = week?.onDate(date)
     Text(date.format(DateTimeFormatter.ofPattern("M 月 d 日 E", Locale.CHINA)) +
         (week?.let { "　|　第 ${it.number} 教学周" } ?: ""), color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Panel {
-        var adding by remember { mutableStateOf(false) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("今日待办", fontWeight = FontWeight.Bold)
-            Text("   ${tasks.count { it.second }}/${tasks.size}", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            IconButton({ adding = true }) { Glyph(Art.ic_plus, "新增待办") }
-        }
-        if (tasks.isEmpty()) Text("暂无待办，点右上角 ＋ 添加", Modifier.padding(bottom = 12.dp), fontSize = 14.sp)
-        tasks.forEachIndexed { index, (title, done) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(done, { tasks[index] = title to it })
-                Text(title, textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None)
-            }
-        }
-        if (adding) {
-            var text by remember { mutableStateOf("") }
-            AlertDialog(onDismissRequest = { adding = false }, title = { Text("新增临时待办") },
-                text = { Column {
-                    OutlinedTextField(text, { text = it.take(100) }, singleLine = true)
-                    Text("仅本次使用，退出或重启后清除。", fontSize = 13.sp)
-                } },
-                confirmButton = { TextButton({ tasks.add(text.trim() to false); adding = false },
-                    enabled = text.isNotBlank()) { Text("添加") } },
-                dismissButton = { TextButton({ adding = false }) { Text("取消") } })
-        }
-    }
+    Panel { TaskPanel(journal, localToday()) { show("待办清单") } }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
         Panel(Modifier.weight(1f).fillMaxHeight().clip(round).clickable(onClick = schedule)) {
             MiniTitle("今日课表", Art.ic_calendar_days)

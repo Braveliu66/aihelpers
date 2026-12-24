@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.time.LocalDate
+import java.time.ZoneId
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,16 +44,22 @@ private fun decodeTimer(text: String) = with(JSONObject(text)) {
         getLong("duration"), getLong("remaining"), getJSONArray("spans").spans(), getString("revision"))
 }
 
-private class FocusDb(context: Context) : SQLiteOpenHelper(context, "focus.db", null, 1) {
+private class FocusDb(context: Context) : SQLiteOpenHelper(context, "focus.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE timer(owner TEXT PRIMARY KEY, state TEXT NOT NULL, active INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, ended INTEGER, complete INTEGER, spans TEXT)")
         db.execSQL("CREATE INDEX by_owner ON history(owner, ended)")
+        onUpgrade(db, 1, 2)
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("CREATE TABLE contribution(record INTEGER,owner TEXT,day TEXT,ms INTEGER,rounds INTEGER,PRIMARY KEY(record,day))")
+        db.execSQL("CREATE INDEX focus_day ON contribution(owner,day)")
+        db.execSQL("CREATE TABLE indexed_zone(owner TEXT PRIMARY KEY,zone TEXT)")
+        db.execSQL("CREATE TRIGGER clear_day AFTER DELETE ON history BEGIN DELETE FROM contribution WHERE record=old.id; END")
+    }
 }
 
-internal data class FocusView(val owner: String, val timer: FocusTimer, val records: List<FocusRecord>?,
+internal data class FocusView(val owner: String, val timer: FocusTimer, val canSee: Boolean, val version: Long,
                               val achievement: Long = 0)
 
 internal class FocusStore private constructor(private val app: Application) {
@@ -64,7 +72,51 @@ internal class FocusStore private constructor(private val app: Application) {
     val view = MutableStateFlow<FocusView?>(null)
     private val db = FocusDb(app)
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val worker = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + worker)
+    private var version = 0L
+
+    private fun SQLiteDatabase.index(owner: String, record: FocusRecord, zone: ZoneId) {
+        for ((day, total) in totals(listOf(record), zone)) {
+            execSQL("INSERT INTO contribution VALUES(?,?,?,?,?)",
+                arrayOf<Any>(record.id,owner,day.toString(),total.ms,total.count))
+        }
+    }
+
+    private fun SQLiteDatabase.eachRecord(owner: String, block: (FocusRecord) -> Unit) {
+        rawQuery("SELECT ended,complete,spans,id FROM history WHERE owner=? ORDER BY ended DESC",
+            arrayOf(owner)).use { c ->
+            while (c.moveToNext()) block(FocusRecord(c.getLong(0), c.getInt(1) != 0,
+                JSONArray(c.getString(2)).spans(), c.getLong(3)))
+        }
+    }
+
+    suspend fun history(owner: String) = withContext(worker) {
+        buildList { if (owner == authorized) db.readableDatabase.eachRecord(owner) { add(it) } }
+    }
+
+    // 首次使用或系统时区改变后重建。平时仅写入新增记录，删除由触发器同步。
+    suspend fun total(owner: String, date: LocalDate, zone: ZoneId): DayTotal? = withContext(worker) {
+        if (owner != authorized) return@withContext null
+        val sql = db.writableDatabase
+        if (sql.indexedZone(owner) != zone.id) {
+            sql.beginTransaction()
+            try {
+                sql.delete("contribution","owner=?",arrayOf(owner))
+                sql.eachRecord(owner) { sql.index(owner,it,zone) }
+                sql.execSQL("INSERT OR REPLACE INTO indexed_zone VALUES(?,?)",arrayOf(owner,zone.id))
+                sql.setTransactionSuccessful()
+            } finally { sql.endTransaction() }
+        }
+        sql.rawQuery("SELECT SUM(ms),SUM(rounds) FROM contribution WHERE owner=? AND day=?",
+            arrayOf(owner,date.toString())).use { it.moveToFirst(); DayTotal(it.getLong(0),it.getInt(1)) }
+    }
+
+    private fun SQLiteDatabase.indexedZone(owner: String) =
+        rawQuery("SELECT zone FROM indexed_zone WHERE owner=?",arrayOf(owner)).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+
     private var authorized = GUEST
 
     fun select(owner: String) = scope.launch {
@@ -91,8 +143,19 @@ internal class FocusStore private constructor(private val app: Application) {
         }
         var timer = load()
         fun save(records: List<FocusRecord>, active: Int) {
-            for (record in records) sql.execSQL("INSERT INTO history(owner,ended,complete,spans) VALUES(?,?,?,?)",
-                arrayOf(owner, record.end, record.complete, record.spans.encode().toString()))
+            if (records.isNotEmpty()) {
+                val zone = sql.indexedZone(owner)?.let { ZoneId.of(it) }
+                sql.compileStatement("INSERT INTO history(owner,ended,complete,spans) VALUES(?,?,?,?)").use { stmt ->
+                    for (record in records) {
+                        stmt.bindString(1,owner)
+                        stmt.bindLong(2,record.end)
+                        stmt.bindLong(3,if (record.complete) 1L else 0L)
+                        stmt.bindString(4,record.spans.encode().toString())
+                        val id = stmt.executeInsert()
+                        if (zone != null) sql.index(owner,record.copy(id=id),zone)
+                    }
+                }
+            }
             sql.execSQL("INSERT OR REPLACE INTO timer VALUES(?,?,?)", arrayOf(owner, timer.encode(), active))
         }
         val previous = timer.revision
@@ -128,17 +191,8 @@ internal class FocusStore private constructor(private val app: Application) {
             save(currentRecords, 1)
             sql.setTransactionSuccessful()
         } finally { sql.endTransaction() }
-        val before = view.value
-        val history = when {
-            owner != authorized -> null
-            before?.owner == owner && before.records != null && currentRecords.isEmpty() && delete == null -> before.records
-            else -> sql.rawQuery("SELECT ended,complete,spans,id FROM history WHERE owner=? ORDER BY ended DESC",
-                arrayOf(owner)).use { c -> buildList {
-                while (c.moveToNext()) add(FocusRecord(c.getLong(0), c.getInt(1) != 0,
-                    JSONArray(c.getString(2)).spans(), c.getLong(3)))
-            } }
-        }
-        val result = FocusView(owner, timer, history, if (!changedOwner && oldPhase == Phase.FOCUS &&
+        if (currentRecords.isNotEmpty() || changedOwner || delete != null) version++
+        val result = FocusView(owner, timer, owner == authorized, version, if (!changedOwner && oldPhase == Phase.FOCUS &&
             now.wall - finished in 0..5000) finished else 0)
         view.value = result
         publishFocus(app, timer, now, if (switching) null else transition, changedOwner)

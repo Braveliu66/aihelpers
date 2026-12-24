@@ -75,7 +75,7 @@ class FocusActivity : ComponentActivity() {
         var page by rememberSaveable { mutableStateOf("番茄专注") }
         var immersive by rememberSaveable { mutableStateOf(false) }
         var restart by remember { mutableStateOf<String?>(null) }
-        val canSee = state.records != null
+        val canSee = state.canSee
         val active = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
         val view = LocalView.current
         val awake = active && t.running && t.phase == Phase.FOCUS && t.prefs.awake
@@ -138,7 +138,10 @@ class FocusActivity : ComponentActivity() {
                     store.submit(prefs = it, revision = t.revision)
                     back()
                 }
-                page == "专注统计" && canSee -> FocusStats(state.records!!) { store.submit(delete = it, revision = t.revision) }
+                page == "专注统计" && canSee -> {
+                    val records by produceState<List<FocusRecord>?>(null, state.version) { value = store.history(state.owner) }
+                    records?.let { list -> FocusStats(list) { store.submit(delete = it, revision = t.revision) } }
+                }
                 else -> {
                     BoxWithConstraints(Modifier.weight(1f).widthIn(max = 1100.dp).fillMaxWidth()) {
                         val wide = maxWidth > maxHeight && maxWidth > 540.dp
@@ -159,7 +162,9 @@ class FocusActivity : ComponentActivity() {
                                     if (canSee) {
                                         val zone = ZoneId.systemDefault()
                                         val today = Instant.ofEpochMilli(now.wall).atZone(zone).toLocalDate()
-                                        val total = remember(state.records, today, zone) { totals(state.records!!, zone)[today] ?: DayTotal() }
+                                        val total by produceState(DayTotal(), state.version, today, zone) {
+                                            value = store.total(state.owner, today, zone) ?: DayTotal()
+                                        }
                                         TodayFocus(total, t.prefs.goal) { page = "专注统计" }
                                     } else Text("重新登录原账号后可查看统计与设置", color = c.onSurfaceVariant)
                                     if (!notify || !exact) TextButton({ permissions() }) {
