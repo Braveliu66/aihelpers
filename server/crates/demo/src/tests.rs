@@ -205,6 +205,8 @@ async fn login_is_scoped_revocable_and_expires() {
 
 #[path = "daily_tests.rs"]
 mod daily_tests;
+#[path = "share_tests.rs"]
+mod share_tests;
 
 async fn feed_state(db: &PgPool, token: &str) -> Value {
     let response = call(db, "campus/sources", None, token, 200).await;

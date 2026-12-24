@@ -97,6 +97,30 @@ pub async fn init(db: &PgPool) -> Result<()> {
         .await
         .map_err(|_| "schema_failed")?;
     }
+    if !sqlx::query_scalar::<_,bool>("SELECT to_regclass('management.owner') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(|_| "schema_failed")? {
+        sqlx::raw_sql(include_str!("../../../migrations/012_admin.sql")).execute(&mut *tx).await.map_err(|_| "schema_failed")?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('sharing.post') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/013_shares.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "schema_failed")?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('sharing.temporary_access') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/015_sharing_access.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 

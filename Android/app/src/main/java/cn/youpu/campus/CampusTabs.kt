@@ -66,6 +66,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     fun openFunction(name: String) {
         dialog = ""
         when (name) {
+            "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
+            "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
             "AI 日报" -> if (daily == null) dialog = "登录后查看" else site = "daily"
             "校园资讯", "校招信息" -> if (guest) dialog = "登录后查看" else
                 site = if (name == "校园资讯") "today" else "employment"
@@ -84,11 +86,19 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     fun openSchedule() {
         if (week != null) schedule = true else dialog = "课程表"
     }
+    if (site == "market" && reader != null && !model.preview) {
+        key(reader) { MarketScreen(model) { site = "" } }
+        return
+    }
+    if (site == "shares" && reader != null) {
+        key(reader) { ShareScreen(model, reader) { site = "" } }
+        return
+    }
     if (site == "daily" && daily != null) {
         key(reader) { DailyScreen(daily) { site = "" } }
         return
     }
-    if (site.isNotEmpty() && site != "daily" && !guest) {
+    if (site.isNotEmpty() && site != "daily" && site != "market" && !guest) {
         key(model.reader, site) { FeedScreen(model, site) { site = "" } }
         return
     }
@@ -145,6 +155,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 when (dialog) {
+                    "闲置集市" -> Text("请先登录有谱或教务账号。未绑定教务的账号也可以在同城购买。")
+                    "好物分享" -> Text("好物分享仅限本校同学，请使用已关联学校的有谱账号登录。")
                     "登录后查看" -> Text("登录有谱后即可查看 AI 日报、校园资讯和校招信息。")
                     "搜索功能" -> {
                         OutlinedTextField(query, { query = it }, placeholder = { Text("搜索校园功能") }, singleLine = true)
@@ -286,7 +298,7 @@ private val tools = listOf(
     "待办清单" to Art.ic_list_checks, "校园知识库" to Art.ic_landmark,
     "校招信息" to Art.ic_briefcase_business, "校园资讯" to Art.ic_megaphone,
     "闲置集市" to Art.ic_shopping_bag, "同频交友" to Art.ic_users_round,
-    "好物推荐" to Art.ic_gift, "经验分享" to Art.ic_messages_square,
+    "好物分享" to Art.ic_gift, "经验分享" to Art.ic_messages_square,
     "AI 日报" to Art.ic_notebook_pen
 )
 

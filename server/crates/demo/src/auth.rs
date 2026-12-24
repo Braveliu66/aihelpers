@@ -161,6 +161,9 @@ async fn issue(
     username: String,
     school: bool,
 ) -> Reply {
+    // 与禁用事务串行，避免密码校验期间签出新会话。
+    if !sqlx::query_scalar::<_,bool>("SELECT NOT disabled FROM app_account WHERE id=$1 FOR UPDATE")
+        .bind(id).fetch_one(&mut *tx).await.map_err(|_|SERVER)? {return Err(DENIED);}
     let secret = token();
     let refresh = token();
     sqlx::query("DELETE FROM app_session WHERE coalesce(device_until,expires_at)<=now()")
@@ -192,7 +195,7 @@ pub async fn refresh(State(state): State<Accounts>, body: Input<Refresh>) -> Rep
     let (name, until, school) = sqlx::query_as(
         "UPDATE app_session s SET digest=$2, refresh_digest=$3,
          expires_at=least(device_until, now()+interval '15 minutes')
-         FROM app_account a WHERE s.account_id=a.id AND refresh_digest=$1 AND device_until>now()
+         FROM app_account a WHERE s.account_id=a.id AND NOT a.disabled AND refresh_digest=$1 AND device_until>now()
          RETURNING a.username,floor(extract(epoch FROM device_until))::bigint,school_login",
     )
     .bind(digest(&input.refresh_token))

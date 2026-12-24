@@ -39,7 +39,8 @@ async fn device_renewal_rotates_without_extending_deadline() {
     );
     crate::init(&db).await.unwrap();
     let name = format!("device{}", &token()[..12]);
-    let credentials = Some(json!({"username":name,"password":token()}));
+    let password = token();
+    let credentials = Some(json!({"username":name,"password":password}));
     let first = request(&db, "auth/register", "", credentials.clone(), 200).await;
     assert_eq!(first["schoolLogin"], false);
     let access = first["token"].as_str().unwrap();
@@ -76,6 +77,7 @@ async fn device_renewal_rotates_without_extending_deadline() {
         401,
     )
     .await;
+    let active = request(&db, "auth/login", "", credentials.clone(), 200).await;
     let last = request(&db, "auth/login", "", credentials, 200).await;
     sqlx::query("UPDATE app_session SET device_until=now(), expires_at=now() WHERE digest=$1")
         .bind(digest(last["token"].as_str().unwrap()))
@@ -90,19 +92,27 @@ async fn device_renewal_rotates_without_extending_deadline() {
         401,
     )
     .await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated aihelper_test"]
-async fn disabled_account_denies_password_and_renewal() {
-    let db=PgPool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
-    assert_eq!(db.connect_options().get_database(),Some("aihelper_test"));
-    crate::init(&db).await.unwrap();
-    let name=format!("lock{}",&token()[..10]);
-    let credentials=Some(json!({"username":name,"password":token()}));
-    let user=request(&db,"auth/register","",credentials.clone(),200).await;
-    sqlx::query("UPDATE app_account SET disabled=true WHERE username=$1").bind(name).execute(&db).await.unwrap();
-    request(&db,"auth/login","",credentials,401).await;
-    request(&db,"auth/refresh","",Some(json!({"refreshToken":user["refreshToken"]})),401).await;
-    request(&db,"me",user["token"].as_str().unwrap(),None,401).await;
+    // 沿用已注册的账号，避免并发测试额外占用密码哈希限流名额。
+    sqlx::query("UPDATE app_account SET disabled=true WHERE username=$1")
+        .bind(&name)
+        .execute(&db)
+        .await
+        .unwrap();
+    request(
+        &db,
+        "auth/login",
+        "",
+        Some(json!({"username":name,"password":password})),
+        401,
+    )
+    .await;
+    request(
+        &db,
+        "auth/refresh",
+        "",
+        Some(json!({"refreshToken":active["refreshToken"]})),
+        401,
+    )
+    .await;
+    request(&db, "me", active["token"].as_str().unwrap(), None, 401).await;
 }

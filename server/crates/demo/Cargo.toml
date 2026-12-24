@@ -5,14 +5,18 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+image = {version = "0.25", default-features = false, features = ["jpeg"]}
+url = "2"
 youpu-school = { path = "../school" }
-uuid = "1"
+uuid = { version = "1", features = ["serde","v4"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 argon2 = "0.5"
 hex = "0.4"
 rand = "0.8"
+ring = "0.17"
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"] }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "uuid","json"] }
 axum = "0.8"
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
