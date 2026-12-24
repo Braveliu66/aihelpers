@@ -246,6 +246,7 @@ impl Task<'_> {
             self.channel.key(),
             reused.len()
         );
+        sqlx::query("UPDATE campus.feed_run SET failed=$2 WHERE lease=$1::text::uuid").bind(&self.lease).bind(failures).execute(self.db).await.map_err(|_|DB)?;
         first_error.map_or(Ok(()), Err)
     }
 
@@ -274,7 +275,7 @@ impl Task<'_> {
             sqlx::query("UPDATE campus.feed_article SET verified=now() WHERE channel=$1 AND external_id=ANY($2)")
             .bind(self.channel.key()).bind(reused).execute(&mut *tx).await.map_err(|_|DB)?;
         }
-        let counts = sqlx::query_as(include_str!("upsert.sql"))
+        let counts: (i64,i64) = sqlx::query_as(include_str!("upsert.sql"))
             .bind(self.channel.key())
             .bind(Value::Array(rows).to_string())
             .fetch_one(&mut *tx)
@@ -284,6 +285,8 @@ impl Task<'_> {
             sqlx::query("UPDATE campus.feed_source SET had_items=EXISTS(SELECT FROM campus.feed_visible WHERE channel=$1)
             WHERE channel=$1").bind(self.channel.key()).execute(&mut *tx).await.map_err(|_|DB)?;
         }
+        sqlx::query("UPDATE campus.feed_run SET added=added+$2,changed=changed+$3 WHERE lease=$1::text::uuid")
+            .bind(&self.lease).bind(counts.0).bind(counts.1).execute(&mut *tx).await.map_err(|_|DB)?;
         tx.commit().await.map_err(|_| DB)?;
         Ok(counts)
     }
@@ -305,7 +308,7 @@ async fn claim(db: &PgPool, channel: Channel) -> Result<Option<Task<'_>>> {
            next_check=CASE WHEN s.min_interval=interval '1 day'
              THEN ((a.today+1)+time '08:00') AT TIME ZONE 'Asia/Shanghai'
              ELSE now()+s.min_interval END FROM campus.feed_access a
-         WHERE s.channel=$1 AND s.channel=a.channel AND a.permitted AND s.enabled AND s.next_check<=now()
+         WHERE s.channel=$1 AND s.channel=a.channel AND a.permitted AND s.enabled AND NOT s.paused AND s.next_check<=now()
           AND (s.lease IS NULL OR s.lease_until<=now())
          RETURNING s.lease::text,a.starts::text,a.ends::text,a.today::text,s.request_gap")
         .bind(channel.key()).fetch_optional(db).await.map_err(|_|DB)?;
@@ -375,7 +378,12 @@ pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
         return Ok(false);
     };
     let start = std::time::Instant::now();
-    if let Err(e) = task.collect(|request| throttled(request, task.gap)).await {
+    sqlx::query("INSERT INTO campus.feed_run(lease,channel,started) VALUES($1::text::uuid,$2,now())")
+        .bind(&task.lease).bind(channel.key()).execute(db).await.map_err(|_|DB)?;
+    let outcome=task.collect(|request| throttled(request, task.gap)).await;
+    sqlx::query("UPDATE campus.feed_run SET finished=now(),error=$2 WHERE lease=$1::text::uuid")
+        .bind(&task.lease).bind(outcome.as_ref().err()).execute(db).await.map_err(|_|DB)?;
+    if let Err(e) = outcome {
         sqlx::query(
             "UPDATE campus.feed_source SET lease=NULL,lease_until=NULL,last_error=$3
             WHERE channel=$1 AND lease=$2::text::uuid",
@@ -470,6 +478,9 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
+        sqlx::query("UPDATE campus.feed_source SET paused=true WHERE channel='fair'").execute(&db).await.unwrap();
+        assert!(claim(&db,c).await.unwrap().is_none());
+        sqlx::query("UPDATE campus.feed_source SET paused=false WHERE channel='fair'").execute(&db).await.unwrap();
         let (a, b) = tokio::join!(claim(&db, c), claim(&db, c));
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_ne!(a.is_some(), b.is_some());

@@ -3,6 +3,9 @@ info:
   title: 有谱账号、教务、校园信息、AI 日报、好物分享与闲置集市
   version: 0.11.0
   description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份，USB 教务直登仅可读取本人课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
+externalDocs:
+  description: 独立本机管理端契约
+  url: ./admin.yaml
 servers:
   - url: https://{host}:18765
     variables:

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/school", "crates/demo"]
+members = ["crates/school", "crates/demo", "crates/admin"]
 resolver = "3"
 
 [profile.dev]

@@ -1,0 +1,166 @@
+{
+  "uid": "youpu",
+  "schemaVersion": 39,
+  "title": "有谱 · 资源与性能",
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "主机占用 (%)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youpu"
+      },
+      "targets": [
+        {
+          "expr": "youpu_cpu",
+          "refId": "A"
+        },
+        {
+          "expr": "youpu_memory",
+          "refId": "B"
+        },
+        {
+          "expr": "youpu_disk",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "请求速率",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youpu"
+      },
+      "targets": [
+        {
+          "expr": "youpu:qps",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "延迟 (s)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youpu"
+      },
+      "targets": [
+        {
+          "expr": "youpu:p50",
+          "refId": "A"
+        },
+        {
+          "expr": "youpu:p95",
+          "refId": "B"
+        },
+        {
+          "expr": "youpu:p99",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "数据库与任务",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youpu"
+      },
+      "targets": [
+        {
+          "expr": "youpu_connections",
+          "refId": "A"
+        },
+        {
+          "expr": "youpu_wait",
+          "refId": "B"
+        },
+        {
+          "expr": "youpu_failed",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "网络 (B/s)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youpu"
+      },
+      "targets": [
+        {
+          "expr": "youpu_rx",
+          "refId": "A"
+        },
+        {
+          "expr": "youpu_tx",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "接口并发",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youpu"
+      },
+      "targets": [
+        {
+          "expr": "youpu_inflight_now",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

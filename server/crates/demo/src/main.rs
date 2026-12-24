@@ -1,4 +1,5 @@
 mod auth;
+mod metrics;
 mod campus;
 mod daily;
 mod mobile;
@@ -25,12 +26,14 @@ async fn monitor(request: Request, next: Next) -> Response {
     let start = Instant::now();
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().cloned();
+    let _guard = metrics::inflight();
     let mut response = next.run(request).await;
     response.headers_mut().insert(
         "cache-control",
         axum::http::HeaderValue::from_static("no-store"),
     );
     if let Some(route) = route {
+        metrics::record(route.as_str(),response.status(),start.elapsed());
         println!(
             "{method} {} {} {}ms",
             route.as_str(),
@@ -98,6 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     init(&db).await?;
     let market = market::Market::start(db.clone()).await?;
+    metrics::start(db.clone()).await?;
     // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
     tokio::spawn(youpu_school::campus::run(db.clone()));
     if std::env::var("YOUPU_ACADEMIC_WORKER").as_deref() == Ok("1") {

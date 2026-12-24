@@ -45,6 +45,9 @@ private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScop
 
 @Composable
 fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val owner = if (guest || model.preview) GUEST else model.reader ?: GUEST
+    LaunchedEffect(owner) { FocusStore.get(context).select(owner) }
     var tab by rememberSaveable { mutableIntStateOf(if (model.preview) 1 else 0) }
     var schedule by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
@@ -68,6 +71,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         when (name) {
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
+            "番茄专注" -> context.startActivity(android.content.Intent(context, FocusActivity::class.java))
             "AI 日报" -> if (daily == null) dialog = "登录后查看" else site = "daily"
             "校园资讯", "校招信息" -> if (guest) dialog = "登录后查看" else
                 site = if (name == "校园资讯") "today" else "employment"

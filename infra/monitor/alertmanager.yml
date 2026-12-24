@@ -1,0 +1,8 @@
+route:
+  receiver: admin
+  group_by: [alertname]
+  group_wait: 1s
+  group_interval: 15s
+  repeat_interval: 4h
+receivers:
+  - name: admin

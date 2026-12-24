@@ -1,0 +1,76 @@
+groups:
+  - name: youpu
+    interval: 15s
+    rules:
+      - record: youpu:qps
+        expr: sum(rate(youpu_http_total[5m]))
+      - record: youpu:error_percent
+        expr: 100 * (sum(rate(youpu_http_total{status=~"5.."}[5m])) or vector(0)) / youpu:qps
+      - record: youpu:avg
+        expr: sum(rate(youpu_http_seconds_sum[5m])) / sum(rate(youpu_http_seconds_count[5m]))
+      - record: youpu:p50
+        expr: histogram_quantile(0.50,sum by(le)(rate(youpu_http_seconds_bucket[5m])))
+      - record: youpu:p95
+        expr: histogram_quantile(0.95,sum by(le)(rate(youpu_http_seconds_bucket[5m])))
+      - record: youpu:p99
+        expr: histogram_quantile(0.99,sum by(le)(rate(youpu_http_seconds_bucket[5m])))
+      - alert: cpu
+        expr: (youpu_cpu) > scalar(last_over_time(youpu_threshold{rule="cpu"}[24h]))
+        for: 5m
+        labels:
+          severity: warning
+      - alert: memory
+        expr: (youpu_memory) > scalar(last_over_time(youpu_threshold{rule="memory"}[24h]))
+        for: 5m
+        labels:
+          severity: warning
+      - alert: disk
+        expr: (youpu_disk) > scalar(last_over_time(youpu_threshold{rule="disk"}[24h]))
+        for: 0s
+        labels:
+          severity: critical
+      - alert: connections
+        expr: (youpu_connections) > scalar(last_over_time(youpu_threshold{rule="connections"}[24h]))
+        for: 5m
+        labels:
+          severity: warning
+      - alert: p95
+        expr: (youpu:p95) > scalar(last_over_time(youpu_threshold{rule="p95"}[24h]))
+        for: 5m
+        labels:
+          severity: warning
+      - alert: errors
+        expr: (youpu:error_percent) > scalar(last_over_time(youpu_threshold{rule="errors"}[24h])) and on() sum(increase(youpu_http_total[5m])) >= 20
+        for: 0s
+        labels:
+          severity: warning
+      - alert: api_down
+        expr: (max_over_time(youpu_sample_time[24h]) - max_over_time(youpu_api_last_ok[24h])) > scalar(last_over_time(youpu_threshold{rule="api_down"}[24h]))
+        for: 0s
+        labels:
+          severity: critical
+      - alert: db_down
+        expr: (max_over_time(youpu_sample_time[24h]) - max_over_time(youpu_db_last_ok[24h])) > scalar(last_over_time(youpu_threshold{rule="db_down"}[24h]))
+        for: 0s
+        labels:
+          severity: critical
+      - alert: feed_failure
+        expr: (youpu_failed) > scalar(last_over_time(youpu_threshold{rule="feed_failure"}[24h]))
+        for: 0s
+        labels:
+          severity: warning
+      - alert: queue
+        expr: (youpu_wait / 60) > scalar(last_over_time(youpu_threshold{rule="queue"}[24h]))
+        for: 0s
+        labels:
+          severity: info
+      - alert: missing
+        expr: (time() - max_over_time(youpu_sample_time[24h])) > scalar(last_over_time(youpu_threshold{rule="missing"}[24h]))
+        for: 15s
+        labels:
+          severity: critical
+      - alert: no_agent
+        expr: absent_over_time(youpu_sample_time[24h])
+        for: 1m
+        labels:
+          severity: critical

@@ -319,6 +319,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         val school = academic
         sessions.select(null)
         cancelDaily(getApplication(), owner)
+        FocusStore.get(getApplication()).select(GUEST)
         preview = false
         val previous = job
         previous?.cancel()
