@@ -121,6 +121,16 @@ pub async fn init(db: &PgPool) -> Result<()> {
             .await
             .map_err(|_| "schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('experience.post') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(|_| "schema_failed")? {
+        sqlx::raw_sql(include_str!("../../../migrations/016_experience.sql"))
+            .execute(&mut *tx).await.map_err(|_| "experience_schema_failed")?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('experience.temporary_access') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(|_| "schema_failed")? {
+        sqlx::raw_sql(include_str!("../../../migrations/017_experience_access.sql"))
+            .execute(&mut *tx).await.map_err(|_| "experience_access_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 

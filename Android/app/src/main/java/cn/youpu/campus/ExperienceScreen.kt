@@ -1,0 +1,394 @@
+package cn.youpu.campus
+
+import android.app.Application
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+private val timeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
+private fun JSONObject.time(key: String = "created") = timeFormat.format(Instant.ofEpochSecond(optLong(key)))
+private fun JSONObject.stateName() = when (optString("state")) {
+    "pending" -> "待审核"
+    "returned" -> "已退回"
+    "approved" -> "待本机保存"
+    else -> if (optString("kind") == "help") (if (optBoolean("solved")) "已解决" else "待解决") else "经验"
+}
+
+@Composable
+internal fun ExperienceScreen(app: Application, owner: String, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val b = remember(owner) { ExperienceBoard(app,owner,scope) }
+    val scroll = listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState())
+    val draft = b.draft
+    val p = b.current
+    val mine = b.mine
+    val names = mapOf("menu" to "我的","posts" to "我的发帖与审核","answers" to "我的回答",
+        "favorites" to "我的收藏","local" to "已转为经验 · 仅本机","inbox" to "互动消息")
+    fun back() {
+        when {
+            b.busy -> return
+            draft != null -> b.draft = null
+            p != null -> b.run { b.current = null; b.load() }
+            b.denied -> close()
+            mine.isNotEmpty() -> b.show(if (mine == "menu" || mine == "inbox") "" else "menu")
+            else -> close()
+        }
+    }
+    BackHandler { back() }
+    LaunchedEffect(b) { b.show("") }
+    // 只在有待转换记录且模块可见时复查审核结果，绝不触发教务登录。
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val pending = b.me.rows("archives").any { !it.optBoolean("finished") && it.optString("state") != "returned" }
+    LaunchedEffect(lifecycle, pending) {
+        if (pending) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(30_000)
+                if (!b.busy && b.draft == null && b.current == null && b.mine != "local") {
+                    b.run {
+                        val next = b.store.get("/me")
+                        val changed = b.store.reconcile(next)
+                        if (changed || next.optJSONArray("archives")?.toString() != b.me.optJSONArray("archives")?.toString()) {
+                            b.load()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal=16.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            TextButton(::back) { Text("‹ 返回") }
+            Text(when {
+                draft != null -> if (draft.source != null) "转为经验帖" else if (draft.kind == "help") "发起求助" else "写经验"
+                p != null -> p.stateName()
+                else -> names[mine] ?: "经验分享"
+            },Modifier.weight(1f), fontSize=19.sp,fontWeight=FontWeight.Bold)
+            if (p == null && draft == null && mine.isEmpty() && !b.denied) {
+                TextButton({ b.show("inbox") }) { Text(if (b.unread>0) "消息 ${b.unread}" else "消息") }
+                TextButton({ b.show("menu") }) { Text("我的") }
+            }
+        }
+        if (b.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (b.message.isNotEmpty()) {
+            Text(b.message,Modifier.padding(vertical=8.dp),color=MaterialTheme.colorScheme.primary)
+            if (!b.denied && mine.isEmpty() && p == null && draft == null && b.items.isEmpty())
+                TextButton({ b.show("local") }) { Text("离线查看本机转帖记录") }
+        }
+        when {
+            draft != null -> WriteExperience(b,draft)
+            p != null -> ExperienceDetail(b,p)
+            mine == "local" -> ExperienceList(b,scroll[2])
+            b.denied -> {
+                Button({ b.show("") }) { Text("重新读取本地身份") }
+                TextButton({ b.show("local") }) { Text("查看本机转帖记录") }
+            }
+            mine == "menu" -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(b.me.optString("alias"), fontWeight=FontWeight.Bold, fontSize=22.sp)
+                for (key in listOf("posts","answers","favorites","local","inbox")) {
+                    TextButton({ b.show(key) },Modifier.fillMaxWidth()) { Text(names.getValue(key)) }
+                }
+                HorizontalDivider()
+                Text("个人资料与站内提醒",Modifier.padding(vertical=12.dp),fontWeight=FontWeight.Bold)
+                for ((k,label) in listOf("college" to "使用已核验的学院资料","answers" to "有人回答我的问题",
+                    "replies" to "评论与回复","accepted" to "我的回答被采纳")) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text(label,Modifier.weight(1f))
+                        Switch(b.me.optBoolean(if (k=="college") "useCollege" else k),{ on -> b.run {
+                            b.store.post(JSONObject().put("op","setting").put("kind",k).put("enabled",on))
+                            b.load()
+                        } },enabled=!b.busy)
+                    }
+                }
+                Text(b.colleges[b.me.optString("college")]?.let { "已核验 · $it" } ?:
+                    "未使用有效学院资料时，仅展示全校内容及自己的发帖。不会访问教务网站。",fontSize=13.sp)
+            }
+            mine=="inbox" -> LazyColumn {
+                if (b.me.rows("messages").isEmpty()) item { Text("暂无互动消息") }
+                items(b.me.rows("messages")) { n ->
+                    ListItem(headlineContent={ Text(n.getString("title")) },supportingContent={ Text(
+                        (if (n.optBoolean("seen")) "" else "● 未读 · ") + when(n.getString("kind")){
+                            "answer" -> "收到新回答"; "accepted" -> "你的回答已被采纳"; else -> "收到评论或回复"
+                        }) },modifier=Modifier.clickable { b.run {
+                            b.store.post(JSONObject().put("op","read").put("id",n.getString("id")))
+                            b.current=b.store.detail(n.getString("post"))
+                        } })
+                }
+            }
+            else -> {
+                if (mine.isEmpty()) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        listOf("看经验","求助").forEachIndexed { i,label ->
+                            FilterChip(b.tab==i,{ b.show("",i) },{ Text(label) })
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Button({ b.draft=ExperienceDraft(b.filters[b.tab].kind) },enabled=!b.busy) {
+                            Text(if(b.tab==0) "＋ 写经验" else "＋ 求助")
+                        }
+                    }
+                    key(b.tab) { ExperienceSearch(b,scroll[b.tab]) }
+                } else TextButton({ b.run { b.load() } }) { Text("刷新") }
+                ExperienceList(b,scroll[if (mine.isEmpty()) b.tab else 2])
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExperienceSearch(b: ExperienceBoard, list: LazyListState) {
+    val f=b.filters[b.tab]
+    var query by remember { mutableStateOf(f.query) }
+    var filter by remember { mutableStateOf(false) }
+    fun apply(next: ExperienceFilter) = b.run {
+        b.filters[b.tab]=next.copy(query=query)
+        list.scrollToItem(0)
+        b.load()
+    }
+    Row(verticalAlignment=Alignment.CenterVertically) {
+        OutlinedTextField(query,{query=it.take(120)},Modifier.weight(1f),singleLine=true,
+            placeholder={Text("搜索标题或正文")},shape=RoundedCornerShape(18.dp))
+        TextButton({apply(f)}) { Text("搜索") }
+        TextButton({filter=true}) { Text("筛选") }
+    }
+    val active=f.categories.toList()+listOfNotNull(mapOf("school" to "全校帖","college" to "学院帖")[f.scope],
+        mapOf("likes" to "最多点赞","favorites" to "最多收藏")[f.sort],
+        mapOf("open" to "待解决","solved" to "已解决")[f.status])
+    if(active.isNotEmpty()) Text(active.joinToString(" · "),fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
+    if(filter) {
+        var next by remember { mutableStateOf(f) }
+        AlertDialog(onDismissRequest={filter=false},title={Text("筛选与排序")},text={
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Picks(mapOf("" to "全部","school" to "全校帖","college" to "学院帖"),setOf(next.scope)){next=next.copy(scope=it)}
+                if (f.kind=="help") Picks(mapOf("" to "全部","open" to "待解决","solved" to "已解决"),setOf(next.status)){next=next.copy(status=it)}
+                else Picks(mapOf("" to "最新","likes" to "最多点赞","favorites" to "最多收藏"),setOf(next.sort)){next=next.copy(sort=it)}
+                Text("分类 · 可多选")
+                Picks(experienceTopics.associateWith{it},next.categories){next=next.copy(categories=next.categories.toggle(it))}
+            }
+        },confirmButton={TextButton({filter=false;apply(next)}){Text("应用")}},
+            dismissButton={TextButton({filter=false;query="";apply(ExperienceFilter(f.kind))}){Text("清空条件")}})
+    }
+}
+
+private fun Set<String>.toggle(s:String) = if(s in this) this-s else this+s
+
+@Composable
+private fun Picks(options:Map<String,String>,selected:Set<String>,onSelect:(String)->Unit) {
+    options.entries.chunked(2).forEach { line ->
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            line.forEach { (id,label) ->
+                FilterChip(selected.contains(id),{onSelect(id)},{Text(label)},Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExperienceList(b:ExperienceBoard,list: LazyListState) {
+    LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)) {
+        if(b.items.isEmpty()&&!b.busy) item { Text(if(b.mine=="local") "本机暂无已转换记录" else "暂无匹配的帖子") }
+        items(b.items) { p ->
+            OutlinedCard({ b.open(p) },Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)) {
+                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                    Text(p.stateName()+"  ·  "+p.strings("categories").joinToString(" / "),color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
+                    Text(p.getString("title"),fontSize=19.sp,fontWeight=FontWeight.Bold)
+                    Text(p.getString("body"),maxLines=3)
+                    val colleges=b.colleges
+                    Text(p.strings("colleges").joinToString("、"){ colleges[it]?:"学院" }.ifEmpty{"全校"}+
+                        "  ·  "+p.getString("author")+"  ·  "+p.time(),fontSize=12.sp)
+                    Text("讨论 ${p.optInt("count")}     收藏 ${p.optInt("favorites")}"+
+                        if(p.optString("kind")=="story")"     赞 ${p.optInt("likes")}" else "",fontSize=13.sp)
+                }
+            }
+        }
+        if(b.more) item { TextButton({b.run{b.load(true)}}){Text("加载更多")} }
+    }
+}
+
+@Composable
+private fun ExperiencePicture(b:ExperienceBoard,id:String,local:Boolean=false) {
+    var failed by remember(id) { mutableStateOf(false) }
+    val picture by produceState<android.graphics.Bitmap?>(null,id,local) {
+        try {
+            val jpeg=if(id.length>36) id else b.store.image(id,local)
+            value=withContext(Dispatchers.Default){decodeSharePhoto(jpeg,false)}
+        } catch(e:CancellationException){ throw e } catch(_:Exception){failed=true}
+    }
+    picture?.let { Image(it.asImageBitmap(),"配图",Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height)) }
+        ?: Text(if(failed)"图片暂不可用" else "加载配图…")
+}
+
+@Composable
+private fun WriteExperience(b:ExperienceBoard,d:ExperienceDraft) {
+    val context=LocalContext.current
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        b.run {
+            for (uri in uris.take(9-d.photos.size)) d.photos=d.photos+encodeSharePhoto(context.contentResolver,uri)
+        }
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        if(d.source!=null) Text("经验发布后服务器删除原求助和讨论，完整记录仅保留在本机。请用自己的话补充解决办法。")
+        d.base?.optString("reason")?.takeIf{it.isNotBlank()}?.let { Text("退回原因 · $it") }
+        OutlinedTextField(d.title,{d.title=it.take(120)},Modifier.fillMaxWidth(),label={Text("标题")},singleLine=true)
+        OutlinedTextField(d.body,{d.body=it.take(20000)},Modifier.fillMaxWidth(),minLines=5,label={Text("正文")},
+            placeholder={Text(if(d.kind=="help")"遇到了什么问题？试过哪些方法？" else "当时的情况、具体做法和踩过的坑…")})
+        Text("分类 · 至少选择一项",fontWeight=FontWeight.Bold)
+        Picks(experienceTopics.associateWith{it},d.topics){ d.topics=d.topics.toggle(it) }
+        val colleges=b.colleges
+        Text("可见范围 · "+d.colleges.joinToString("、"){colleges[it]?:"指定学院"}.ifEmpty{"全校"},fontWeight=FontWeight.Bold)
+        if (d.base==null&&d.source==null) {
+            Text("不选学院时全校可见。可多选，提交后固定。",fontSize=13.sp)
+            Picks(colleges,d.colleges){d.colleges=d.colleges.toggle(it)}
+        }
+        d.photos.forEachIndexed { i,id ->
+            key(id,i) { ExperiencePicture(b,id) }
+            TextButton({d.photos=d.photos.filterIndexed { index,_ -> index!=i }}){Text("移除第 ${i+1} 张")}
+        }
+        if(d.photos.size<9) OutlinedButton({picker.launch("image/*")},enabled=!b.busy){Text("添加配图 · ${d.photos.size}/9")}
+        Button({b.submit(d)},Modifier.fillMaxWidth(),enabled=!b.busy&&d.topics.isNotEmpty()&&d.title.isNotBlank()&&d.body.isNotBlank()) {
+            Text("提交审核")
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
+    val id=p.getString("id")
+    val help=p.getString("kind")=="help"
+    val local=p.has("localStory")
+    val public=p.getString("state")=="published" && !local
+    val mine=p.optBoolean("owned")
+    val accepted=p.optString("accepted")
+    val solved=p.optBoolean("solved")
+    val replies=p.rows("replies")
+    val byId=replies.associateBy{it.getString("id")}
+    val conversion=p.optJSONObject("conversion")
+    val label=conversionLabel(mine,solved,conversion?.optString("state").orEmpty())
+    var action by remember(id){mutableStateOf("")}
+    var target by remember(id){mutableStateOf<String?>(null)}
+    var text by remember(id){mutableStateOf("")}
+    fun ask(op:String,rid:String?=null){ action=op;target=rid;text="" }
+    LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        item {
+            Text(p.getString("title"),fontSize=24.sp,fontWeight=FontWeight.Bold)
+            Text(p.getString("author")+" · "+p.time(),fontSize=13.sp)
+            if(p.optLong("updated")!=p.optLong("created")) Text("编辑于 "+p.time("updated"),fontSize=12.sp)
+            Text(p.strings("categories").joinToString(" · ")+"  /  "+
+                p.strings("colleges").joinToString("、"){b.colleges[it]?:"指定学院"}.ifEmpty{"全校"},
+                color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
+            if(p.optString("reason").isNotBlank()) Text("退回原因 · "+p.getString("reason"))
+            Text(p.getString("body"),Modifier.padding(vertical=14.dp),fontSize=17.sp,lineHeight=27.sp)
+        }
+        items(p.strings("photos")) { pic -> ExperiencePicture(b,pic,local) }
+        item {
+            if(local) {
+                Text("历史讨论 · 仅本机可见")
+                Row {
+                    TextButton({b.run{b.current=b.store.detail(p.getString("localStory"))}}){Text("查看经验帖")}
+                    TextButton({ask("delete")}){Text("删除本机记录")}
+                }
+            } else {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    if(public) {
+                        if(!help) TextButton({b.act("like",enabled=!p.getBoolean("liked"))}){
+                            Text((if(p.getBoolean("liked")) "已赞 " else "赞 ")+p.getInt("likes"))
+                        }
+                        TextButton({b.act("favorite",enabled=!p.getBoolean("favorited"))}){
+                            Text((if(p.getBoolean("favorited"))"已收藏 " else "收藏 ")+p.getInt("favorites"))
+                        }
+                        if(help&&mine) TextButton({b.act("solve",enabled=!solved)}){
+                            Text(if(solved)"重新打开问题" else "标记已解决")
+                        }
+                        if(!mine) TextButton({ask("report")}){Text("举报")}
+                    }
+                    if(mine) {
+                        if(conversion==null&&(public||p.optString("state")=="returned")) TextButton({
+                            val linked=b.me.rows("archives").find{ it.getString("story")==id && !it.getBoolean("finished") }
+                            if(linked==null) b.draft=ExperienceDraft(p.getString("kind"),p)
+                            else b.run{b.draft=ExperienceDraft("story",p,b.store.detail(linked.getString("source")))}
+                        }){Text("编辑")}
+                        TextButton({ask("withdraw")}){Text("撤下")}
+                    }
+                }
+                if (p.optString("state")=="approved") Text("审核已通过，等待提交设备保存最新讨论。")
+                if (!public && mine && p.optBoolean("hasPublished")) TextButton({b.run{b.current=b.store.detail(id)}}){Text("查看已公开版本")}
+            }
+            HorizontalDivider()
+            if(public||local) Text((if(help)"回答与追问" else "评论")+" · "+replies.size,
+                Modifier.padding(top=10.dp),fontWeight=FontWeight.Bold)
+        }
+        items(replies,key={it.getString("id")}) { r ->
+            val rid=r.getString("id")
+            val parent=byId[r.optString("parent")]
+            val answer=help&&r.isNull("parent")
+            val chosen=rid==accepted
+            Column(Modifier.fillMaxWidth().padding(start=if(r.isNull("parent"))0.dp else 18.dp)
+                .background(if(chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.35f),
+                    RoundedCornerShape(14.dp)).padding(12.dp)) {
+                if(chosen) Text("✓ 已采纳",fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
+                Text(r.getString("author")+" · "+r.time(),fontSize=12.sp)
+                if(parent!=null) Text("回复 "+parent.getString("author")+" · "+parent.getString("body").take(40),fontSize=12.sp)
+                Text(r.getString("body"),Modifier.padding(top=6.dp))
+                if(public) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    if(answer){
+                        TextButton({b.act("like",rid,!r.getBoolean("liked"))}){
+                            Text((if(r.getBoolean("liked"))"已赞 " else "赞 ")+r.getInt("likes"))
+                        }
+                        if(mine) TextButton({b.act("solve",if(chosen)null else rid,!chosen)}){
+                            Text(if(chosen)"取消采纳" else if(!p.isNull("accepted"))"改采纳" else "采纳")
+                        }
+                    }
+                    TextButton({ask("reply",rid)}){Text(if(answer)"追问" else "回复")}
+                    if(r.optBoolean("owned")) TextButton({ask("remove",rid)}){Text("删除")}
+                    else TextButton({ask("report",rid)}){Text("举报")}
+                }
+            }
+        }
+    }
+    if(public) Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        OutlinedButton({ask("reply")},Modifier.weight(1f),enabled=!b.busy){Text(if(help)"写回答" else "写评论")}
+        if(help && label!=null) Button({b.convert(p)},Modifier.weight(1f),enabled=!b.busy){Text(label)}
+    }
+    if(b.prompt) AlertDialog(onDismissRequest={b.prompt=false},title={Text("问题解决了！")},
+        text={Text("愿意把解决办法整理成经验，帮助遇到同样问题的同学吗？")},
+        confirmButton={Button({b.convert(p)}){Text("转为经验帖")}},
+        dismissButton={TextButton({b.prompt=false}){Text("暂时不了")}})
+    if(action.isNotEmpty()) {
+        val input=action=="report"||action=="reply"
+        AlertDialog(onDismissRequest={action=""},title={Text(when(action){
+            "report"->"举报原因"; "delete"->"删除本机记录？"; "withdraw"->"撤下帖子及讨论？"
+            "remove"->"删除发言？"; else->if(target!=null)"回复" else if(help)"写回答" else "评论"
+        })},text={
+            if(input) OutlinedTextField(text,{text=it.take(if(action=="report")500 else 5000)},minLines=3)
+            else Text("确认后无法恢复。")
+        },confirmButton={TextButton({
+            if(action=="delete") b.run{b.store.delete(p);b.current=null;b.load()}
+            else b.act(action,target,body=text)
+            action=""
+        },enabled=!b.busy&&(!input||text.isNotBlank())){Text("确认")}},
+            dismissButton={TextButton({action=""}){Text("取消")}})
+    }
+}

@@ -278,7 +278,7 @@ impl Draft {
 }
 
 // Re-encoding drops EXIF, location, embedded thumbnails and trailing bytes.
-fn clean_photo(value: &str) -> Result<Vec<u8>, StatusCode> {
+pub(crate) fn clean_photo(value: &str) -> Result<Vec<u8>, StatusCode> {
     let bytes = STANDARD.decode(value).map_err(|_| INVALID)?;
     if bytes.len() > MAX_JPEG {
         return Err(INVALID);

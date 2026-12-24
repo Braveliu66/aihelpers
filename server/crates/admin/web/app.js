@@ -11,6 +11,7 @@ const menu=[
  ['accounts','用户列表','M9 4a4 4 0 1 0 .01 0 M2 20v-1a7 5 0 0 1 14 0v1 M16 5q6 3 0 6 M18 15q4 1 4 5','用户管理'],
  ['sources','采集管理','M20 10a8 8 0 0 0-14-4l-2 2 M4 3v5h5 M4 14a8 8 0 0 0 14 4l2-2 M20 21v-5h-5','校园数据'],
  ['articles','信息浏览','M4 3h13v17H4z M17 8h4v10q0 2-2 2h-2 M8 8h5 M8 12h5 M8 16h3'],
+ ['experiences','经验与求助审核','M4 4h16v16H4z M7 12l3 3 7-7','社区管理'],
  ['audit','操作日志','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l4 2','系统管理'],
  ['security','安全设置','M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M9 12l2 2 4-5']]
 const icons=Object.fromEntries(menu.map(([k,,d])=>[k,d]))
@@ -138,7 +139,12 @@ const severity=a=>pill(({critical:'严重',warning:'警告',info:'提示'})[a.le
 function listing(){
  const filter=(name,options)=>select(name,options,filters[name])
  let controls='',content=''
- if(page==='alerts'){
+ if(page==='experiences'){
+    controls=filter('status',{'':'待审核',reports:'待处理举报'})
+    content=table('类型|标题|范围|提交时间|处理',items.map(x=>[
+        pill(x.kind==='help'?'求助':'经验'),esc(x.title),esc(x.colleges.join('、')||'全校'),stamp(x.created),
+        button(x.reason?'处理举报':'审核','moderate',x.id)]))
+ }else if(page==='alerts'){
     controls=filter('status',{'':'全部状态',active:'活动中',resolved:'已恢复'})+filter('q',{'':'所有告警',...rules})
     content=table('级别|告警|开始时间|恢复时间|处理状态|操作',items.map(a=>[severity(a),a.id?btn(esc(rules[a.key]||a.key),'detail',a.id):esc(rules[a.key]||a.key),stamp(a.started),a.resolved?stamp(a.resolved):'—',a.resolved?pill('已恢复'):Date.parse(a.muted_until)>Date.now()?pill('已静默','gray'):a.confirmed?pill('已确认','blue'):pill('待处理','orange'),a.resolved||!a.id?'—':btn('确认','confirm',a.id)+btn('静默 1 小时','mute',a.id)]))
  }else{
@@ -168,7 +174,7 @@ function notifications(list){
 }
 async function load(quiet=false){
  const tick=++generation
- const listPage=['accounts','articles','alerts','audit'].includes(page)
+ const listPage=['accounts','articles','alerts','audit','experiences'].includes(page)
  const resource=monitoring()?'resources?live=true':'resources'
  const history='history?range='+range
  const cached=quiet&&trend?.path===history&&Date.now()<trend.until
@@ -228,6 +234,21 @@ async function action(a,k){
  case 'nav':if(page!==k)location.hash=k;else document.body.classList.remove('expanded');break
  case 'menu':document.body.classList.toggle('expanded');break
  case 'refresh':await load();break
+ case 'moderate':{
+    const status=filters.status||''
+    const x=(await api('experiences?'+new URLSearchParams({id:k,status}))).items[0]
+    if(!x)throw Error('该记录已处理，请刷新')
+    const choices=x.reason?{'':'请选择操作',hide:'隐藏被举报内容',dismiss:'驳回举报'}:{'':'请选择操作',approve:'通过审核',return:'退回修改'}
+    modal(x.title,pairs({'栏目':x.kind==='help'?'求助':'经验','分类':x.categories.join('、'),'范围':x.colleges.join('、')||'全校'})+
+        (x.reason?'<p class="warn">'+(x.reply?'发言':'主帖')+'被举报 · '+esc(x.reason)+'</p>':'')+
+        '<p style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(x.body)+'</p>'+
+        (x.photos||[]).map(j=>'<img style="max-width:100%" alt="投稿配图" src="data:image/jpeg;base64,'+esc(j)+'">').join('')+
+        select('action',choices)+input('reason','处理说明（退回时作者可见）','text','maxlength="150"'),async data=>{
+            if(!data.action)throw Error('请选择操作')
+            await api('experiences',{id:k,...data})
+        })
+    break
+ }
  case 'theme':localStorage.theme=document.body.dataset.theme=document.body.dataset.theme==='dark'?'light':'dark';await load();break
  case 'next':case 'prev':index+=a==='next'?1:-1;await load();break
  case 'close':dlg.close();break

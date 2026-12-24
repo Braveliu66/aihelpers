@@ -50,6 +50,7 @@ pub const JOBS:&str="SELECT jsonb_build_object('queued',count(*) FILTER(WHERE st
 pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
     let offset = 20 * i64::from(q.page.saturating_sub(1));
     let items:Vec<Value>=match path{
+ "experiences"=>sqlx::query_scalar(include_str!("experience.sql")).bind(q.status).bind(q.id).bind(offset).fetch_all(db).await?,
  "overview"=>{
     let summary:Value=sqlx::query_scalar("SELECT jsonb_build_object('users',(SELECT count(*) FROM app_account),
     'sessions',(SELECT count(*) FROM app_session WHERE coalesce(device_until,expires_at)>now()),
@@ -87,6 +88,21 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
     let mut target = String::new();
     let id = || v["id"].as_i64().ok_or(INVALID);
     let affected = match path {
+        "experiences" => {
+            let item = field(v, "id")?;
+            let decision = field(v, "action")?;
+            if !matches!(decision, "approve" | "return" | "hide" | "dismiss") {
+                return Err(INVALID);
+            }
+            let ok: bool = sqlx::query_scalar("SELECT experience.moderate(uuid,$2,$3,$4) FROM (SELECT CASE WHEN pg_input_is_valid($1,'uuid') THEN $1::uuid END AS uuid) input")
+                .bind(item).bind(decision).bind(actor).bind(reason).fetch_one(&mut *tx).await?;
+            if !ok {
+                return Err(CONFLICT);
+            }
+            audit(&mut *tx, actor, path, item, decision, true).await?;
+            tx.commit().await?;
+            return Ok(json!({"ok":true}));
+        }
         "accounts/status" => {
             let disabled = v["disabled"].as_bool().ok_or(INVALID)?;
             target = format!("#{} disabled={disabled}", id()?);
@@ -153,4 +169,36 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
     audit(&mut *tx, actor, path, &target, reason, true).await?;
     tx.commit().await?;
     Ok(json!({"ok":true}))
+}
+
+#[cfg(test)]
+mod experience_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires isolated aihelper_test"]
+    async fn review_is_version_bound_and_audited() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        youpu_school::sync::init(&db).await.unwrap();
+        let item: String = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO app_account(username,school_subject)
+             VALUES('fixture-moderation',sha256('hitwh:test-admin-item')) RETURNING id),
+             m AS (INSERT INTO experience.member(account) SELECT id FROM a RETURNING account),
+             p AS (INSERT INTO experience.post(author,school,kind,campus_wide)
+             SELECT account,'hitwh','story',true FROM m RETURNING id)
+             INSERT INTO experience.post_version(post,title,body)
+             SELECT id,'审核测试','合成内容' FROM p RETURNING id::text",
+        ).fetch_one(&db).await.unwrap();
+        let filter = Filter { id: item.clone(), ..Default::default() };
+        let Ok(queue) = read(&db, "experiences", filter).await else { panic!("read queue") };
+        assert_eq!(queue["items"][0]["id"], item);
+        let input = json!({"id":item,"reason":"测试通过","action":"approve"});
+        assert!(change(&db,"reviewer","experiences",&input).await.is_ok());
+        assert!(change(&db,"reviewer","experiences",&input).await.is_err());
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM management.audit WHERE action='experiences' AND target=$1 AND success",
+        ).bind(item).fetch_one(&db).await.unwrap();
+        assert_eq!(count,1);
+    }
 }

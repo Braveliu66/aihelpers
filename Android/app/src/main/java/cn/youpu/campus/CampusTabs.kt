@@ -70,6 +70,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         when (name) {
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
+            "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
             "每日复盘" -> site = "review"
             "待办清单" -> site = "tasks"
             "番茄专注" -> context.startActivity(android.content.Intent(context, FocusActivity::class.java))
@@ -101,6 +102,10 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     }
     if (site == "market" && reader != null && !model.preview) {
         key(reader) { MarketScreen(model) { site = "" } }
+        return
+    }
+    if (site == "experiences" && reader != null && !model.preview) {
+        key(reader) { ExperienceScreen(model.getApplication(), reader) { site = "" } }
         return
     }
     if (site == "shares" && reader != null) {
@@ -170,6 +175,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 when (dialog) {
                     "闲置集市" -> Text("请先登录有谱或教务账号。未绑定教务的账号也可以在同城购买。")
                     "好物分享" -> Text("好物分享仅限本校同学，请使用已关联学校的有谱账号登录。")
+                    "经验分享" -> Text("经验分享仅限本校同学，请使用已核验学校身份的账号登录。")
                     "登录后查看" -> Text("登录有谱后即可查看 AI 日报、校园资讯和校招信息。")
                     "搜索功能" -> {
                         OutlinedTextField(query, { query = it }, placeholder = { Text("搜索校园功能") }, singleLine = true)
