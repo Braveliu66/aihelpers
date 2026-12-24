@@ -26,7 +26,10 @@ class CampusApi(private val assets: AssetManager) {
         SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory
     }
 
-    private suspend fun request(path: String, body: JSONObject? = null, token: String? = null) = withContext(Dispatchers.IO) {
+    private suspend fun request(path: String, body: JSONObject? = null, token: String? = null) =
+        JSONObject(raw(path, body, token))
+
+    private suspend fun raw(path: String, body: JSONObject? = null, token: String? = null) = withContext(Dispatchers.IO) {
         val connection = URL("https://$host:18765/api/v1/$path").openConnection() as HttpsURLConnection
         try {
             connection.sslSocketFactory = tls
@@ -44,10 +47,35 @@ class CampusApi(private val assets: AssetManager) {
                 connection.outputStream.use { it.write(payload) }
             }
             if (connection.responseCode != 200) throw ApiError(connection.responseCode)
-            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
             connection.disconnect()
         }
+    }
+
+    internal suspend fun feed(path: String, token: String) = withContext(Dispatchers.IO) {
+        request("campus/$path", token = token)
+    }
+
+    suspend fun startSchool(login: SchoolLogin): String =
+        request("school/login", JSONObject().put("student", login.student).put("deviceKey", login.deviceKey)).getString("token")
+
+    suspend fun password(token: String, password: String) {
+        request("school/login/verify", JSONObject().put("action","password").put("password",password), token)
+    }
+
+    suspend fun schoolState(token: String) = request("school/login", token = token)
+
+    suspend fun verify(token: String, action: String, code: String?) {
+        request("school/login/verify", JSONObject().put("action", action).put("code", code), token)
+    }
+
+    suspend fun weeks(token: String, term: String) = withContext(Dispatchers.Default) {
+        parseWeeks(raw("school/schedule", token = token), term)
+    }
+
+    suspend fun closeSchool(token: String) {
+        request("auth/logout", JSONObject(), token)
     }
 
     suspend fun enter(username: String, password: String, register: Boolean): Account {

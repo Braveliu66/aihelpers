@@ -1,8 +1,13 @@
 mod auth;
+mod campus;
+mod mobile;
+mod school;
 use sqlx::PgPool;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod auth_tests;
+#[cfg(test)]
+mod load;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, MatchedPath, Request},
@@ -34,9 +39,9 @@ async fn monitor(request: Request, next: Next) -> Response {
 }
 
 async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::raw_sql(include_str!("../../../migrations/002_accounts.sql"))
-        .execute(db)
-        .await?;
+    youpu_school::sync::init(db)
+        .await
+        .map_err(|_| sqlx::Error::Protocol("school schema".into()))?;
     Ok(())
 }
 
@@ -47,23 +52,51 @@ fn api(db: PgPool) -> Router {
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/me", get(auth::me))
+        .route("/api/v1/campus/sources", get(campus::sources))
+        .route("/api/v1/campus/job-options", get(campus::job_options))
+        .route("/api/v1/campus/articles", get(campus::articles))
+        .route("/api/v1/campus/article-versions", get(campus::versions))
+        .route("/api/v1/campus/articles/{id}", get(campus::article))
+        .route(
+            "/api/v1/school/login",
+            get(mobile::status).post(mobile::start),
+        )
+        .route("/api/v1/school/login/verify", post(mobile::verify))
+        .route("/api/v1/school/{section}", get(school::read))
+        .route("/api/v1/school/{section}/refresh", post(school::refresh))
+        .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .with_state(accounts)
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::from_fn(monitor))
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     init(&db).await?;
-    let host: Ipv4Addr = std::fs::read_to_string(".local/demo/public/host.txt")?
+    // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
+    tokio::spawn(youpu_school::campus::run(db.clone()));
+    if std::env::var("YOUPU_ACADEMIC_WORKER").as_deref() == Ok("1") {
+        tokio::spawn(youpu_school::scheduler::run(db.clone()));
+    }
+    let usb = std::env::var("YOUPU_USB").as_deref() == Ok("1");
+    let dir = std::path::Path::new(if usb {
+        ".local/demo-usb"
+    } else {
+        ".local/demo"
+    });
+    let host: Ipv4Addr = std::fs::read_to_string(dir.join("public/host.txt"))?
         .trim()
         .parse()?;
-    if !host.is_private() {
+    if if usb {
+        host != Ipv4Addr::LOCALHOST
+    } else {
+        !host.is_private()
+    } {
         return Err("Expected a private LAN IPv4 address".into());
     }
     let config =
-        RustlsConfig::from_pem_file(".local/demo/public/server.pem", ".local/demo/key.pem").await?;
+        RustlsConfig::from_pem_file(dir.join("public/server.pem"), dir.join("key.pem")).await?;
     let addr = std::net::SocketAddr::from((host, 18765));
     println!("Youpu https://{addr}");
     axum_server::tls_rustls::bind_rustls(addr, config)

@@ -220,9 +220,11 @@ STRUCTURE = """() => {
 @contextmanager
 def session(browser, directory, visible):
     options = {"channel": "msedge"} if sys.platform == "win32" else {}
+    if executable := os.environ.get("YOUPU_CHROMIUM"):
+        options = {"executable_path": executable}
     context = browser.launch_persistent_context(
         directory, headless=not visible, permissions=[], accept_downloads=False,
-        service_workers="block", chromium_sandbox=True,
+        service_workers="block", chromium_sandbox=True, no_viewport=visible,
         **options,
     )
     try:

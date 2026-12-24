@@ -24,7 +24,9 @@ const INVALID: StatusCode = StatusCode::BAD_REQUEST;
 
 #[derive(Clone)]
 pub struct Accounts {
-    db: PgPool,
+    pub(crate) db: PgPool,
+    pub(crate) mobile: crate::mobile::Sessions,
+    pub(crate) usb: bool,
     attempts: Arc<Mutex<(Instant, u32)>>,
 }
 
@@ -32,10 +34,12 @@ impl Accounts {
     pub fn new(db: PgPool) -> Self {
         Self {
             db,
+            mobile: Default::default(),
+            usb: std::env::var("YOUPU_USB").as_deref() == Ok("1"),
             attempts: Arc::new(Mutex::new((Instant::now(), 0))),
         }
     }
-    fn limit(&self) -> Result<(), StatusCode> {
+    pub(crate) fn limit(&self) -> Result<(), StatusCode> {
         let mut counter = self.attempts.lock().map_err(|_| SERVER)?;
         if counter.0.elapsed() >= Duration::from_secs(60) {
             *counter = (Instant::now(), 0);
@@ -55,15 +59,15 @@ pub struct Credentials {
     password: String,
 }
 
-fn token() -> String {
+pub(crate) fn token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     hex::encode(bytes)
 }
-fn digest(token: &str) -> Vec<u8> {
+pub(crate) fn digest(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
-fn bearer(headers: &HeaderMap) -> Result<Vec<u8>, StatusCode> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Result<Vec<u8>, StatusCode> {
     headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -154,6 +158,7 @@ pub async fn me(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
 
 pub async fn logout(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
     let key = bearer(&headers)?;
+    state.mobile.lock().map_err(|_| SERVER)?.remove(&key);
     sqlx::query("DELETE FROM app_session WHERE digest=$1")
         .bind(key)
         .execute(&state.db)

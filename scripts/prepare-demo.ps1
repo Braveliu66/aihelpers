@@ -1,11 +1,11 @@
 # Run in PowerShell 7. The APK gets only the public certificate and the LAN address.
 param([string]$Address = (Get-NetIPAddress -InterfaceAlias WLAN -AddressFamily IPv4 -AddressState Preferred | Select-Object -First 1 -ExpandProperty IPAddress))
 $ErrorActionPreference = 'Stop'
-if ($Address -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or
-    -not (Get-NetIPAddress -IPAddress $Address -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+if ($Address -ne '127.0.0.1' -and ($Address -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or
+    -not (Get-NetIPAddress -IPAddress $Address -AddressFamily IPv4 -ErrorAction SilentlyContinue))) {
     throw 'Specify a private IPv4 address of this computer using -Address.'
 }
-$dir = Join-Path $PSScriptRoot '../.local/demo'
+$dir = Join-Path $PSScriptRoot $(if ($Address -eq '127.0.0.1') { '../.local/demo-usb' } else { '../.local/demo' })
 $public = Join-Path $dir 'public'
 New-Item -ItemType Directory -Force -Path $public | Out-Null
 $key = [System.Security.Cryptography.RSA]::Create(2048)

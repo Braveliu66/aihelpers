@@ -17,7 +17,7 @@ async fn call(db: &PgPool, path: &str, body: Option<Value>, token: &str, expecte
         .unwrap();
     let resp = api(db.clone()).oneshot(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), expected, "{path}");
-    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let bytes = to_bytes(resp.into_body(), 65536).await.unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("fixture-"));
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
@@ -46,6 +46,21 @@ async fn login_is_scoped_revocable_and_expires() {
     .await;
     let first = call(&db, "auth/register", creds.clone(), "", 200).await;
     let token = first["token"].as_str().unwrap();
+    call(&db, "campus/articles", None, "", 401).await;
+    let sources = call(&db, "campus/sources", None, token, 200).await;
+    assert_eq!(sources["items"].as_array().unwrap().len(), 8);
+    assert!(
+        sources["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["state"] == "disabled")
+    );
+    call(&db, "campus/articles?channel=unknown", None, token, 400).await;
+    call(&db, "campus/articles?from=2026-02-30", None, token, 400).await;
+    call(&db, "campus/articles?limit=101", None, token, 400).await;
+    call(&db, "campus/articles?cursor=bad", None, token, 400).await;
+    check_feed(&db, token).await;
     call(&db, "auth/register", creds.clone(), "", 409).await;
     call(
         &db,
@@ -68,6 +83,114 @@ async fn login_is_scoped_revocable_and_expires() {
         "two"
     );
     assert_eq!(call(&db, "me", None, token, 200).await["username"], "one");
+    call(&db, "school/profile", None, "", 401).await;
+    call(&db, "school/login", None, &"x".repeat(64), 401).await;
+    call(
+        &db,
+        "school/login",
+        Some(json!({"student":"","deviceKey":""})),
+        "",
+        400,
+    )
+    .await;
+    call(
+        &db,
+        "school/login/verify",
+        Some(json!({"action":"sms"})),
+        token,
+        401,
+    )
+    .await;
+    call(&db, "school/profile", None, token, 403).await;
+    let owner = sqlx::query_scalar::<_, i64>("SELECT id FROM app_account WHERE username='one'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let id = youpu_school::sync::bind(
+        &db,
+        "31000000-0000-4000-8000-000000000000",
+        "isolated",
+        Some(owner),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&db, "school/profile", None, token, 200).await,
+        json!([])
+    );
+    call(
+        &db,
+        "school/profile",
+        None,
+        second["token"].as_str().unwrap(),
+        403,
+    )
+    .await;
+    call(&db, "school/rooms/refresh", Some(json!({})), token, 400).await;
+    use youpu_school::sync::{enqueue, record, save};
+    let task = enqueue(&db, id, "schedule", "all").await.unwrap();
+    let rows = [1, 2].map(|w| {
+        record(
+            "T",
+            &format!("第{w}周"),
+            json!({"term":"T","week":format!("第{w}周"),"entries":[]}),
+        )
+    });
+    save(&db, id, task, "schedule", &rows).await.unwrap();
+    assert_eq!(
+        call(&db, "school/schedule", None, token, 200)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let week = call(&db, "school/schedule?week=2", None, token, 200).await;
+    assert_eq!(week.as_array().unwrap().len(), 1);
+    assert_eq!(week[0]["data"]["week"], "第2周");
+    call(&db, "school/schedule?week=0", None, token, 400).await;
+    call(&db, "school/scores?week=2", None, token, 400).await;
+    call(&db, "school/gpa?scope=cumulative", None, token, 200).await;
+    let rooms = [
+        json!({"week":1,"building":"A"}),
+        json!({"week":2,"building":"A"}),
+        json!({"week":2,"building":"B"}),
+    ];
+    youpu_school::rooms::publish(&db, "T", &rooms)
+        .await
+        .unwrap();
+    assert!(
+        youpu_school::rooms::publish(&db, "T2", &[json!({"week":0,"building":"B"})])
+            .await
+            .is_err()
+    );
+    let room = call(&db, "school/rooms?week=2&building=A", None, token, 200).await;
+    assert_eq!(room["rooms"], json!([rooms[1]]));
+    assert_eq!(
+        call(&db, "school/rooms", None, token, 200).await["rooms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    call(&db, "school/scores?owner=1", None, token, 400).await;
+    let job = call(&db, "school/exams/refresh", Some(json!({})), token, 202).await;
+    assert_eq!(
+        job,
+        call(&db, "school/exams/refresh", Some(json!({})), token, 202).await
+    );
+    let path = format!("school/jobs/{}/cancel", job["id"]);
+    call(&db, &path, Some(json!({})), token, 200).await;
+    assert_eq!(
+        call(&db, "school/jobs", None, token, 200).await[0]["state"],
+        "cancelled"
+    );
+    sqlx::query("UPDATE school_identity SET active=false WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    call(&db, "school/profile", None, token, 403).await;
     call(&db, "auth/logout", Some(json!({})), token, 200).await;
     call(&db, "me", None, token, 401).await;
     let new = call(&db, "auth/login", creds, "", 200).await;
@@ -77,4 +200,236 @@ async fn login_is_scoped_revocable_and_expires() {
         .await
         .unwrap();
     call(&db, "me", None, new["token"].as_str().unwrap(), 401).await;
+}
+
+async fn feed_state(db: &PgPool, token: &str) -> Value {
+    let response = call(db, "campus/sources", None, token, 200).await;
+    response["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["channel"] == "job")
+        .unwrap()["state"]
+        .clone()
+}
+async fn check_job_filters(db: &PgPool, token: &str) {
+    sqlx::query(
+        r#"UPDATE campus.feed_article SET facts = CASE external_id
+        WHEN '1' THEN '{"degrees":["本科","硕士"],"majors":["软件工程","计算机科学与技术"]}'
+        WHEN '2' THEN '{"degrees":["硕士"]}'
+        WHEN '3' THEN '{"majors":["机械工程"]}'
+        WHEN '4' THEN '{"degrees":[],"majors":["专业不限，数学优先，具备良好的学习、执行与协作能力"]}'
+        WHEN '5' THEN '{"degrees":["本科"],"majors":[" "]}'
+        WHEN '6' THEN '{"degrees":null,"majors":null}'
+        WHEN '7' THEN '{"majors":["计算机类"]}'
+        ELSE '{}' END::jsonb WHERE channel='job' AND external_id::int BETWEEN 1 AND 7"#,
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let options = "campus/job-options";
+    call(db, options, None, "", 401).await;
+    let before = call(db, options, None, token, 200).await;
+    assert_eq!(before["majors"].as_array().unwrap().len(), 4);
+    assert_eq!(before["degrees"].as_array().unwrap().len(), 2);
+    assert!(
+        before["majors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("软件工程"))
+    );
+    call(db, "campus/articles?degree=%20", None, token, 400).await;
+    call(db, "campus/articles?major=%20", None, token, 400).await;
+    let degree = "degree=%E6%9C%AC%E7%A7%91"; // 本科
+    let major = "major=%E8%AE%A1%E7%AE%97%E6%9C%BA"; // 计算机
+    for single in [degree, major] {
+        let page = call(
+            db,
+            &format!("campus/articles?site=employment&{single}"),
+            None,
+            token,
+            200,
+        )
+        .await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 11);
+    }
+    let query = format!("site=employment&activeOnly=true&{degree}&{major}");
+    let page = call(db, &format!("campus/articles?{query}"), None, token, 200).await;
+    let rows = page["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(rows[0]["title"], "校园招聘1");
+    assert_eq!(rows[1]["title"], "校园招聘4");
+    let keys = call(
+        db,
+        &format!("campus/article-versions?{query}"),
+        None,
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(keys["items"].as_array().unwrap().len(), rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(keys["items"][i]["id"], row["id"]);
+    }
+    let next = call(
+        db,
+        &format!(
+            "campus/articles?{query}&limit=1&cursor={}",
+            rows[0]["id"].as_str().unwrap()
+        ),
+        None,
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(next["items"][0]["title"], "校园招聘4");
+    sqlx::query(r#"UPDATE campus.feed_article SET facts='{"degrees":["专科"],"majors":["智能建造","物联网工程（卓越班）"]}'
+        WHERE channel='job' AND external_id='1'"#).execute(db).await.unwrap();
+    let after = call(db, options, None, token, 200).await;
+    assert!(
+        after["degrees"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("专科"))
+    );
+    let majors = after["majors"].as_array().unwrap();
+    assert!(majors.contains(&json!("智能建造")));
+    assert!(majors.contains(&json!("物联网工程（卓越班）")));
+    assert!(!majors.contains(&json!("软件工程")));
+    let new = call(
+        db,
+        "campus/articles?site=employment&degree=%E4%B8%93%E7%A7%91",
+        None,
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(new["items"].as_array().unwrap().len(), 10);
+}
+
+async fn check_feed(db: &PgPool, token: &str) {
+    sqlx::raw_sql("UPDATE campus.feed_term SET starts=(now() AT TIME ZONE 'Asia/Shanghai')::date-10,
+        ends=(now() AT TIME ZONE 'Asia/Shanghai')::date+10;
+        UPDATE campus.feed_source SET enabled=true,approval='test',allowed_until=now()+interval '1 day',
+        next_check=now()+interval '1 hour' WHERE channel='job';
+        INSERT INTO campus.feed_article(school,site,channel,external_id,term_start,published,title,publisher,link,facts,expires)
+        SELECT school,site,channel,i::text,starts,today-i,'校园招聘'||i,'某单位','https://job.hitwh.edu.cn/','{}',now()+interval '1 hour'
+        FROM campus.feed_access CROSS JOIN generate_series(-1,11) i WHERE channel='job';
+        UPDATE campus.feed_source SET checked_at=now(),success_term=(SELECT starts FROM campus.feed_term),had_items=true WHERE channel='job';")
+        .execute(db).await.unwrap();
+    assert_eq!(feed_state(db, token).await, "ready");
+    let page = call(db, "campus/articles?channel=job&limit=1", None, token, 200).await;
+    assert_eq!(page["items"][0]["title"], "校园招聘0");
+    let id = page["nextCursor"].as_str().unwrap();
+    let path = format!("campus/articles/{id}");
+    assert_eq!(call(db, &path, None, token, 200).await["id"], id);
+    let next = call(
+        db,
+        &format!("campus/articles?cursor={id}&q=%E6%8B%9B&publisher=%E5%8D%95"),
+        None,
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(next["items"].as_array().unwrap().len(), 11);
+    assert_eq!(next["items"][0]["title"], "校园招聘1");
+    assert!(next["nextCursor"].is_null());
+    let today: String =
+        sqlx::query_scalar("SELECT today::text FROM campus.feed_access WHERE channel='job'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let filtered = call(
+        db,
+        &format!("campus/articles?from={today}&to={today}"),
+        None,
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
+    sqlx::query(r#"UPDATE campus.feed_article SET active_until=(now() AT TIME ZONE 'Asia/Shanghai')-interval '1 hour', facts='{"positions":["Rust"]}'::jsonb WHERE channel='job' AND external_id='0'"#).execute(db).await.unwrap();
+    let active = call(
+        db,
+        "campus/articles?site=employment&activeOnly=true",
+        None,
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(active["items"].as_array().unwrap().len(), 11);
+    let keys = call(
+        db,
+        "campus/article-versions?site=employment&q=rust",
+        None,
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(keys["items"].as_array().unwrap().len(), 1);
+    assert_eq!(keys["items"][0], json!({"id":id,"revision":1}));
+    check_job_filters(db, token).await;
+    call(db, "campus/articles?site=unknown", None, token, 400).await;
+    let empty = call(db, "campus/articles?site=today", None, token, 200).await;
+    assert_eq!(empty["items"], json!([]));
+    sqlx::query(
+        "UPDATE campus.feed_article SET body='招聘正文' WHERE channel='job' AND external_id='0'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(call(db, &path, None, token, 200).await["body"], "招聘正文");
+    assert!(
+        call(db, "campus/articles?channel=job&limit=1", None, token, 200).await["items"][0]
+            .get("body")
+            .is_none()
+    );
+    sqlx::raw_sql("UPDATE campus.feed_source SET enabled=true,approval='test',allowed_until=now()+interval '1 day' WHERE channel='notice';
+    INSERT INTO campus.feed_article(school,site,channel,external_id,term_start,published,title,link,body,facts,expires)
+        SELECT school,site,channel,'test',starts,today,'通知','https://today.hitwh.edu.cn/',repeat('段落',300),'{}',now()+interval '1 day' FROM campus.feed_access WHERE channel='notice'").execute(db).await.unwrap();
+    let notice = call(db, "campus/articles?site=today", None, token, 200).await["items"][0].clone();
+    assert!(notice.get("body").is_none());
+    let url = format!("campus/articles/{}", notice["id"].as_str().unwrap());
+    assert_eq!(
+        call(db, &url, None, token, 200).await["body"],
+        "段落".repeat(300)
+    );
+    sqlx::query("UPDATE campus.feed_source SET enabled=false WHERE channel='notice'")
+        .execute(db)
+        .await
+        .unwrap();
+    call(db, &url, None, token, 404).await;
+    sqlx::query("UPDATE campus.feed_source SET last_error='timeout' WHERE channel='job'")
+        .execute(db)
+        .await
+        .unwrap();
+    call(db, &path, None, token, 200).await;
+    assert_eq!(feed_state(db, token).await, "failed");
+    sqlx::query("UPDATE campus.feed_source SET last_error=NULL WHERE channel='job'")
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE campus.feed_article SET expires=now() WHERE channel='job'")
+        .execute(db)
+        .await
+        .unwrap();
+    call(db, &path, None, token, 404).await;
+    assert_eq!(feed_state(db, token).await, "expired");
+    assert_eq!(
+        call(db, "campus/job-options", None, token, 200).await,
+        json!({"degrees":[],"majors":[]})
+    );
+    sqlx::query("UPDATE campus.feed_source SET had_items=false WHERE channel='job'")
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(feed_state(db, token).await, "empty");
+    sqlx::query("UPDATE campus.feed_source SET enabled=false WHERE channel='job'")
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(db, "campus/articles", None, token, 200).await["items"],
+        json!([])
+    );
 }

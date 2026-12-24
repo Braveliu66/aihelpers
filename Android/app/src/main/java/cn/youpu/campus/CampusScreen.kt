@@ -6,7 +6,12 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -26,29 +31,38 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun CampusScreen(model: CampusModel) {
+    var guest by rememberSaveable { mutableStateOf(false) }
+    if (model.preview || enteredCampus(model.account != null, model.stage) || guest) {
+        CampusTabs(model, guest) { model.tasks.clear(); guest = false }
+        return
+    }
     val colors = MaterialTheme.colorScheme
-    val account = model.account
-    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+        listOf(springYellow(), colors.surface, colors.surface)
+    )).safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 500.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("有谱", fontWeight = FontWeight.Bold, color = colors.primary, fontSize = 25.sp, letterSpacing = 2.sp)
-                Spacer(Modifier.weight(1f))
-                Text(if (account == null) "校园助手" else "我的账号", color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelLarge)
+            .padding(vertical = 22.dp)) {
+            Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.spring_logo), null, Modifier.size(40.dp))
+                Text("有谱", Modifier.padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 27.sp)
             }
-            Spacer(Modifier.height(18.dp))
-            Coast()
-            Spacer(Modifier.height(24.dp))
-            if (account == null) LoginForm(model) else MyAccount(model, account)
+            if (model.stage.isEmpty()) {
+                Image(painterResource(R.drawable.campus_spring), null,
+                    Modifier.fillMaxWidth().padding(top = 10.dp).aspectRatio(360f / 175))
+            }
+            Column(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
+                if (model.stage.isNotEmpty()) SchoolChallenge(model)
+                else LoginForm(model) { guest = true }
+            }
         }
     }
 }
 
 @Composable
-private fun LoginForm(model: CampusModel) {
+private fun LoginForm(model: CampusModel, preview: () -> Unit) {
+    var school by rememberSaveable { mutableStateOf(true) }
     var register by rememberSaveable { mutableStateOf(false) }
-    var name by rememberSaveable { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
@@ -66,37 +80,69 @@ private fun LoginForm(model: CampusModel) {
     }
     BackHandler(register && !model.busy) { changeMode() }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && password.isNotEmpty()) model.enter(name, password, register)
+        if (granted && password.isNotEmpty()) {
+            if (school) model.schoolLogin(name, password) else model.enter(name, password, register)
+        }
         else if (!granted) model.error = "请允许访问附近设备，才能连接电脑热点上的服务。"
     }
     fun submit() {
         if (model.busy) return
         focus.clearFocus()
         show = false
-        model.error = accountError(name, password, if (register) confirmation else null)
+        model.error = if (school) {
+            if (!name.trim().matches(Regex("[0-9]{4,32}")) || password.isBlank()) "请填写学号和教务密码。" else null
+        } else accountError(name, password, if (register) confirmation else null)
         if (model.error != null) return
         if (Build.VERSION.SDK_INT >= 37 &&
             context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
         ) permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        else model.enter(name, password, register)
+        else if (school) model.schoolLogin(name, password) else model.enter(name, password, register)
     }
-    Text(if (register) "创建有谱账号" else "欢迎回来", fontWeight = FontWeight.Bold,
-        style = MaterialTheme.typography.headlineMedium)
-    Spacer(Modifier.height(6.dp))
-    Text(if (register) "用户名可用汉字、字母、数字、下划线和短横线。" else "使用有谱账号登录",
-        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-    Spacer(Modifier.height(16.dp))
+    Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, shape).padding(4.dp)) {
+        for ((key, title) in listOf(false to "账号登录", true to "教务处登录")) {
+            val active = school == key
+            Surface(
+                onClick = {
+                    if (!active && !model.busy) {
+                        focus.clearFocus()
+                        school = key
+                        register = false
+                        name = ""; password = ""; confirmation = ""; show = false
+                        model.error = null
+                    }
+                },
+                color = if (active) colors.surface else Color.Transparent,
+                contentColor = if (active) colors.primary else colors.onSurfaceVariant,
+                shape = shape, modifier = Modifier.weight(1f)
+            ) {
+                Box(Modifier.heightIn(min = 46.dp), contentAlignment = Alignment.Center) {
+                    Text(title, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    if (school) Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, shape).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Glyph(R.drawable.ic_landmark)
+        Text("哈尔滨工业大学（威海）", Modifier.padding(start = 10.dp))
+    } else if (register) Text("创建有谱账号 · 用户名可用汉字、字母、数字、下划线和短横线。")
+    val fields = OutlinedTextFieldDefaults.colors(
+        unfocusedContainerColor = colors.surfaceVariant.copy(alpha = .52f),
+        unfocusedBorderColor = colors.outlineVariant.copy(alpha = .45f)
+    )
+    Spacer(Modifier.height(8.dp))
     OutlinedTextField(
-        name, { name = it; model.error = null }, label = { Text("用户名") },
-        placeholder = { Text("3–32 个字符") }, enabled = !model.busy, singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false),
+        name, { name = it; model.error = null }, leadingIcon = { Glyph(R.drawable.ic_user_round) }, colors = fields,
+        placeholder = { Text(if (school) "教务处账号（学号）" else "用户名（3–32 个字符）") }, enabled = !model.busy, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = if (school) KeyboardType.Number else KeyboardType.Text, imeAction = ImeAction.Next, autoCorrectEnabled = false),
         shape = shape, modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(10.dp))
     OutlinedTextField(
-        password, { password = it; model.error = null }, label = { Text("密码") },
-        placeholder = { Text("8–128 个字符") }, enabled = !model.busy, singleLine = true,
-        trailingIcon = { TextButton(onClick = { show = !show }) { Text(if (show) "隐藏" else "显示") } },
+        password, { password = it; model.error = null }, leadingIcon = { Glyph(R.drawable.ic_lock_keyhole) }, colors = fields,
+        placeholder = { Text(if (school) "教务处密码" else "密码（8–128 个字符）") }, enabled = !model.busy, singleLine = true,
+        trailingIcon = { IconButton({ show = !show }) { Glyph(if (show) R.drawable.ic_eye_off else R.drawable.ic_eye, if (show) "隐藏密码" else "显示密码") } },
         visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = if (register) ImeAction.Next else ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { submit() }),
@@ -116,40 +162,19 @@ private fun LoginForm(model: CampusModel) {
         Spacer(Modifier.height(10.dp))
         Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
     }
-    Spacer(Modifier.height(22.dp))
-    Button(onClick = ::submit, enabled = !model.busy, shape = shape,
+    if (school) Text("验证通过后，教务账号和密码将加密保存在本机用于自动登录。退出教务登录即删除。",
+        Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    Spacer(Modifier.height(14.dp))
+    Button(onClick = ::submit, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBAD65D), contentColor = Color(0xFF203317)), enabled = !model.busy, shape = shape,
         modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
-        Text(if (model.busy) "正在连接…" else if (register) "注册并登录" else "登录",
+        Text(if (model.busy) "正在连接…" else if (school) "教务处登录" else if (register) "注册并登录" else "登录",
             fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     }
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
+    FilledTonalButton(preview, enabled = !model.busy, shape = shape,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)) { Text("先体验一下") }
+    if (!school) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         Text(if (register) "已有账号？" else "还没有账号？", color = colors.onSurfaceVariant)
         TextButton(onClick = ::changeMode, enabled = !model.busy) { Text(if (register) "去登录" else "注册账号") }
-    }
-}
-
-@Composable
-private fun MyAccount(model: CampusModel, account: Account) {
-    val colors = MaterialTheme.colorScheme
-    Text("你好，${account.username}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(20.dp))
-    Surface(shape = RoundedCornerShape(20.dp), color = colors.surface, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("账号信息", fontWeight = FontWeight.Bold, color = colors.primary)
-            Text("用户名　${account.username}")
-            HorizontalDivider()
-            Text(model.lastCheck?.let { "上次验证　$it" } ?: "正在核对账号信息…")
-            Text("本次登录有效期为 15 分钟。", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            model.error?.let { Text(it, color = colors.error) }
-        }
-    }
-    Spacer(Modifier.height(24.dp))
-    OutlinedButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-        Text("刷新账号信息")
-    }
-    TextButton(onClick = model::logout, enabled = !model.busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        Text("退出登录", color = colors.error)
     }
 }

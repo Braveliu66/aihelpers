@@ -1,0 +1,306 @@
+//! 每项数据按教务身份隔离。只在校方页面已核实、整个查询范围完整时调用 save。
+use crate::academic::Result;
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row};
+pub const SECTIONS: [&str; 8] = [
+    "profile",
+    "schedule",
+    "exams",
+    "gpa",
+    "scores",
+    "progress",
+    "cet",
+    "innovation",
+];
+pub async fn init(db: &PgPool) -> Result<()> {
+    let mut tx = db.begin().await.map_err(|_| "schema_failed")?;
+    sqlx::query("SELECT pg_advisory_xact_lock(710014)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?;
+    for sql in [
+        include_str!("../../../migrations/002_accounts.sql"),
+        include_str!("../../../migrations/003_academic.sql"),
+        include_str!("../../../migrations/004_academic_tables.sql"),
+    ] {
+        sqlx::raw_sql(sql)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "schema_failed")?;
+    }
+    // 005 在同一事务完整创建。已有库重复替换视图会和运行中的采集续租形成锁环。
+    let feed_ready: bool =
+        sqlx::query_scalar("SELECT to_regclass('campus.feed_visible') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| "schema_failed")?;
+    if !feed_ready {
+        sqlx::raw_sql(include_str!("../../../migrations/005_campus_feed.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "schema_failed")?;
+    }
+    for (column, sql) in [
+        (
+            "detail_checked",
+            include_str!("../../../migrations/006_feed_details.sql"),
+        ),
+        (
+            "body",
+            include_str!("../../../migrations/007_notice_body.sql"),
+        ),
+    ] {
+        let applied: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM pg_attribute
+            WHERE attrelid='campus.feed_article'::regclass AND attname=$1 AND NOT attisdropped)",
+        )
+        .bind(column)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?;
+        if !applied {
+            sqlx::raw_sql(sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| "schema_failed")?;
+        }
+    }
+    let fallback: bool = sqlx::query_scalar(
+        "SELECT to_regprocedure('campus.needs_body(text,text,jsonb)') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| "schema_failed")?;
+    if !fallback {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/008_feed_body_fallback.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?;
+    }
+    tx.commit().await.map_err(|_| "schema_failed")
+}
+
+pub async fn bind(db: &PgPool, profile: &str, student: &str, account: Option<i64>) -> Result<i64> {
+    if student.trim().is_empty() {
+        return Err("no_student");
+    }
+    sqlx::query_scalar("INSERT INTO school_identity(school,student,profile_id,account_id)
+ VALUES('hitwh',$1,$2::uuid,$3) ON CONFLICT(profile_id) DO UPDATE SET account_id=coalesce(school_identity.account_id,excluded.account_id)
+ WHERE school_identity.student=excluded.student AND school_identity.active AND
+ (excluded.account_id IS NULL OR school_identity.account_id IS NULL OR school_identity.account_id=excluded.account_id) RETURNING id")
+ .bind(student).bind(profile).bind(account).fetch_one(db).await.map_err(|_|"identity_conflict")
+}
+pub async fn enqueue(db: &PgPool, id: i64, section: &str, scope: &str) -> Result<i64> {
+    if !SECTIONS.contains(&section) {
+        return Err("invalid_section");
+    }
+    sqlx::query_scalar(
+        "INSERT INTO school_job(owner,section,scope)
+ SELECT id,$2,$3 FROM school_identity WHERE id=$1 AND active
+ ON CONFLICT(owner,section,scope) WHERE state IN ('queued','running','partial') AND reason IS NULL
+ DO UPDATE SET structured=true RETURNING id",
+    )
+    .bind(id)
+    .bind(section)
+    .bind(scope)
+    .fetch_one(db)
+    .await
+    .map_err(|_| "enqueue_failed")
+}
+pub async fn cancel(db: &PgPool, id: i64, job: i64) -> Result<bool> {
+    Ok(sqlx::query("UPDATE school_job SET state='cancelled',updated_at=now() WHERE owner=$1 AND id=$2 AND state IN ('queued','running','partial') AND reason IS NULL")
+ .bind(id).bind(job).execute(db).await.map_err(|_|"cancel_failed")?.rows_affected()==1)
+}
+// 只有固定的表名进入 SQL，所有用户输入经绑定传入。
+fn table(section: &str) -> Result<&'static str> {
+    match section {
+        "profile" => Ok("students"),
+        "schedule" => Ok("schedules"),
+        "scores" => Ok("grades"),
+        "exams" => Ok("exam_arrangements"),
+        "gpa" => Ok("gpa_statistics"),
+        "progress" => Ok("learning_progress"),
+        "cet" => Ok("cet_scores"),
+        "innovation" => Ok("innovation_credits"),
+        _ => Err("invalid_section"),
+    }
+}
+
+pub async fn results(db: &PgPool, id: i64, section: &str) -> Result<Value> {
+    filtered(db, id, section, None, None).await
+}
+
+pub async fn filtered(
+    db: &PgPool,
+    id: i64,
+    section: &str,
+    scope: Option<&str>,
+    week: Option<i32>,
+) -> Result<Value> {
+    let mut conn = db.acquire().await.map_err(|_| "read_failed")?;
+    let raw = filtered_json(&mut conn, id, section, scope, week).await?;
+    serde_json::from_str(&raw).map_err(|_| "read_failed")
+}
+
+pub async fn filtered_json(
+    db: &mut sqlx::PgConnection,
+    id: i64,
+    section: &str,
+    scope: Option<&str>,
+    week: Option<i32>,
+) -> Result<String> {
+    let source = if section == "gpa" && scope.is_none_or(|s| s == "courses") {
+        // 两边都唯一才能把学分绩明细关联到个人成绩。
+        "SELECT d.scope,d.item,d.data,d.revision,d.checked_at,
+        CASE WHEN m.n=1 AND count(m.score) OVER(PARTITION BY m.score)=1 THEN m.score END score
+        FROM academic.gpa_details d LEFT JOIN LATERAL (
+          SELECT min(g.item) score,count(*) n FROM academic.grades g
+          WHERE g.owner=d.owner AND g.scope=d.term AND g.kind='期末成绩查询'
+          AND g.course_code=d.course_code AND g.course_name=d.course_name AND g.department=d.department
+          ) m ON m.n=1 WHERE d.owner=$1 AND ($2::text IS NULL OR d.scope=$2)
+        UNION ALL SELECT scope,item,data,revision,checked_at,NULL FROM academic.gpa_statistics
+        WHERE owner=$1 AND ($2 IS NULL OR scope=$2)".to_owned()
+    } else {
+        format!(
+            "SELECT scope,item,data,revision,checked_at,NULL::text score FROM academic.{}
+                 WHERE owner=$1 AND ($2::text IS NULL OR scope=$2)",
+            table(section)?
+        )
+    };
+    let sql=format!("SELECT coalesce(jsonb_agg(jsonb_build_object('key',item,'scope',scope,'data',data,
+        'revision',revision,'checkedAt',checked_at,'scoreKey',score) ORDER BY scope,item),'[]'::jsonb)::text
+        FROM ({source}) r WHERE $3::text IS NULL OR item=$3");
+    let raw: String = sqlx::query_scalar(&sql)
+        .bind(id)
+        .bind(scope)
+        .bind(week.map(|w| format!("第{w}周")))
+        .fetch_one(db)
+        .await
+        .map_err(|_| "read_failed")?;
+    Ok(raw)
+}
+
+#[derive(serde::Serialize)]
+pub struct Record {
+    pub scope: String,
+    pub item: String,
+    pub data: Value,
+}
+pub fn record(scope: &str, item: &str, data: Value) -> Record {
+    Record {
+        scope: scope.to_owned(),
+        item: item.to_owned(),
+        data,
+    }
+}
+
+// 批量比较后一次写入。不以列表缺席判断删除，换学期的旧课表除外。
+pub async fn save(
+    db: &PgPool,
+    id: i64,
+    job: i64,
+    section: &str,
+    records: &[Record],
+) -> Result<[i64; 3]> {
+    if records.is_empty() {
+        return Err("empty_snapshot");
+    }
+    let start = std::time::Instant::now();
+    let mut tx = db.begin().await.map_err(|_| "begin_failed")?;
+    sqlx::query("SELECT j.id FROM school_job j JOIN school_identity i ON i.id=j.owner WHERE j.id=$1 AND owner=$2 AND section=$3 AND active AND (NOT periodic OR background_until>now()) AND reason IS NULL AND state IN ('queued','running','partial') FOR UPDATE")
+ .bind(job).bind(id).bind(section).fetch_one(&mut *tx).await.map_err(|_|"cancelled")?;
+    if section == "schedule" {
+        let term = records[0].data["term"].as_str().ok_or("missing_term")?;
+        if !records.iter().all(|r| r.data["term"] == term) {
+            return Err("term_changed");
+        }
+        sqlx::query("DELETE FROM academic.schedules WHERE owner=$1 AND scope<>$2")
+            .bind(id)
+            .bind(term)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "term_cleanup")?;
+    }
+    let mut counts = [0i64; 3];
+    let mut batches = vec![(table(section)?, vec![])];
+    if section == "gpa" {
+        batches.push(("gpa_details", vec![]));
+    }
+    for row in records {
+        let idx = usize::from(section == "gpa" && row.scope == "courses");
+        batches[idx].1.push(row);
+    }
+    for (name, batch) in batches {
+        if batch.is_empty() {
+            continue;
+        }
+        let sql = format!(
+            "WITH incoming AS (
+          SELECT * FROM jsonb_to_recordset($2::jsonb) AS v(scope text,item text,data jsonb))
+          INSERT INTO academic.{name} AS r(owner,scope,item,data)
+          SELECT $1,scope,item,data FROM incoming
+          ON CONFLICT(owner,scope,item) DO UPDATE SET
+          data=CASE WHEN r.data=excluded.data THEN r.data ELSE excluded.data END,
+          checked_at=now(),revision=r.revision+(r.data<>excluded.data)::int
+          RETURNING OLD.revision AS prior, NEW.revision AS current"
+        );
+        let saved = sqlx::query(&sql)
+            .bind(id)
+            .bind(json!(batch).to_string())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|_| "save_failed")?;
+        for row in saved {
+            counts[match row.get::<Option<i32>, _>("prior") {
+                None => 0,
+                Some(prior) if prior != row.get::<i32, _>("current") => 1,
+                _ => 2,
+            }] += 1;
+        }
+    }
+    if section == "profile" || section == "scores" {
+        let link = if section == "profile" {
+            "SELECT academic.link_student($1)"
+        } else {
+            "SELECT academic.link_courses($1)"
+        };
+        sqlx::query(link)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "link_failed")?;
+    }
+    let [added, changed, unchanged] = counts;
+    tx.commit().await.map_err(|_| "commit_failed")?;
+    println!(
+        "SAVE {section} added={added} changed={changed} unchanged={unchanged} db_ms={}",
+        start.elapsed().as_millis()
+    );
+    Ok([added, changed, unchanged])
+}
+
+pub async fn due(db: &PgPool, id: i64) -> Result<u64> {
+    let sql="WITH local_clock AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS today)
+ INSERT INTO school_job(owner,section,scope,periodic)
+ SELECT i.id,q.s,CASE WHEN q.s IN ('exams','cet') THEN 'all' ELSE 'refresh' END,true FROM school_identity i CROSS JOIN local_clock
+ CROSS JOIN (VALUES ('exams'),('scores'),('gpa'),('cet')) q(s)
+ WHERE i.id=$1 AND i.active AND i.background_until>now()
+ AND (q.s<>'cet' OR i.cet_release<=today)
+ AND NOT EXISTS(SELECT 1 FROM school_job j WHERE j.owner=i.id AND j.structured AND j.section=q.s
+ AND (j.created_at AT TIME ZONE 'Asia/Shanghai')::date >=
+ CASE WHEN q.s='cet' THEN i.cet_release WHEN (q.s='exams' AND i.exam_daily_until>=today) OR (q.s IN ('scores','gpa') AND i.score_daily_until>=today) THEN today ELSE today-6 END)
+ ON CONFLICT DO NOTHING";
+    Ok(sqlx::query(sql)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|_| "schedule_failed")?
+        .rows_affected())
+}
+pub async fn claim_rooms(db: &PgPool, local_time: &str) -> Result<bool> {
+    Ok(sqlx::query("INSERT INTO school_room_run(school,run_date,state)
+ SELECT 'hitwh', $1::timestamp::date,'running' WHERE $1::timestamp::time>=time '05:00' ON CONFLICT DO NOTHING")
+ .bind(local_time).execute(db).await.map_err(|_|"rooms_schedule")?.rows_affected()==1)
+}

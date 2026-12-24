@@ -10,12 +10,17 @@ android {
         applicationId = "cn.youpu.campus"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1-dev"
+        versionCode = 6
+        versionName = "0.6-dev"
+        buildConfigField("boolean", "HITWH_PREVIEW", "false")
     }
-    buildTypes { debug { applicationIdSuffix = ".debug" } }
-    sourceSets["debug"].assets.srcDir("../../.local/demo/public")
-    buildFeatures { compose = true }
+    buildTypes { debug {
+        applicationIdSuffix = ".debug"
+        buildConfigField("boolean", "HITWH_PREVIEW", (providers.gradleProperty("youpuPreview").orNull == "true").toString())
+    } }
+    val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"
+    sourceSets["debug"].assets.srcDir("../../.local/$demo/public")
+    buildFeatures { compose = true; buildConfig = true }
 }
 
 dependencies {

@@ -1,6 +1,100 @@
 use youpu_school::{notice_list, vpn_entry};
 
 #[test]
+fn second_login_only_accepts_the_observed_school_route() {
+    use youpu_school::entry::academic_login_url;
+    let ids =
+        "https://ids.hit.edu.cn/authserver/login?service=http%3A%2F%2Fjwts.hitwh.edu.cn%2FloginCAS";
+    assert!(academic_login_url(ids).is_ok());
+    assert!(academic_login_url(&ids.replace("service=http", "service=https")).is_ok());
+    for bad in [
+        ids.replace("loginCAS", "other"),
+        ids.replace("jwts.hitwh.edu.cn", "jwts.hitwh.edu.cn.invalid"),
+        ids.replace("authserver/login", "authserver/other"),
+        format!("{ids}&other=test"),
+        format!("{ids}%3Fnext%3Dtest"),
+        format!("{ids}#other"),
+    ] {
+        assert!(academic_login_url(&bad).is_err());
+    }
+}
+
+#[test]
+fn jwts_public_entry_must_be_a_single_local_path() {
+    use youpu_school::entry::jwts_link;
+    let page = r#"<a href="/login">统一身份认证登录</a>"#;
+    assert_eq!(
+        jwts_link(page).unwrap().as_str(),
+        "http://jwts.hitwh.edu.cn/login"
+    );
+    for href in [
+        "//other.invalid/",
+        "/login?ticket=x",
+        "javascript:void(0)",
+        "/login#x",
+        "http://else.invalid",
+    ] {
+        assert!(jwts_link(&page.replace("/login", href)).is_err());
+    }
+    assert!(jwts_link(&page.repeat(2)).is_err());
+}
+
+#[test]
+fn only_recognize_mfa_and_portal_on_their_own_origins() {
+    use youpu_school::entry::classify;
+    let ids = "https://ids.hit.edu.cn/login";
+    let portal = "https://i.hitwh.edu.cn/mhsy/index";
+    assert_eq!(classify(ids, true, false, false), "WAITING_MFA");
+    assert_eq!(classify(ids, true, true, false), "WAITING_DEVICE_TRUST");
+    assert_eq!(classify(ids, false, false, true), "WAITING_LOGIN");
+    assert_eq!(classify(portal, false, false, false), "PORTAL_ARRIVED");
+    assert_eq!(
+        classify("https://i.hitwh.edu.cn/mhsy/indexother", false, false, true),
+        "NAVIGATING"
+    );
+    assert_eq!(classify(portal, false, false, true), "PORTAL_READY");
+    assert_eq!(
+        classify("https://i.hitwh.edu.cn/mhsy/yyzx", false, false, true),
+        "APPS_READY"
+    );
+    assert_eq!(
+        classify("http://i.hitwh.edu.cn/mhsy/index", false, false, true),
+        "CHECK_TRANSPORT"
+    );
+    assert_eq!(
+        classify("https://ids.hit.edu.cn.invalid/", true, true, false),
+        "CHECK_ORIGIN"
+    );
+}
+
+#[test]
+fn login_requires_matching_portal_in_page_and_form() {
+    use youpu_school::entry::{Callback, check_callback};
+    let login = "https://ids.hit.edu.cn/login?service=https%3A%2F%2Fi.hitwh.edu.cn%2F";
+    assert_eq!(check_callback(login, login), Ok(Callback::Https));
+    let insecure = login.replace("service=https", "service=http");
+    assert_eq!(
+        check_callback(&insecure, &insecure),
+        Ok(Callback::NeedsUpgrade)
+    );
+    assert_eq!(check_callback(login, &insecure), Err("callback_mismatch"));
+    for invalid in [
+        insecure.replace("i.hitwh.edu.cn", "i.hitwh.edu.cn.invalid"),
+        insecure.replace("i.hitwh.edu.cn", "i.hitwh.edu.cn:8080"),
+        insecure.replace("i.hitwh.edu.cn", "other@i.hitwh.edu.cn"),
+        insecure.replace("service=http", "service=ftp"),
+        login.replacen("https:", "http:", 1),
+        login.replace("i.hitwh.edu.cn", "i.hitwh.edu.cn.invalid"),
+        login.replace("ids.hit.edu.cn", "ids.hit.edu.cn.invalid"),
+        format!("{login}&service=http://i.hitwh.edu.cn/"),
+        "https://ids.hit.edu.cn/".to_owned(),
+    ] {
+        assert!(check_callback(&invalid, &invalid).is_err());
+        assert!(check_callback(login, &invalid).is_err());
+    }
+}
+
+#[test]
 fn only_the_school_database_vpn_is_accepted() {
     let page = r#"<a href="https://ivpn.hitwh.edu.cn/">VPN</a>
         <a href="https://webvpn.hitwh.edu.cn/"><span>数据库</span> VPN</a>"#;

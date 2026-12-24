@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
-  title: 有谱普通账号
-  version: 0.2.0
-  description: 真机通过电脑热点使用 HTTPS。只处理有谱账号。响应禁止缓存。
+  title: 有谱账号、教务与校园信息
+  version: 0.8.0
+  description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份，USB 教务直登仅可读取本人课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
 servers:
   - url: https://{host}:18765
     variables:
@@ -10,6 +10,320 @@ servers:
         default: 192.168.137.1
         description: 调试证书对应的电脑局域网 IPv4 地址
 paths:
+  /api/v1/campus/articles:
+    get:
+      operationId: listCampusArticles
+      description: 按北京时间发布时间倒序返回学期起点前一个自然月至今天的有效记录，发布满六个自然月删除。仅查询数据库，无有效数据时请同时查看栏目状态。
+      security: [{session: []}]
+      parameters:
+        - {in: query, name: site, schema: {type: string, enum: [today, employment]}}
+        - {in: query, name: activeOnly, description: 仅过滤已截止或结束的就业网信息，时间不明时保留, schema: {type: boolean, default: false}}
+        - {in: query, name: channel, schema: {$ref: '#/components/schemas/CampusChannel'}}
+        - {in: query, name: q, description: 标题、单位、岗位、类别或专业关键词, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: publisher, description: 发布单位包含此文本, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: degree, description: 仅筛选校招。学历缺失或不限时保留, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: major, description: 仅筛选校招。专业包含该名称或关键词，缺失或不限时保留。与学历分别匹配且同时生效, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: from, description: 发布日期起（含）, schema: {type: string, format: date}}
+        - {in: query, name: to, description: 发布日期止（含）, schema: {type: string, format: date}}
+        - {in: query, name: cursor, description: 上一页 nextCursor, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 当前学期校园信息
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/CampusArticle'}}
+                  nextCursor: {type: string, format: uuid, nullable: true}
+        '400': {description: 查询条件无效}
+        '401': {description: 未登录或会话失效}
+  /api/v1/campus/article-versions:
+    get:
+      operationId: listCampusArticleVersions
+      description: 仅返回符合当前筛选条件的全部标识及版本，供手机本地标记已读。
+      security: [{session: []}]
+      parameters:
+        - {in: query, name: site, schema: {type: string, enum: [today, employment]}}
+        - {in: query, name: activeOnly, description: 仅过滤已截止或结束的就业网信息，时间不明时保留, schema: {type: boolean, default: false}}
+        - {in: query, name: channel, schema: {$ref: '#/components/schemas/CampusChannel'}}
+        - {in: query, name: q, description: 标题、单位、岗位、类别或专业关键词, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: publisher, description: 发布单位包含此文本, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: degree, description: 仅筛选校招。学历缺失或不限时保留, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: major, description: 仅筛选校招。专业包含该名称或关键词，缺失或不限时保留。与学历分别匹配且同时生效, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: from, description: 发布日期起（含）, schema: {type: string, format: date}}
+        - {in: query, name: to, description: 发布日期止（含）, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: 未分页的版本清单
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  nextCursor: {type: string, nullable: true}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, revision]
+                      properties:
+                        id: {type: string, format: uuid}
+                        revision: {type: integer, minimum: 1}
+        '400': {description: 查询条件无效}
+        '401': {description: 未登录或会话失效}
+  /api/v1/campus/articles/{id}:
+    get:
+      operationId: getCampusArticle
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 获准公开的文章详情。通知公告保留公开正文。其他栏目缺少关键信息时返回可用的公开正文。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/CampusArticle'}
+                  - type: object
+                    properties:
+                      body: {type: string, nullable: true, description: 仅详情可见的公开文字正文，保留换行，排除私人联系方式与附件内容。非空时优先于摘要展示}
+        '400': {description: 无效标识}
+        '401': {description: 未登录或会话失效}
+        '404': {description: 不存在或已不可见}
+  /api/v1/campus/job-options:
+    get:
+      operationId: listCampusJobOptions
+      description: 打开校招筛选时从校区当前可见的校招信息提取学历和专业选项，按出现次数倒序排列，数据更新后重新打开即生效。专业也可自行输入关键词。
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 校招学历和专业候选项
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [degrees, majors]
+                properties:
+                  degrees: {type: array, items: {type: string}, uniqueItems: true}
+                  majors: {type: array, items: {type: string}, uniqueItems: true}
+        '401': {description: 未登录或会话失效}
+  /api/v1/campus/sources:
+    get:
+      operationId: listCampusSources
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 校区配置的学期和逐栏状态。失败时仍可能有在有效期内的上次结果。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [starts, ends, items]
+                properties:
+                  starts: {type: string, format: date}
+                  ends: {type: string, format: date}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [channel, site, name, state, attemptedAt, checkedAt]
+                      properties:
+                        channel: {$ref: '#/components/schemas/CampusChannel'}
+                        site: {type: string, enum: [today, employment]}
+                        name: {type: string}
+                        state: {type: string, enum: [disabled, pending, refreshing, ready, empty, failed, expired]}
+                        attemptedAt: {type: string, format: date-time, nullable: true}
+                        checkedAt: {type: string, format: date-time, nullable: true}
+        '401': {description: 未登录或会话失效}
+  /api/v1/school/login:
+    post:
+      operationId: startSchoolLogin
+      description: 仅限本机 USB 测试。优先恢复该设备及学号的独立普通浏览器配置。仅 password 状态提交密码。用 auth/logout 取消或退出。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [student, deviceKey]
+              properties:
+                student: {type: string, pattern: '^[0-9]{4,32}$'}
+                deviceKey: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true, description: 手机随机生成的 32 字节秘密，成功后仅在本机加密保存}
+      responses:
+        '200':
+          description: 取得用于轮询的随机令牌。ready 前不可读课表。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: {type: string}
+        '400': {description: 输入无效}
+        '409': {description: 已有认证正在进行}
+        '429': {description: 请求过于频繁}
+        '503': {description: 未启用联调}
+    get:
+      operationId: schoolLoginStatus
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 认证最长 5 分钟。ready 后令牌可读取本人课表 15 分钟。未绑定普通账号。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, enum: [login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录并正在核对课表，ready 才可读。schedule_failed 不撤销门户登录。}
+                  hint: {type: string, description: 校方验证页的用户名回显}
+                  term: {type: string}
+                  week: {type: string}
+                  reason: {type: string}
+        '401': {description: 无有效令牌}
+  /api/v1/school/login/verify:
+    post:
+      operationId: schoolLoginVerification
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: {type: string, enum: [password, sms, app, send, submit]}
+                password: {type: string, format: password, writeOnly: true, description: 仅在 password 阶段提交一次}
+                code: {type: string, writeOnly: true, pattern: '^[0-9]{6}$', description: 仅 submit 提供}
+      responses:
+        '200': {description: 已接受本阶段的操作，继续轮询}
+        '400': {description: 验证方式或输入无效}
+        '401': {description: 令牌无效}
+        '409': {description: 操作已提交或阶段已变化}
+  /api/v1/school/{section}:
+    get:
+      operationId: schoolSnapshot
+      description: 只读数据库。jobs 返回最近 100 个任务，rooms 返回校区共享批次或 null，其余栏目返回本人记录数组。schedule 周表的 data.dates 是周一至周日的七个月日字符串（MM/DD）。总表和未核实日期的旧记录不含此字段。
+      security: [{session: []}]
+      parameters:
+        - name: section
+          in: path
+          required: true
+          schema: {type: string, enum: [profile, schedule, exams, gpa, scores, progress, cet, innovation, rooms, jobs]}
+        - in: query
+          name: week
+          description: 仅 schedule 和 rooms 支持，按校方教学周查询。
+          schema: {type: integer, minimum: 1, maximum: 53}
+        - in: query
+          name: term
+          description: 仅 scores 支持，按校方学期原文查询。
+          schema: {type: string, minLength: 1, maxLength: 64}
+        - in: query
+          name: scope
+          description: 仅 gpa 支持，依次为累计、单学期、学年、累计明细。
+          schema: {type: string, enum: [cumulative, semester, year, courses]}
+        - in: query
+          name: building
+          description: 仅 rooms 支持，教学楼原名，可与 week 一同传入。
+          schema: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        '200':
+          description: 最近核实的结果，不直接访问教务网站
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      oneOf:
+                        - {$ref: '#/components/schemas/SchoolRecord'}
+                        - {$ref: '#/components/schemas/SchoolJob'}
+                  - type: object
+                    nullable: true
+                    properties:
+                      school: {type: string}
+                      term: {type: string}
+                      first_week: {type: integer}
+                      last_week: {type: integer}
+                      checked_at: {type: string, format: date-time}
+                      rooms:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            campus: {type: string}
+                            week: {type: integer}
+                            building: {type: string}
+                            room: {type: string}
+                            ambiguous: {type: boolean}
+                            availableMondayToSunday:
+                              type: array
+                              minItems: 7
+                              maxItems: 7
+                              items: {type: array, items: {type: string}}
+        '400': {description: 未知栏目、筛选条件无效或不适用于本栏目}
+        '401': {description: 会话无效}
+        '403': {description: 未绑定或已停用}
+  /api/v1/school/{section}/refresh:
+    post:
+      operationId: refreshSchoolSection
+      security: [{session: []}]
+      parameters:
+        - name: section
+          in: path
+          required: true
+          schema: {type: string, enum: [profile, schedule, exams, gpa, scores, progress, cet, innovation]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                term: {type: string, pattern: '^20[0-9]{2}[春夏秋]季$', description: 仅查指定学期的个人成绩时填写}
+      responses:
+        '202':
+          description: 新建或复用同范围任务
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: integer, format: int64}
+        '400': {description: 栏目或学期无效}
+        '401': {description: 会话无效}
+        '403': {description: 未绑定或已停用}
+  /api/v1/school/jobs/{job}/cancel:
+    post:
+      operationId: cancelSchoolJob
+      security: [{session: []}]
+      parameters:
+        - name: job
+          in: path
+          required: true
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: 只有本人未结束的任务可取消，已完整交付的结果保留
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled: {type: boolean}
+        '401': {description: 会话无效}
+        '403': {description: 未绑定或已停用}
   /api/v1/auth/register:
     post:
       operationId: register
@@ -59,6 +373,52 @@ paths:
                   ok: {type: boolean, enum: [true]}
         '401': {description: 缺少令牌或格式错误}
 components:
+  schemas:
+    CampusChannel:
+      type: string
+      enum: [notice, lecture, abroad, disclosure, job, internship, startup, fair]
+    CampusArticle:
+      type: object
+      required: [id, channel, site, title, publisher, publishedAt, link, summary, facts, revision, verifiedAt]
+      properties:
+        id: {type: string, format: uuid}
+        channel: {$ref: '#/components/schemas/CampusChannel'}
+        site: {type: string, enum: [today, employment]}
+        title: {type: string}
+        publisher: {type: string, nullable: true}
+        activeUntil: {type: string, format: date-time, nullable: true, description: 截止或结束的排他时刻。仅有日期时取北京时间次日零时}
+        publishedAt: {type: string, format: date-time, description: 校方只提供日期时按北京时间零点表示}
+        link: {type: string, format: uri}
+        summary: {type: string, nullable: true}
+        facts:
+          type: object
+          description: 只提供来源明确给出的字段，截止日期及活动时间保留原文。
+          additionalProperties:
+            oneOf:
+              - {type: string}
+              - {type: array, items: {type: string}}
+        revision: {type: integer, minimum: 1}
+        verifiedAt: {type: string, format: date-time}
+    SchoolRecord:
+      type: object
+      required: [key, scope, data, revision, checkedAt]
+      properties:
+        key: {type: string}
+        scope: {type: string}
+        data: {type: object, additionalProperties: true}
+        revision: {type: integer}
+        checkedAt: {type: string, format: date-time}
+        scoreKey: {type: string, nullable: true, description: 唯一关联的期末成绩键}
+    SchoolJob:
+      type: object
+      required: [id, section, scope, state, updatedAt]
+      properties:
+        id: {type: integer, format: int64}
+        section: {type: string}
+        scope: {type: string}
+        state: {type: string, enum: [queued, running, partial, done, failed, verification, cancelled]}
+        reason: {type: string, nullable: true, description: partial 携带原因表示已结束但部分范围不可查}
+        updatedAt: {type: string, format: date-time}
   securitySchemes:
     session:
       type: http

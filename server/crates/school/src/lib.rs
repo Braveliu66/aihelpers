@@ -1,3 +1,16 @@
+pub mod academic;
+pub mod browser;
+pub mod campus;
+pub mod entry;
+pub mod grades;
+pub mod inventory;
+pub mod mfa;
+pub mod mobile;
+pub mod rooms;
+pub mod scheduler;
+pub mod sync;
+pub mod worker;
+
 use scraper::{Html, Selector};
 use sqlx::PgPool;
 use std::{collections::HashSet, error::Error, future::Future, time::Duration};
