@@ -14,6 +14,8 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLException
 
+private const val LOCAL_ACADEMICS = "暂时无法联网，正在显示本机保存的教务资料。"
+
 class CampusModel(app: Application) : AndroidViewModel(app) {
     private val api = CampusApi(app.assets)
     private val vault = SchoolVault(app)
@@ -21,6 +23,11 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     private var submitted = false
     private var restoreOnStart = true
     private val sessions = DeviceSession(app)
+    internal val academics = AcademicStore(app, sessions)
+    internal var academicRevision by mutableIntStateOf(0)
+        private set
+    private var preload: Job? = null
+    private var preparedDay: String? = null
     var account by mutableStateOf<Account?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -187,14 +194,39 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     error = "有谱登录已满一年，请重新登录。"
                     return@run
                 }
-                if (saved.schoolLogin) loadSavedSchedule(saved)
-                loadProfile(saved)
+                try {
+                    if (saved.schoolLogin) loadSavedSchedule(saved)
+                    loadProfile(saved)
+                } catch (e: IOException) {
+                    if (!saved.schoolLogin || weeks.isEmpty() || e is SSLException) throw e
+                    collectionNotice = LOCAL_ACADEMICS
+                }
             }
         } else if (current != null && stage.isEmpty()) {
             run {
                 if (current.schoolLogin) loadSavedSchedule(current)
                 loadProfile(current)
             }
+        } else if (current != null && stage == "ready") {
+            prepareAcademic(current.owner)
+        }
+    }
+
+    private fun prepareAcademic(owner: String, refreshed: String? = null) {
+        if (!academic || reader != owner || needsSchoolExchange) return
+        val day = academicDay()
+        if (refreshed == null && (preload?.isActive == true || day == preparedDay)) return
+        preload?.cancel()
+        preload = viewModelScope.launch {
+            try {
+                academics.prepare(owner, refreshed)
+                if (collectionNotice == LOCAL_ACADEMICS) collectionNotice = null
+                if (refreshed == null || refreshed == "all") preparedDay = day
+            } catch (e: CancellationException) { throw e }
+            catch (e: ApiError) {
+                if (reader == owner && e.status == 401) logout()
+            } catch (_: Exception) { /* 断网时继续使用已保存的副本。 */ }
+            finally { if (isActive && reader == owner) academicRevision++ }
         }
     }
 
@@ -230,8 +262,9 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         } catch (e: ApiError) {
             if (reader == owner && e.status in listOf(401,403)) {
                 clearSchool()
-                file.forget()
                 if (e.status == 403) {
+                    file.forget()
+                    academics.clear(owner)
                     needsSchoolExchange = true
                     stage = "schedule_failed"
                     error = "当前课表访问已失效，请重新验证教务身份。"
@@ -284,16 +317,19 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         poll()
     }
 
-    fun refreshSchedule() = run {
+    fun refreshSchedule() = refreshSection("schedule")
+
+    internal fun refreshSection(section: String) = run {
         checkingSchool = true
         val current = account ?: return@run
-        if (stage != "ready" || weeks.isEmpty()) {
+        require(academic && section in initialSections)
+        if (section == "schedule" && (stage != "ready" || weeks.isEmpty())) {
             restoreSchool()
             return@run
         }
         val login = requireNotNull(vault.load())
         require(current.matchesSchool(login.student))
-        val next = sessions.request(current.owner, "school/schedule/refresh", "POST",
+        val next = sessions.request(current.owner, "school/$section/refresh", "POST",
             JSONObject().put("deviceKey", login.deviceKey)).getString("token")
         if (reader != current.owner) return@run
         schoolToken = next
@@ -394,6 +430,16 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     return
                 }
                 "ready" -> {
+                    if (state.optString("section") in initialSections.keys - "schedule") {
+                        account?.let { prepareAcademic(it.owner, state.getString("section")) }
+                        collecting = null
+                        collectionNotice = when {
+                            state.isNull("warning") -> null
+                            state.optString("warning") == "term_not_open" -> "部分学期尚未开放，已保留核实结果。"
+                            else -> "本次未能完整更新，保留上次核实结果。"
+                        }
+                        return
+                    }
                     val week = requireNotNull(weekNumber(state.getString("week")))
                     val section = initialSections[state.optString("collecting")]
                     if (!received || section == null) {
@@ -409,7 +455,10 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                         state.optString("warning") == "verification" -> "校方要求重新验证，已暂停同步。"
                         else -> "部分栏目未能更新，保留上次核实结果。"
                     }
-                    if (section == null) return
+                    if (section == null) {
+                        account?.let { prepareAcademic(it.owner, if (state.optString("section") == "schedule") "schedule" else "all") }
+                        return
+                    }
                     delay(1200)
                 }
                 else -> delay(800)
@@ -455,6 +504,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadProfile(session: Account) {
         val me = sessions.request(session.owner, "me")
         check(me.getString("username") == session.username)
+        prepareAcademic(session.owner)
         lastCheck = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
     }
 
@@ -472,6 +522,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         val owner = reader ?: return leaveSchool()
         val token = schoolToken
         val school = academic
+        preload?.cancel()
+        preparedDay = null
         sessions.select(null)
         cancelDaily(getApplication(), owner)
         FocusStore.get(getApplication()).select(GUEST)
@@ -491,7 +543,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             try {
                 val current = sessions.remove(owner)
                 val device = if (school) runCatching { vault.load() }.getOrNull()?.deviceKey else null
-                if (school) { scheduleFile(owner).forget(); vault.forget() }
+                // 只移除登录凭据。按身份隔离的加密副本留给同一教务账号下次登录。
+                if (school) vault.forget()
                 if (token != null) launch { runCatching { api.closeSchool(token) } }
                 if (current != null && runCatching { api.logout(current, device) }.isFailure && school) {
                     error = "已退出本机，未能确认服务器已清除教务登录状态。"

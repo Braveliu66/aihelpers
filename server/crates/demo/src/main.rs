@@ -123,9 +123,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         metrics::start(db.clone()).await?;
         // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
         tokio::spawn(youpu_school::campus::run(db.clone()));
-        if std::env::var("YOUPU_ACADEMIC_WORKER").as_deref() == Ok("1") {
-            tokio::spawn(youpu_school::scheduler::run(db.clone()));
-        }
+        // 管理端空教室账号和个人任务分别授权，调度器本身不授予任何采集权限。
+        tokio::spawn(youpu_school::scheduler::run(db.clone()));
         market
     };
     let usb = std::env::var("YOUPU_USB").as_deref() == Ok("1");

@@ -136,7 +136,7 @@ async fn owner(db: &mut sqlx::PgConnection, headers: &HeaderMap) -> Result<i64, 
         .0
         .ok_or(StatusCode::FORBIDDEN)
 }
-// 普通绑定路径不变。教务直登仅开放该次已核验身份的课表。
+// 仅接受绑定账号或该次直登核实的本人身份。刷新还须匹配原设备。
 pub(crate) async fn schedule_identity(
     db: &mut sqlx::PgConnection,
     key: &[u8],
@@ -210,10 +210,8 @@ pub async fn read(
         .await
         .map_err(|_| SERVER)?
         .ok_or(StatusCode::FORBIDDEN)?
-    } else if section == "schedule" {
-        schedule_identity(&mut db, &bearer(&headers)?, None).await?
     } else {
-        owner(&mut db, &headers).await?
+        schedule_identity(&mut db, &bearer(&headers)?, None).await?
     };
     if q.week.is_some_and(|v| {
         !(1..=53).contains(&v) || !matches!(section.as_str(), "rooms" | "schedule")
@@ -258,11 +256,12 @@ pub async fn refresh(
     Json(input): Json<Refresh>,
 ) -> Result<(StatusCode, Json<Value>), StatusCode> {
     if let Some(device_key) = input.device_key {
-        if section != "schedule" || input.term.is_some() {
+        if !sync::SECTIONS.contains(&section.as_str()) || input.term.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let key = bearer(&headers)?;
-        let token = crate::mobile::refresh(state.clone(), &key, device_key).await?;
+        let token =
+            crate::mobile::refresh_section(state.clone(), &key, device_key, &section).await?;
         state.mobile.lock().map_err(|_| SERVER)?.remove(&key);
         return Ok((StatusCode::ACCEPTED, token));
     }

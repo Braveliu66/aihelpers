@@ -133,6 +133,17 @@ function jobs(o){
  group(plot('队列最长等待','wait','秒'),plot('公开采集异常','failed','栏'))+
  panel('公共栏目任务',table('栏目|最近尝试|耗时|15 天成功率|新增|更新|详情失败|待补正文|下次检查',sources.map(s=>[esc(s.name),stamp(s.attempt),duration(s.seconds),pct(s.rate),num(s.added),num(s.changed),num(s.failed),s.pending,s.paused?'已暂停':stamp(s.next_check)])),more('sources'))
 }
+const collectorActions={verify:'核验',enable:'启用',disable:'停用',remove:'移除'}
+function collectorList(){
+ const states={new:'待核验',verifying:'等待校方验证',ready:'已核验，未启用',enabled:'每日 05:00',removing:'正在清理会话'}
+ const errors={verification:'校方会话失效，请重新核验',verification_expired:'核验请求过期，请检查日常服务后重试',identity_mismatch:'与首次核验身份不一致',personal_profile_forbidden:'不能使用个人采集账号',login_closed:'已关闭登录窗口',login_timeout:'登录超时，请重新核验'}
+ const rows=items.map(r=>{
+   const ops=({new:['verify','remove'],verifying:['remove'],ready:['enable','verify','remove'],enabled:['disable','remove'],removing:[]})[r.state]||[]
+   return [esc(r.alias),'哈工大（威海） · 空闲教室',pill(r.running?'采集中':states[r.state],r.state==='enabled'?'':'gray'),
+      stamp(r.checked_at),esc(errors[r.last_error]||r.last_error||'—'),ops.map(op=>btn(op==='verify'&&(r.state==='ready'||r.last_error)?'重新核验':collectorActions[op],'collector-'+op,r.id)).join(' ')]
+ })
+ return panel('公共数据采集账号',table('专用别名|校区与用途|状态|最近采集成功|异常|操作',rows),button('添加专用账号','collector-add'))
+}
 function sourceList(){
  return panel('校园公开信息',table('栏目|状态|文章|待补正文|最近尝试|最近核实|下次检查|操作',sources.map(s=>[btn(esc(s.name),'source',s.channel),state(s),s.articles,s.pending,stamp(s.attempt),stamp(s.checked_at),s.paused?'已暂停':stamp(s.next_check),s.permitted?button(s.paused?'恢复':'暂停','pause',s.channel):'—'])),'<small>北京时间 08:00 日更</small>')+panel('失败原因',table('栏目|最近错误',sources.filter(x=>x.last_error).map(s=>[esc(s.name),esc(s.last_error)])))
 }
@@ -176,14 +187,14 @@ function notifications(list){
 }
 async function load(quiet=false){
  const tick=++generation
- const listPage=['accounts','articles','alerts','audit','experiences','friendship'].includes(page)
+ const listPage=['accounts','articles','alerts','audit','experiences','friendship','sources'].includes(page)
  const resource=monitoring()?'resources?live=true':'resources'
  const history='history?range='+range
  const cached=quiet&&trend?.path===history&&Date.now()<trend.until
  const requests=[resource,'alerts?status=active']
  if(!document.hidden&&!$('[name=range]').hidden&&!cached)requests.push(history)
  if(['overview','jobs','sources'].includes(page))requests.push('overview')
- if(listPage)requests.push(page+'?'+new URLSearchParams({...filters,page:index}))
+ if(listPage)requests.push(page==='sources'?'collectors':page+'?'+new URLSearchParams({...filters,page:index}))
  if(page==='security')requests.push('thresholds')
  const byPath=new Map(requests.map(p=>[p,null]))
  for(const p of byPath.keys())byPath.set(p,api(p))
@@ -207,7 +218,7 @@ async function load(quiet=false){
  const view=({overview:()=>overview(v,o||{}),resources:()=>resources(v),api:()=>performance(v,h),database:()=>database(v),jobs:()=>jobs(o||{}),sources:sourceList,security})[page]||listing
  const plots=cached?[...document.querySelectorAll('[data-plot]')]:[]
  if(!plots.length)dispose()
- $('#content').innerHTML=fail+(page==='friendship'?friendship.render(results.at(-1).value,filters,index):view())
+ $('#content').innerHTML=fail+(page==='friendship'?friendship.render(results.at(-1).value,filters,index):view())+(page==='sources'?collectorList():'')
  document.querySelectorAll('.scroll').forEach((x,i)=>x.scrollLeft=offsets[i]||0)
  if(plots.length)document.querySelectorAll('[data-plot]').forEach((x,i)=>x.replaceWith(plots[i]))
  else charts(h,range)
@@ -234,6 +245,13 @@ const friendship=friendshipAdmin({esc,btn,button,select,panel,pairs,pill,table,s
 async function action(a,k){
  if(a.startsWith('friend-'))return friendship.action(a.slice(7),k)
  const id=Number(k),row=items.find(x=>x.id===id),s=sources.find(x=>x.channel===k)
+ if(a==='collector-add')return confirmAction('添加公共采集账号','哈工大（威海） · 空闲教室。添加后默认停用。仅填写用途别名，请勿输入真实账号、密码或验证码。','collectors/add',
+   {school:'hitwh',campus:'威海',section:'rooms'},input('alias','专用别名（英文字母开头）','text','pattern="[a-zA-Z][a-zA-Z0-9_\\-]{0,39}" maxlength="40"'))
+ if(a.startsWith('collector-')&&row){
+   const op=a.slice(10)
+   const note={verify:'请在服务电脑弹出的独立校方窗口完成验证，不能使用个人采集账号。核验成功后需单独启用。',enable:'首次自动采集，此后每天北京时间 05:00 更新。同一校区只允许一个启用的空教室账号。',disable:'停止后续采集，未完成的数据不会发布。',remove:'停止采集并清除该专用账号的校方会话。'}
+   return confirmAction(collectorActions[op]+' · '+row.alias,note[op],'collectors/'+op,{id})
+ }
  switch(a){
  case 'nav':if(page!==k)location.hash=k;else document.body.classList.remove('expanded');break
  case 'menu':document.body.classList.toggle('expanded');break

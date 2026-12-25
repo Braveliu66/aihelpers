@@ -56,6 +56,11 @@ class CampusApi(private val assets: AssetManager) {
     internal suspend fun authenticated(path: String, method: String, body: JSONObject?, token: String) =
         JSONObject(raw(path, body, token, method))
 
+    internal suspend fun schoolData(section: String, token: String): JSONObject {
+        val raw = raw("school/$section", token = token)
+        return schoolResponse(section, raw)
+    }
+
     // 每个 data 帧只是增量提示。正文与游标统一走已鉴权的补查接口。
     internal fun friendEvents(after: Long, token: String) =
         (URL("https://$host:${BuildConfig.API_PORT}/api/v1/friendship/events?after=$after").openConnection() as HttpsURLConnection).apply {

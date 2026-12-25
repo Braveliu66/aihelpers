@@ -6,6 +6,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROFILE_ROOT: &str = ".local/school-rooms";
 
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn public_collector_stale_generation_cannot_publish() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::sync::init(&db).await.unwrap();
+    let profile:String=sqlx::query_scalar("INSERT INTO management.public_collector(alias,state,revision) VALUES('room-revoked','enabled',3) RETURNING profile::text").fetch_one(&db).await.unwrap();
+    let stale = (profile.parse().unwrap(), 1);
+    let sample = json!({"week":1,"building":"A"});
+    assert_eq!(
+        publish_checked(&db, "T", &[sample], Some(stale)).await,
+        Err("permission_changed")
+    );
+    sqlx::query("DELETE FROM management.public_collector WHERE alias='room-revoked'")
+        .execute(&db)
+        .await
+        .unwrap();
+}
+
 // 只信任独立配置首次核实的主体。拒绝已有个人采集身份，不写学生档案。
 pub async fn verify_profile(
     db: &PgPool,
@@ -31,7 +52,7 @@ pub async fn verify_profile(
         .chain_update(id.as_bytes())
         .chain_update(student)
         .finalize();
-    if register {
+    if register && !file.exists() {
         std::fs::write(file, digest).map_err(|_| "room_identity")
     } else if std::fs::read(file).map_err(|_| "room_identity")? == digest[..] {
         Ok(())
@@ -41,21 +62,24 @@ pub async fn verify_profile(
 }
 
 // 每个教学周一次完整筛选，日内只发布整批。列表不含采集账号身份。
-pub async fn collect(db: &PgPool, page: &Page) -> Result<()> {
-    open(page, "个人课表查询").await?;
-    call(page, "sub", json!("学生周课表"), &[]).await?;
+pub(crate) async fn collect(db: &PgPool, page: &Page, permit: (uuid::Uuid, i64)) -> Result<()> {
+    // 按校区维护的学期起止日算周次，不打开专用账号的个人课表。
+    let (week, last): (i32, i32) = sqlx::query_as(
+        "SELECT (today-starts)/7+1,(ends-starts)/7+1
+        FROM campus.feed_term,(SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date today) d
+        WHERE school='hitwh' AND today BETWEEN starts AND ends",
+    )
+    .fetch_optional(db)
+    .await
+    .map_err(|_| "room_calendar")?
+    .ok_or("outside_term")?;
+    open(page, "空教室查询").await?;
     let current = call(page, "weekOptions", Value::Null, &[]).await?;
-    let term = selected(&current, "xnxq")?;
-    let week = selected(&current, "zc")?
-        .trim_start_matches('第')
-        .trim_end_matches('周')
-        .parse::<usize>()
-        .map_err(|_| "current_week")?;
-    let last = options(&current, "zc")?.len();
-    if week == 0 || last < week || last > 53 {
+    let term = selected(&current, "pageXnxq")?;
+    let weeks = options(&current, "pageZc1")?;
+    if last > 53 || !(week..=last).all(|n| weeks.contains(&format!("{n}周").as_str())) {
         return Err("week_range");
     }
-    open(page, "空教室查询").await?;
     let menu = call(page, "campus", Value::Null, &[]).await?;
     let buildings = array(&menu)?
         .iter()
@@ -177,7 +201,7 @@ pub async fn collect(db: &PgPool, page: &Page) -> Result<()> {
     if batch.is_empty() {
         return Err("empty_rooms");
     }
-    publish(db, term, &batch).await?;
+    publish_checked(db, term, &batch, Some(permit)).await?;
     println!(
         "ROOMS weeks={} room_weeks={} requests={requests}",
         last - week + 1,
@@ -188,10 +212,34 @@ pub async fn collect(db: &PgPool, page: &Page) -> Result<()> {
 
 // 入口已校验每栋楼、分页及跨周场地覆盖。旧批次在提交前对读者完整可见。
 pub async fn publish(db: &PgPool, term: &str, batch: &[Value]) -> Result<()> {
+    publish_checked(db, term, batch, None).await
+}
+
+async fn publish_checked(
+    db: &PgPool,
+    term: &str,
+    batch: &[Value],
+    permit: Option<(uuid::Uuid, i64)>,
+) -> Result<()> {
     if batch.is_empty() {
         return Err("empty_rooms");
     }
     let mut tx = db.begin().await.map_err(|_| "room_save")?;
+    if let Some((profile, revision)) = permit {
+        // 与停用、移除互斥。停用后重新启用也不能写入旧任务结果。
+        let updated = sqlx::query(
+            "UPDATE management.public_collector SET checked_at=now(),last_error=NULL
+          WHERE profile=$1::uuid AND revision=$2 AND state='enabled'",
+        )
+        .bind(profile.to_string())
+        .bind(revision)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| "room_save")?;
+        if updated.rows_affected() != 1 {
+            return Err("permission_changed");
+        }
+    }
     sqlx::query("DELETE FROM campus.room_weeks WHERE school='hitwh' AND campus='威海'")
         .execute(&mut *tx)
         .await

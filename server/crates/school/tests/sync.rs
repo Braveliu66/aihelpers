@@ -188,7 +188,7 @@ async fn first_collection_ignores_legacy_rows_and_resumes_by_scope() {
     .unwrap();
     assert_eq!(jobs.len(), 10);
     assert_eq!(jobs[0].1, "profile");
-    let profile = json!({"学号":"school-test","学校":"测试学校","校区":"A","姓名":"甲","学院":"X","专业":"Y","年级":"Z","班级":"B"});
+    let profile = json!({"学号":"school-test","学校":"测试学校","校区":"A","姓名":"甲","性别":"女","学院":"X","专业":"Y","年级":"Z","班级":"B"});
     save(
         &db,
         id,

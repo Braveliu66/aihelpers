@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 pub struct Worker<'a> {
     pub db: &'a PgPool,
+    pub browser: &'a chromiumoxide::Browser,
     pub page: &'a Page,
     pub id: i64,
     // 手机复用验证时读到的本周页面，后续任务由同一会话串行调度。
@@ -25,6 +26,27 @@ impl Worker<'_> {
     }
     async fn partial(&self, job: i64) -> Result<()> {
         self.state(job, "partial", None).await
+    }
+    // 已校验筛选项、表头和页码的空表仍要继续查相邻学期补考。
+    // 若与已保存的当前学期数据冲突，保留旧值并在补考查询后报告异常。
+    pub(crate) async fn save_current_exams(
+        &self,
+        job: i64,
+        term: &str,
+        current: &[Record],
+    ) -> Result<bool> {
+        if current.is_empty() {
+            return sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM academic.exam_arrangements WHERE owner=$1 AND scope=$2)",
+            )
+            .bind(self.id)
+            .bind(term)
+            .fetch_one(self.db)
+            .await
+            .map_err(|_| "read_failed");
+        }
+        self.put(job, "exams", current).await?;
+        Ok(false)
     }
     pub async fn run(&self, job: i64, section: &str, scope: &str, person: &Value) -> Result<()> {
         self.state(job, "running", None).await?;
@@ -47,6 +69,9 @@ impl Worker<'_> {
     }
     async fn collect(&self, job: i64, section: &str, scope: &str, person: &Value) -> Result<()> {
         let p = self.page;
+        // 手机只执行当前授权的栏目，不向后台派生关联查询。
+        let followups = self.mobile_week.is_none() && !scope.starts_with("mobile:");
+        let scope = scope.strip_prefix("mobile:").unwrap_or(scope);
         let data = match section {
             // 学籍补验由同一会话的 verification 适配器完成，不复制整份个人资料。
             "profile" if scope == "enrollment" => {
@@ -65,14 +90,26 @@ impl Worker<'_> {
                     Err("verification_incomplete")
                 };
             }
-            "profile" => vec![record("current", "profile", person.clone())],
+            "profile" => {
+                let mut profile = person.clone();
+                if !matches!(profile["性别"].as_str(), Some("男" | "女")) {
+                    let student = string(&person["学号"])?;
+                    let gender = crate::verification::profile_gender(self.browser, student).await;
+                    profile["性别"] = json!(gender);
+                }
+                vec![record("current", "profile", profile)]
+            }
             "schedule" => return self.schedule(job, scope).await,
             "gpa" => return self.grades(job, scope).await,
             "exams" => {
                 let (current, term, terms) = exams(p).await?;
-                self.note_term(&term, &terms.iter().map(String::as_str).collect::<Vec<_>>())
-                    .await?;
-                self.put(job, section, &current).await?;
+                self.note_term(
+                    &term,
+                    &terms.iter().map(String::as_str).collect::<Vec<_>>(),
+                    followups,
+                )
+                .await?;
+                let retained = self.save_current_exams(job, &term, &current).await?;
                 self.partial(job).await?;
                 let index = terms
                     .iter()
@@ -119,6 +156,9 @@ impl Worker<'_> {
                         self.put(job, section, &extra).await?;
                     }
                 }
+                if retained {
+                    return Err("empty_snapshot");
+                }
                 return if closed { Err("term_not_open") } else { Ok(()) };
             }
             "scores" => {
@@ -151,12 +191,12 @@ impl Worker<'_> {
             _ => return Err("invalid_section"),
         };
         let change = self.put(job, section, &data).await?;
-        if self.mobile_week.is_none() && section == "scores" && change[0] + change[1] > 0 {
+        if followups && section == "scores" && change[0] + change[1] > 0 {
             enqueue(self.db, self.id, "progress", "all").await?;
         }
         Ok(())
     }
-    async fn note_term(&self, term: &str, terms: &[&str]) -> Result<()> {
+    async fn note_term(&self, term: &str, terms: &[&str], followups: bool) -> Result<()> {
         let i = terms
             .iter()
             .position(|s| *s == term)
@@ -168,7 +208,7 @@ impl Worker<'_> {
                 .await
                 .map_err(|_| "term_read")?;
         sqlx::query("INSERT INTO academic.academic_terms(owner,current_term,previous_term) VALUES($1,$2,$3) ON CONFLICT(owner) DO UPDATE SET current_term=$2,previous_term=$3,checked_at=now()").bind(self.id).bind(term).bind(terms.get(i+1).copied()).execute(self.db).await.map_err(|_|"term_write")?;
-        if self.mobile_week.is_none() && old.is_some_and(|o| o != term) {
+        if followups && old.is_some_and(|o| o != term) {
             for s in ["profile", "schedule", "progress", "gpa"] {
                 enqueue(
                     self.db,
@@ -271,7 +311,8 @@ impl Worker<'_> {
             None => weekly(p).await?,
         };
         let term = selected(&week, "xnxq")?;
-        self.note_term(term, &options(&week, "xnxq")?).await?;
+        self.note_term(term, &options(&week, "xnxq")?, self.mobile_week.is_none())
+            .await?;
         let now = selected(&week, "zc")?;
         let weeks = options(&week, "zc")?;
         let pos = weeks.iter().position(|w| *w == now).ok_or("no_week")?;
@@ -398,7 +439,7 @@ pub(crate) async fn finished(db: &PgPool, id: i64) -> Result<BTreeSet<(String, S
         "SELECT DISTINCT section,replace(scope,'mobile:','') FROM school_job WHERE owner=$1 AND structured
          AND (state='done' OR (section='exams' AND state='partial' AND reason='term_not_open'))
          AND CASE section
-          WHEN 'profile' THEN EXISTS(SELECT FROM academic.students WHERE owner=$1)
+          WHEN 'profile' THEN EXISTS(SELECT FROM academic.students WHERE owner=$1 AND data->>'性别' IN ('男','女'))
           WHEN 'schedule' THEN EXISTS(SELECT FROM academic.schedules WHERE owner=$1 AND
                (item='total' OR school_job.scope IN ('first','mobile:first')))
           WHEN 'scores' THEN EXISTS(SELECT FROM academic.grades WHERE owner=$1)

@@ -153,6 +153,18 @@ pub async fn init(db: &PgPool) -> Result<()> {
         sqlx::raw_sql(include_str!("../../../migrations/022_school_logout.sql"))
             .execute(&mut *tx).await.map_err(|_| "school_logout_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT to_regclass('management.public_collector') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/023_public_collector.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 

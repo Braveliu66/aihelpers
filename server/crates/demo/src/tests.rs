@@ -174,6 +174,38 @@ async fn login_is_scoped_revocable_and_expires() {
         3
     );
     call(&db, "school/scores?owner=1", None, token, 400).await;
+    // 直登平台会话可读本人各栏目，不能借用其他账号绑定的身份。
+    sqlx::query("UPDATE app_session SET school_login=true,school_owner=$1 WHERE account_id=$2")
+        .bind(id)
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    for section in [
+        "exams",
+        "rooms",
+        "scores",
+        "profile",
+        "cet",
+        "innovation",
+        "gpa",
+        "progress",
+        "jobs",
+    ] {
+        let path = format!("school/{section}");
+        let result = call(&db, &path, None, token, 200).await;
+        if section == "rooms" {
+            assert!(result["rooms"].is_array());
+        } else {
+            assert!(result.is_array());
+        }
+        call(&db, &path, None, second["token"].as_str().unwrap(), 403).await;
+    }
+    sqlx::query("UPDATE app_session SET school_login=false,school_owner=NULL WHERE account_id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
     let job = call(&db, "school/exams/refresh", Some(json!({})), token, 202).await;
     assert_eq!(
         job,
@@ -205,10 +237,10 @@ async fn login_is_scoped_revocable_and_expires() {
 
 #[path = "daily_tests.rs"]
 mod daily_tests;
-#[path = "share_tests.rs"]
-mod share_tests;
 #[path = "experience_tests.rs"]
 mod experience_tests;
+#[path = "share_tests.rs"]
+mod share_tests;
 
 async fn feed_state(db: &PgPool, token: &str) -> Value {
     let response = call(db, "campus/sources", None, token, 200).await;
@@ -445,5 +477,5 @@ async fn check_feed(db: &PgPool, token: &str) {
 #[tokio::test]
 async fn friendship_rejects_unauthenticated_requests() {
     let db = PgPool::connect_lazy("postgres://localhost/aihelper_test").unwrap();
-    call(&db,"friendship/status",None,"",401).await;
+    call(&db, "friendship/status", None, "", 401).await;
 }

@@ -2,6 +2,80 @@ use super::*;
 #[path = "friendship.rs"]
 mod friendship;
 #[cfg(test)]
+mod collector_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires isolated aihelper_test"]
+    async fn public_collector_lifecycle_is_explicit() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        youpu_school::sync::init(&db).await.unwrap();
+        let add = json!({"alias":"room-test","school":"hitwh","campus":"威海","section":"rooms","reason":"fixture"});
+        assert!(
+            change(
+                &db,
+                "test",
+                "collectors/add",
+                &json!({"section":"scores","reason":"test"})
+            )
+            .await
+            .is_err()
+        );
+        assert!(change(&db, "test", "collectors/add", &add).await.is_ok());
+        let list = read(&db, "collectors", Filter::default())
+            .await
+            .ok()
+            .unwrap();
+        let row = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["alias"] == "room-test")
+            .unwrap();
+        assert_eq!(row["state"], "new");
+        assert!(row.get("profile").is_none());
+        let id = row["id"].as_i64().unwrap();
+        let req = json!({"id":id,"reason":"fixture"});
+        assert!(
+            change(&db, "test", "collectors/enable", &req)
+                .await
+                .is_err()
+        );
+        assert!(change(&db, "test", "collectors/verify", &req).await.is_ok());
+        assert!(
+            change(&db, "test", "collectors/enable", &req)
+                .await
+                .is_err()
+        );
+        sqlx::query("UPDATE management.public_collector SET state='ready' WHERE id=$1")
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+        for op in ["enable", "disable", "remove"] {
+            assert!(
+                change(&db, "test", &format!("collectors/{op}"), &req)
+                    .await
+                    .is_ok()
+            );
+        }
+        assert!(
+            change(&db, "test", "collectors/enable", &req)
+                .await
+                .is_err()
+        );
+        assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM management.audit WHERE target LIKE '%room-test%' AND action='collectors/remove' AND success)").fetch_one(&db).await.unwrap());
+        sqlx::query("DELETE FROM management.public_collector WHERE id=$1")
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+}
+#[cfg(test)]
 #[path = "friendship_tests.rs"]
 mod friendship_tests;
 #[derive(Default, serde::Deserialize)]
@@ -68,6 +142,11 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
     return Ok(json!({"summary":summary,"jobs":jobs,"sources":sources,"audit":audit}))
  }
  "sources"=>sqlx::query_scalar(SOURCES).fetch_all(db).await?,
+ "collectors"=>sqlx::query_scalar("SELECT jsonb_build_object('id',id,'alias',alias,'school',school,
+ 'campus',campus,'section',section,'state',state,'checked_at',checked_at,'last_error',last_error,
+ 'running',state='enabled' AND EXISTS(SELECT FROM school_room_run WHERE school='hitwh'
+ AND run_date=(now() AT TIME ZONE 'Asia/Shanghai')::date AND state='running'))
+ FROM management.public_collector ORDER BY id").fetch_all(db).await?,
  "accounts"=>sqlx::query_scalar("SELECT to_jsonb(x) FROM (SELECT a.id,CASE WHEN password_hash IS NOT NULL THEN username END username,
  CASE WHEN password_hash IS NULL THEN 'school' ELSE 'user' END kind,registered_at,disabled,
  (SELECT count(*) FROM app_session WHERE account_id=a.id AND coalesce(device_until,expires_at)>now()) sessions
@@ -94,6 +173,66 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
     let mut target = String::new();
     let id = || v["id"].as_i64().ok_or(INVALID);
     let affected = match path {
+        "collectors/add" => {
+            let alias = field(v, "alias")?;
+            if v["school"] != "hitwh"
+                || v["campus"] != "威海"
+                || v["section"] != "rooms"
+                || alias.len() > 40
+                || !alias.as_bytes()[0].is_ascii_alphabetic()
+                || !alias
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Err(INVALID);
+            }
+            target = format!("{alias} hitwh/rooms");
+            sqlx::query(
+                "INSERT INTO management.public_collector(alias) VALUES($1) ON CONFLICT DO NOTHING",
+            )
+            .bind(alias)
+            .execute(&mut *tx)
+            .await?
+        }
+        "collectors/verify" | "collectors/enable" | "collectors/disable" | "collectors/remove" => {
+            let (from, to) = match path {
+                "collectors/verify" => ("new,ready", "verifying"),
+                "collectors/enable" => ("ready", "enabled"),
+                "collectors/disable" => ("enabled", "ready"),
+                _ => ("new,ready,enabled,verifying", "removing"),
+            };
+            let alias: String = sqlx::query_scalar(
+                "UPDATE management.public_collector
+                SET state=$3,revision=revision+1,changed_at=now(),last_error=NULL
+                WHERE id=$1 AND state=ANY(string_to_array($2,',')) RETURNING alias",
+            )
+            .bind(id()?)
+            .bind(from)
+            .bind(to)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| {
+                if e.as_database_error()
+                    .is_some_and(|e| e.is_unique_violation())
+                {
+                    CONFLICT
+                } else {
+                    e.into()
+                }
+            })?
+            .ok_or(CONFLICT)?;
+            audit(
+                &mut *tx,
+                actor,
+                path,
+                &format!("{alias} hitwh/rooms"),
+                reason,
+                true,
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(json!({"ok":true}));
+        }
         "friendship" => {
             target=friendship::change(&mut tx,v).await?;
             audit(&mut *tx,actor,path,&target,reason,true).await?;

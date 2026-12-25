@@ -1,5 +1,9 @@
 package cn.youpu.campus
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -83,6 +87,15 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     fun openFunction(name: String) {
         dialog = ""
         when (name) {
+            "考试安排", "空闲教室", "查成绩", "教务个人数据" -> {
+                if (reader == null || model.preview) dialog = "教务登录"
+                else site = "school/" + when (name) {
+                    "考试安排" -> "exams"
+                    "空闲教室" -> "rooms"
+                    "查成绩" -> "scores"
+                    else -> "hub"
+                }
+            }
             "聊一聊", "我的 AI 伙伴" -> site = "assistant"
             "模型与 API" -> site = "assistant-settings"
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
@@ -93,6 +106,12 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             "待办清单" -> site = "tasks"
             "番茄专注" -> context.startActivity(android.content.Intent(context, FocusActivity::class.java))
             "AI 日报" -> if (daily == null) dialog = "登录后查看" else site = "daily"
+            "校园知识库" -> try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://hitwh.space/"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, "未找到可打开链接的应用", Toast.LENGTH_SHORT).show()
+            }
             "校园资讯", "校招信息" -> if (guest) dialog = "登录后查看" else
                 site = if (name == "校园资讯") "today" else "employment"
             else -> dialog = name
@@ -109,6 +128,15 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     }
     fun openSchedule() {
         if (week != null) schedule = true else dialog = "课程表"
+    }
+    if (site.startsWith("school/") && reader != null) {
+        key(reader, site) {
+            AcademicScreen(model, reader, site.substringAfter('/'), { site = "" }) {
+                site = ""
+                openSchedule()
+            }
+        }
+        return
     }
     if (site == "assistant" || site == "assistant-settings") {
         key(owner) {
@@ -221,12 +249,9 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                         Text(status)
                         if (academic && !model.busy) TextButton({ dialog = ""; model.advance() }) { Text("重试加载课表") }
                     }
-                    "退出登录", "返回登录" -> Text(if (academic) "将删除本机保存的教务账号、密码和课表。"
+                    "退出登录", "返回登录" -> Text(if (academic) "退出会清除登录凭据。课表等教务资料将加密保留，仅同一教务账号重新登录后可查看。"
                         else "确定返回登录页吗？")
-                    "教务个人数据" -> {
-                        Text(week?.let { "$school\n${it.term} · 第${it.number}周\n教务核实 ${it.checked}" } ?: status)
-                        TextButton({ dialog = ""; openSchedule() }) { Text("课程表") }
-                    }
+                    "教务登录" -> Text("请先使用教务账号登录，再查看教务数据。")
                     "应用设置", "隐私与安全", "数据与同步" -> Text(if (academic)
                         "有谱手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
                         else if (guest) "体验模式不读取教务资料。" else "有谱手机登录有效期为一年。")
@@ -326,7 +351,7 @@ private fun Functions(week: Week?, schedule: () -> Unit, show: (String) -> Unit)
         Column(Modifier.weight(1f)) {
             Text(week?.let { "教务处 · ${it.term}" } ?: "教务处", fontSize = 14.sp)
             Text("教务个人数据", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Text(week?.let { "第 ${it.number} 周 · 已核实课表" } ?: "查看教务登录和课表状态", fontSize = 14.sp)
+            Text(week?.let { "第 ${it.number} 周 · 个人资料与同步管理" } ?: "个人资料、学习进度与同步管理", fontSize = 14.sp)
         }
         Glyph(Art.ic_landmark, size = 44)
         Glyph(Art.ic_chevron_right)

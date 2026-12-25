@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, watch};
-use youpu_school::mobile::{Action, Stage};
+use youpu_school::mobile::{Action, Refresh, Stage};
 
 pub type Sessions = Arc<Mutex<HashMap<Vec<u8>, Flow>>>;
 pub struct Flow {
@@ -78,16 +78,26 @@ pub fn take_verified(s: &Accounts, key: &[u8]) -> Option<(String, Vec<u8>, uuid:
 }
 
 pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>) -> Reply {
-    begin(state, input, false).await
+    begin(state, input, None).await
 }
 
-pub(crate) async fn refresh(state: Accounts, key: &[u8], device_key: String) -> Reply {
+pub(crate) async fn refresh_section(
+    state: Accounts,
+    key: &[u8],
+    device_key: String,
+    section: &str,
+) -> Reply {
+    let section = youpu_school::sync::SECTIONS
+        .into_iter()
+        .find(|&s| s == section)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    // 非课表栏目必须由平台会话与原设备共同授权，不接受短期流程票据。
     let owner = access(&state, key, |v| match *v.status.borrow() {
         Stage::Ready {
             owner,
             collecting: None,
             ..
-        } if v.device_digest == digest(&device_key) => Some(owner),
+        } if section == "schedule" && v.device_digest == digest(&device_key) => Some(owner),
         _ => None,
     })
     .flatten();
@@ -110,6 +120,14 @@ pub(crate) async fn refresh(state: Accounts, key: &[u8], device_key: String) -> 
     .await
     .map_err(|_| ERROR)?
     .ok_or(DENIED)?;
+    let input = Credentials {
+        student,
+        device_key,
+    };
+    let refresh = Some(Refresh { owner, section });
+    if section != "schedule" {
+        return begin(state, input, refresh).await;
+    }
     // 只有最近一次手动核对已完成且覆盖今天时才直接复用，失败、跨周仍可重试。
     let recent:Option<(String,String)>=sqlx::query_as(
         "WITH latest AS (SELECT scope,state,updated_at FROM school_job WHERE owner=$1
@@ -137,8 +155,8 @@ pub(crate) async fn refresh(state: Accounts, key: &[u8], device_key: String) -> 
             Flow {
                 request: None,
                 student: None,
-                device_digest: digest(&device_key),
-                profile: youpu_school::mobile::mobile_id(&student, &device_key),
+                device_digest: digest(&input.device_key),
+                profile: youpu_school::mobile::mobile_id(&input.student, &input.device_key),
                 status,
                 action,
                 expires: Instant::now() + Duration::from_secs(900),
@@ -147,18 +165,10 @@ pub(crate) async fn refresh(state: Accounts, key: &[u8], device_key: String) -> 
         );
         return Ok(Json(json!({"token":secret})));
     }
-    begin(
-        state,
-        Credentials {
-            student,
-            device_key,
-        },
-        true,
-    )
-    .await
+    begin(state, input, refresh).await
 }
 
-async fn begin(state: Accounts, input: Credentials, refresh: bool) -> Reply {
+async fn begin(state: Accounts, input: Credentials, refresh: Option<Refresh>) -> Reply {
     let student = input.student.trim().to_owned();
     if !(4..=32).contains(&student.len())
         || !student.bytes().all(|b| b.is_ascii_digit())
@@ -170,7 +180,8 @@ async fn begin(state: Accounts, input: Credentials, refresh: bool) -> Reply {
     if !state.usb {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let request = digest(&format!("{student}:{refresh}:{}", input.device_key));
+    let section = refresh.map_or("login", |r| r.section);
+    let request = digest(&format!("{student}:{section}:{}", input.device_key));
     let ticket = |nonce: &str| hex::encode(digest(&format!("{nonce}:{}", input.device_key)));
     let (tx, status) = watch::channel(Stage::Queued(1));
     let (action, rx) = mpsc::channel(1);
@@ -184,7 +195,8 @@ async fn begin(state: Accounts, input: Credentials, refresh: bool) -> Reply {
             Stage::Ready {
                 collecting: None,
                 ..
-            } | Stage::Failed(_)
+            } | Stage::SectionReady { .. }
+                | Stage::Failed(_)
                 | Stage::ScheduleFailed(..)
         ) {
             continue;
@@ -209,7 +221,8 @@ async fn begin(state: Accounts, input: Credentials, refresh: bool) -> Reply {
         key.clone(),
         Flow {
             request: Some((request, nonce)),
-            student: Some(student.clone()),
+            // 刷新只能更新已登录账号的栏目，不再签发新的平台登录凭证。
+            student: refresh.is_none().then(|| student.clone()),
             device_digest: digest(&input.device_key),
             profile: youpu_school::mobile::mobile_id(&student, &input.device_key),
             status,
@@ -244,6 +257,11 @@ async fn begin(state: Accounts, input: Credentials, refresh: bool) -> Reply {
                             collecting: None,
                             warning: Some(reason),
                         }
+                    }
+                    Stage::Verified | Stage::Portal
+                        if refresh.is_some_and(|r| r.section != "schedule") =>
+                    {
+                        Stage::Failed(reason)
                     }
                     Stage::Verified => Stage::ScheduleFailed(reason, true),
                     Stage::Portal => Stage::ScheduleFailed(reason, false),
@@ -282,6 +300,9 @@ pub async fn status(State(state): State<Accounts>, headers: HeaderMap) -> Reply 
                 Stage::Opening => json!({"state":"opening"}),
                 Stage::Ready{term,week,collecting,warning,..} => {
                     json!({"state":"ready","term":term,"week":week,"identityVerified":true,"collecting":collecting,"warning":warning})
+                }
+                Stage::SectionReady { section, warning } => {
+                    json!({"state":"ready","section":section,"identityVerified":true,"warning":warning})
                 }
                 Stage::Failed(reason) => json!({"state":"failed","reason":reason}),
             }
@@ -337,7 +358,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires isolated aihelper_test"]
-    async fn school_session_tests_limit_platform_reads_to_own_saved_schedule() {
+    async fn direct_session_can_read_scores_but_schedule_ticket_cannot() {
         let db = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
             .await
             .unwrap();
@@ -349,8 +370,9 @@ mod tests {
             "aihelper_test"
         );
         crate::init(&db).await.unwrap();
-        let state = Accounts::new(db.clone());
-        let student = token();
+        let mut state = Accounts::new(db.clone());
+        state.usb = false;
+        let student = format!("{:020}", uuid::Uuid::new_v4().as_u128() as u64);
         let device = token();
         let exchange = || {
             let secret = token();
@@ -442,12 +464,29 @@ mod tests {
             2
         );
         let key = digest(linked["token"].as_str().unwrap());
+        for section in youpu_school::sync::SECTIONS {
+            assert_eq!(
+                refresh_section(state.clone(), &key, token(), section)
+                    .await
+                    .unwrap_err(),
+                StatusCode::FORBIDDEN
+            );
+            // 正确设备可进入刷新流程，测试环境不启动校方浏览器。
+            assert_eq!(
+                refresh_section(state.clone(), &key, device.clone(), section)
+                    .await
+                    .unwrap_err(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
         assert_eq!(
-            refresh(state.clone(), &key, token()).await.unwrap_err(),
-            StatusCode::FORBIDDEN
+            refresh_section(state.clone(), &key, device.clone(), "rooms")
+                .await
+                .unwrap_err(),
+            StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            refresh(state.clone(), &digest(&token()), token())
+            refresh_section(state.clone(), &digest(&token()), token(), "schedule")
                 .await
                 .unwrap_err(),
             StatusCode::UNAUTHORIZED
@@ -456,13 +495,19 @@ mod tests {
             .bind(identity).execute(&db).await.unwrap();
         sqlx::query("INSERT INTO school_job(owner,section,scope,state) VALUES($1,'schedule','mobile:refresh','done')")
             .bind(identity).execute(&db).await.unwrap();
-        let reused = refresh(state.clone(), &key, device.clone())
+        let reused = refresh_section(state.clone(), &key, device.clone(), "schedule")
             .await
             .unwrap()
             .0;
         let ticket = digest(reused["token"].as_str().unwrap());
         assert_eq!(schedule_owner(&state, &ticket), Some(identity));
         assert!(take_verified(&state, &ticket).is_none());
+        assert_eq!(
+            refresh_section(state.clone(), &ticket, device.clone(), "exams")
+                .await
+                .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
         let grades = crate::school::read(
             State(state.clone()),
             headers.clone(),
@@ -470,7 +515,22 @@ mod tests {
             axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
         )
         .await;
-        assert!(matches!(grades, Err(StatusCode::FORBIDDEN)));
+        assert!(grades.is_ok());
+        let mut temporary = HeaderMap::new();
+        temporary.insert(
+            AUTHORIZATION,
+            format!("Bearer {}", reused["token"].as_str().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let denied = crate::school::read(
+            State(state.clone()),
+            temporary,
+            axum::extract::Path("scores".to_string()),
+            axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
+        )
+        .await;
+        assert!(matches!(denied, Err(StatusCode::FORBIDDEN)));
         sqlx::query("UPDATE school_identity SET active=false WHERE id=$1")
             .bind(identity)
             .execute(&db)
@@ -585,6 +645,20 @@ mod tests {
                 .0["state"],
             "portal"
         );
+        assert_eq!(take_verified(&state, &key), None);
+        tx.send_replace(Stage::SectionReady {
+            section: "exams",
+            warning: Some("term_not_open"),
+        });
+        let section = super::status(State(state.clone()), headers.clone())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(section["state"], "ready");
+        assert_eq!(section["section"], "exams");
+        assert_eq!(section["warning"], "term_not_open");
+        assert!(section.get("week").is_none());
+        assert_eq!(schedule_owner(&state, &key), None);
         assert_eq!(take_verified(&state, &key), None);
         tx.send_replace(Stage::ScheduleFailed("identity_mismatch", false));
         assert_eq!(take_verified(&state, &key), None);
