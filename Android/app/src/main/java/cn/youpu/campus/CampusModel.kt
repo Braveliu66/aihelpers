@@ -53,6 +53,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         sessions.request(reader ?: throw ApiError(401), "campus/$path")
 
     override fun onCleared() {
+        closeJournal()
         readStore.close()
         super.onCleared()
     }
@@ -68,8 +69,18 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         private set
     private var term = ""
 
-    // 临时待办不落盘，不跨账号保留。
-    val tasks = androidx.compose.runtime.mutableStateListOf<Pair<String, Boolean>>()
+    private var journal: JournalSession? = null
+
+    internal fun journal(owner: String): JournalSession {
+        journal?.takeIf { it.owner == owner }?.let { return it }
+        closeJournal()
+        return JournalSession(getApplication(), owner).also { journal = it }
+    }
+
+    internal fun closeJournal() {
+        journal?.close()
+        journal = null
+    }
 
     private fun clearSchool() {
         schoolExpiry?.cancel()
@@ -326,7 +337,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         expiry?.cancel()
         clearSchool()
         account = null
-        tasks.clear()
+        closeJournal()
         lastCheck = null
         error = null
         busy = true
