@@ -1,3 +1,4 @@
+import {noticeAdmin} from './notices.js'
 import {charts,dispose} from './charts.js'
 import {friendshipAdmin} from './friendship.js'
 const $=selector=>document.querySelector(selector)
@@ -8,8 +9,9 @@ const menu=[
  ['api','接口性能','M2 12h5l3-8 4 16 3-8h5'],
  ['database','数据库','M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6 M3 12a9 3 0 0 0 18 0'],
  ['jobs','任务队列','M4 5h16v4H4z M4 12h16 M4 16h16 M4 20h10'],
- ['alerts','告警中心','M4 17h16l-2-4V9a6 6 0 0 0-12 0v4z M10 20q2 3 4 0'],
+ ['alerts','提醒与告警','M4 17h16l-2-4V9a6 6 0 0 0-12 0v4z M10 20q2 3 4 0'],
  ['accounts','用户列表','M9 4a4 4 0 1 0 .01 0 M2 20v-1a7 5 0 0 1 14 0v1 M16 5q6 3 0 6 M18 15q4 1 4 5','用户管理'],
+ ['notices','通知管理','M3 5h18v14H3z M3 5l9 8 9-8'],
  ['sources','采集管理','M20 10a8 8 0 0 0-14-4l-2 2 M4 3v5h5 M4 14a8 8 0 0 0 14 4l2-2 M20 21v-5h-5','校园数据'],
  ['articles','信息浏览','M4 3h13v17H4z M17 8h4v10q0 2-2 2h-2 M8 8h5 M8 12h5 M8 16h3'],
  ['experiences','经验与求助审核','M4 4h16v16H4z M7 12l3 3 7-7','社区管理'],
@@ -58,7 +60,7 @@ async function api(path,body){
  return value
 }
 function login(){
- generation++;clearInterval(timer);dispose();trend=undefined;user='';previous=undefined;active=[];dlg.close()
+ generation++;clearInterval(timer);dispose();trend=undefined;user='';previous=undefined;tasks=null;active=[];items=[];notices.reset();dlg.close();dlg.replaceChildren()
  root.innerHTML=`<div class="login"><form id="login">${brand}<h1>管理员登录</h1><p>请使用独立管理员账号和验证器动态码。</p>
  <label>管理员账号<input name="username" autocomplete="username" required autofocus></label>
  <label>密码<input name="password" autocomplete="current-password" type="password" required></label>
@@ -73,13 +75,16 @@ function shell(session){
  <div class="layout"><header>${btn(icon('menu'),'menu','','mobile')}<span class="crumb">有谱管理后台　 /　 <b id="crumb"></b></span><span id="state"></span>
  ${btn(icon('moon'),'theme')}${btn(icon('alerts')+'<i id="dot"></i>','nav','alerts')}<span class="owner"><strong>管</strong>管理员</span>${btn(icon('exit'),'logout')}</header>
  <main><div class="intro"><h1></h1><div class="tools"><small id="updated"></small>${select('range',ranges,range)}${button(icon('sources')+'刷新','refresh')}</div></div><div id="content"></div></main></div>`
- for(const [k,title] of [['theme','切换深浅色'],['logout','退出登录'],['menu','导航菜单'],['nav','告警中心']]){
+ for(const [k,title] of [['theme','切换深浅色'],['logout','退出登录'],['menu','导航菜单'],['nav','提醒与告警']]){
  const el=$('header [data-a='+k+']');el.title=title;el.setAttribute('aria-label',title)}
  $('[name=range]').onchange=e=>{range=e.target.value;load()}
  navigate(location.hash.slice(1))
 }
 function navigate(k){
+ const target=k.split('/');k=target[0]
  const selected=menu.find(x=>x[0]===k)||menu[0];page=selected[0];index=1;filters={}
+ if(page==='friendship'&&['reviews','reports'].includes(target[1]))filters.kind=target[1]
+ if(page==='experiences'&&target[1]==='reports')filters.status='reports'
  document.body.classList.remove('expanded')
  document.querySelectorAll('.nav').forEach(el=>el.classList.toggle('selected',el.dataset.v===page))
  $('h1').textContent=$('#crumb').textContent=selected[1]
@@ -147,11 +152,12 @@ function collectorList(){
 function sourceList(){
  return panel('校园公开信息',table('栏目|状态|文章|待补正文|最近尝试|最近核实|下次检查|操作',sources.map(s=>[btn(esc(s.name),'source',s.channel),state(s),s.articles,s.pending,stamp(s.attempt),stamp(s.checked_at),s.paused?'已暂停':stamp(s.next_check),s.permitted?button(s.paused?'恢复':'暂停','pause',s.channel):'—'])),'<small>北京时间 08:00 日更</small>')+panel('失败原因',table('栏目|最近错误',sources.filter(x=>x.last_error).map(s=>[esc(s.name),esc(s.last_error)])))
 }
-const actions={'auth/login':'管理员登录','auth/logout':'退出登录','auth/init':'初始化','auth/verify':'身份验证','auth/enroll':'开始绑定','auth/confirm':'验证器已更新','auth/password':'修改密码','accounts/status':'变更账号状态','accounts/revoke':'撤销会话','sources/pause':'调整采集','alerts/update':'处理告警','thresholds/update':'修改阈值'}
+const actions={'notices/publish':'发布通知','notices/withdraw':'撤回通知','notices/receipts':'查看个人回执','auth/login':'管理员登录','auth/logout':'退出登录','auth/init':'初始化','auth/verify':'身份验证','auth/enroll':'开始绑定','auth/confirm':'验证器已更新','auth/password':'修改密码','accounts/status':'变更账号状态','accounts/revoke':'撤销会话','sources/pause':'调整采集','alerts/update':'处理告警','thresholds/update':'修改阈值'}
 const severity=a=>pill(({critical:'严重',warning:'警告',info:'提示'})[a.level]||a.level,({critical:'red',warning:'orange',info:'blue'})[a.level])
 function listing(){
  const filter=(name,options)=>select(name,options,filters[name])
  let controls='',content=''
+ if(page==='notices')return notices.render(items,index)
  if(page==='experiences'){
     controls=filter('status',{'':'待审核',reports:'待处理举报'})
     content=table('处理|标题与内容|类型|范围|提交时间',items.map(x=>[
@@ -171,13 +177,35 @@ function listing(){
         content=table('标题|栏目|发布单位|发布时间',items.map(a=>[btn(esc(a.title),'article',a.id),esc(channels[a.channel]),esc(a.publisher||'—'),stamp(a.published)]))
     }else content=table('操作时间|管理员|操作|对象|原因|结果',items.map(x=>[stamp(x.at),esc(x.actor),esc(actions[x.action]||x.action),esc(x.target),esc(x.reason),x.success?pill('成功'):pill('失败','red')]))
  }
- return '<section><form id="search">'+controls+'<button class="primary">查询</button></form>'+content+`<div class="pager">${index>1?button('上一页','prev'):''}第 ${index} 页${items.length===20?button('下一页','next'):''}</div></section>`
+ return (page==='alerts'?taskPanel():'')+'<section><form id="search">'+controls+'<button class="primary">查询</button></form>'+content+`<div class="pager">${index>1?button('上一页','prev'):''}第 ${index} 页${items.length===20?button('下一页','next'):''}</div></section>`
 }
 function security(){
- return group(panel('管理员安全',pairs({'当前管理员':user,'验证方式':'密码 + 验证器动态码'})+button('修改密码','password')+button('重新绑定验证器','enroll')),panel('桌面通知','<p>管理页面打开时通知新告警和恢复情况。</p>'+button('授权桌面通知','notify')))+
+ return group(panel('管理员安全',pairs({'当前管理员':user,'验证方式':'密码 + 验证器动态码'})+button('修改密码','password')+button('重新绑定验证器','enroll')),panel('桌面通知','<p>管理页面打开时通知新增待办、告警和恢复情况。</p>'+button('授权桌面通知','notify')))+
  panel('告警规则',table('监控项|触发阈值|持续条件|操作',values.map(v=>[esc(rules[v.key]),v.value,['cpu','memory','connections','p95','errors'].includes(v.key)?'连续 5 分钟'+(v.key==='errors'?'，至少 20 次请求':''):'超过阈值',btn('编辑','threshold',v.key)])))
 }
-let previous
+const taskKinds={posts:['经验与求助待审','experiences'],reports:['经验举报','experiences/reports'],reviews:['交友资料待审','friendship/reviews'],appeals:['交友举报与申诉','friendship/reports'],sources:['采集失败或检查超期','sources'],collectors:['采集账号异常','sources'],jobs:['近 24 小时任务失败或待核验','jobs']}
+let tasks=null,previous
+function taskPanel(){
+ if(!tasks)return panel('待处理事项','<p class="warn">暂时无法读取</p>')
+ const entries=Object.entries(taskKinds).filter(([k])=>tasks[k]>0)
+ return panel('待处理事项',entries.length?entries.map(([k,[label,path]])=>'<div class="entry">'+pill(tasks[k],'orange')+btn(label+'　→','nav',path)+'</div>').join(''):'<div class="empty">没有待处理事项</div>')
+}
+function updateTasks(data){
+ if(tasks&&data&&window.Notification&&Notification.permission==='granted'){
+   for(const [k,[label,path]] of Object.entries(taskKinds)){
+     if(data[k]>(tasks[k]||0)){
+       const note=new Notification('有谱 · '+label,{body:'当前 '+data[k]+' 项',tag:'youpu-task-'+k})
+       note.onclick=()=>{window.focus();if(user)location.hash=path;note.close()}
+     }
+   }
+ }
+ tasks=data||null
+ const count=active.filter(a=>!a.confirmed&&!(Date.parse(a.muted_until)>Date.now())).length+Object.values(tasks||{}).reduce((sum,n)=>sum+n,0)
+ const badge=$('#dot')
+ badge.hidden=!count
+ badge.textContent=count>99?'99+':String(count)
+ badge.parentElement.setAttribute('aria-label','提醒与告警，待处理 '+count+' 项')
+}
 function notifications(list){
  const now=new Map(list.map(a=>[a.key,a]))
  if(window.Notification&&Notification.permission==='granted'&&previous){
@@ -188,11 +216,11 @@ function notifications(list){
 }
 async function load(quiet=false){
  const tick=++generation
- const listPage=['accounts','articles','alerts','audit','experiences','friendship','sources'].includes(page)
+ const listPage=['notices','accounts','articles','alerts','audit','experiences','friendship','sources'].includes(page)
  const resource=monitoring()?'resources?live=true':'resources'
  const history='history?range='+range
  const cached=quiet&&trend?.path===history&&Date.now()<trend.until
- const requests=[resource,'alerts?status=active']
+ const requests=[resource,'alerts?status=active','tasks']
  if(!document.hidden&&!$('[name=range]').hidden&&!cached)requests.push(history)
  if(['overview','jobs','sources'].includes(page))requests.push('overview')
  if(listPage)requests.push(page==='sources'?'collectors':page+'?'+new URLSearchParams({...filters,page:index}))
@@ -208,7 +236,7 @@ async function load(quiet=false){
     trend={path:history,data:h,until:Date.now()+ttl*1000}
  }
  if(result('alerts?status=active')){active=result('alerts?status=active').items;notifications(active)}
- $('#dot').hidden=!active.length
+ updateTasks(result('tasks'))
  $('#state').innerHTML=!v.sample_time?pill('等待采样','gray'):!v.db?pill('数据库离线','red'):!v.api?pill('业务未连接','orange'):pill('服务在线')
  $('#updated').textContent=refreshSeconds()+' 秒刷新 · '+new Date().toLocaleTimeString('zh-CN',{hour12:false})
  const missing=results.find(r=>r.status==='rejected')
@@ -253,8 +281,10 @@ function reviewModal(title,body,path,id,report=false){
  const action=dlg.querySelector('[name=action]')
  action.onchange=()=>{dlg.querySelector('[name=reason]').required=action.value!=='approve'}
 }
+const notices=noticeAdmin({esc,btn,button,select,panel,pairs,pill,table,stamp,modal,confirmAction,api,dlg})
 const friendship=friendshipAdmin({reviewModal,esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api})
 async function action(a,k){
+ if(a.startsWith('notice-'))return notices.action(a.slice(7),k,items)
  if(a.startsWith('friend-'))return friendship.action(a.slice(7),k)
  const id=Number(k),row=items.find(x=>x.id===id),s=sources.find(x=>x.channel===k)
  if(a==='collector-add')return confirmAction('添加公共采集账号','哈工大（威海） · 空闲教室。添加后默认停用。仅填写用途别名，请勿输入真实账号、密码或验证码。','collectors/add',
@@ -265,7 +295,7 @@ async function action(a,k){
    return confirmAction(collectorActions[op]+' · '+row.alias,note[op],'collectors/'+op,{id})
  }
  switch(a){
- case 'nav':if(page!==k)location.hash=k;else document.body.classList.remove('expanded');break
+ case 'nav':if(location.hash.slice(1)!==k)location.hash=k;else document.body.classList.remove('expanded');break
  case 'menu':document.body.classList.toggle('expanded');break
  case 'refresh':await load();break
  case 'moderate':{

@@ -40,9 +40,9 @@ private fun JSONObject.stateName() = when (optString("state")) {
 }
 
 @Composable
-internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates?, close: () -> Unit) {
+internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates?, initialPost: String? = null, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val b = remember(owner) { ExperienceBoard(app,owner,scope) }
+    val b = remember(owner,initialPost) { ExperienceBoard(app,owner,scope) }
     val scroll = listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState())
     val draft = b.draft
     val p = b.current
@@ -60,7 +60,16 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
         }
     }
     BackHandler { back() }
-    LaunchedEffect(b) { b.show("") }
+    LaunchedEffect(b) {
+        if (initialPost == null) b.show("") else b.run {
+            val id = runCatching { java.util.UUID.fromString(initialPost).toString() }.getOrNull()
+            if (id == null) b.message = "帖子链接无效，请返回查看最新消息"
+            else {
+                b.me = b.store.get("/me")
+                b.current = b.store.detail(id)
+            }
+        }
+    }
     OnLiveUpdate(live, "experience") {
         // 互动只更新本人消息，不重新下载分页列表或打断正在编辑的草稿。
         snapshotFlow { !b.busy && b.draft == null }.first { it }

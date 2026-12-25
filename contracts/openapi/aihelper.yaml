@@ -410,6 +410,108 @@ paths:
           description: "确认、拒绝或改约，改约需重新确认"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendOk"}}}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/notices:
+    get:
+      operationId: getNotices
+      security: [{session: []}]
+      description: 仅返回本人未撤回且仍可见的通知。普通通知保留 90 天，收藏仍受授权约束。已删除仅返回空正文状态。互动为仍可见的最近 90 天至多 500 条，不含私密正文。
+      responses:
+        '200':
+          description: 当前可见通知及互动摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [targeting, items, activities]
+                properties:
+                  targeting: {type: boolean, description: 是否参加按学籍匹配}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, title, body, created, delivered, read, deleted, favorite]
+                      properties:
+                        id: {type: string, format: uuid}
+                        title: {type: string}
+                        body: {type: string}
+                        created: {type: integer, format: int64, description: Unix 毫秒}
+                        delivered: {type: boolean}
+                        read: {type: boolean}
+                        deleted: {type: boolean}
+                        favorite: {type: boolean}
+                  activities:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        target: {type: string, format: uuid}
+                        type: {type: string, enum: [share, experience, friend]}
+                        title: {type: string}
+                        body: {type: string}
+                        created: {type: integer, format: int64, description: Unix 毫秒}
+        '401': {description: 会话失效}
+  /api/v1/notices/state:
+    post:
+      operationId: setNoticeState
+      security: [{session: []}]
+      description: 设备保存后确认送达，查看详情才确认已读。targeting-on 与 targeting-off 使用空 ids，其他操作需要 1 至 500 个 id。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids, action]
+              properties:
+                ids: {type: array, maxItems: 500, items: {type: string, format: uuid}}
+                action: {type: string, enum: [delivered, read, favorite, unfavorite, delete, targeting-on, targeting-off]}
+      responses:
+        '200': {description: 已应用有效操作，返回空对象}
+        '400': {description: 操作或数量无效}
+        '401': {description: 会话失效}
+  /api/v1/message-states:
+    get:
+      operationId: listMessageStates
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 按账号隔离的其他消息去标识状态，不含业务内容
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [key, read, deleted, favorite]
+                      properties:
+                        key: {type: string, pattern: '^[0-9a-f]{64}$'}
+                        read: {type: boolean}
+                        deleted: {type: boolean}
+                        favorite: {type: boolean}
+        '401': {description: 会话失效}
+    post:
+      operationId: setMessageStates
+      security: [{session: []}]
+      description: 仅上传客户端计算的去标识键。已删除消息不能由旧设备重新激活。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keys, action]
+              properties:
+                keys: {type: array, minItems: 1, maxItems: 500, items: {type: string, pattern: '^[0-9a-f]{64}$'}}
+                action: {type: string, enum: [read, favorite, unfavorite, delete]}
+      responses:
+        '200': {description: 返回空对象}
+        '400': {description: 去标识键、数量或操作无效}
+        '401': {description: 会话失效}
   /api/v1/live:
     get:
       operationId: liveUpdates
@@ -417,7 +519,7 @@ paths:
       security: [{session: []}]
       description: |
         SSE 的 data 为单个主题名。握手及监听恢复时发送 ready，客户端按需核对当前版本和交友游标。
-        friendship、market、market_message（非静默新消息）、academic、experience 仅唤醒相关账号，daily、campus 为公共数据更新提示。
+        friendship、market、market_message（非静默新消息）、academic、experience、notices、message-states 仅唤醒相关账号，daily、campus 为公共数据更新提示。
         不含正文、账号、消息标识或凭据。提示可合并，不作为送达或已读回执。空闲每 45 秒发注释心跳。
       responses:
         '200':
@@ -1088,7 +1190,7 @@ paths:
   /api/v1/campus/article-versions:
     get:
       operationId: listCampusArticleVersions
-      description: 仅返回符合当前筛选条件的全部标识及版本，供手机本地标记已读。
+      description: 仅返回符合当前筛选条件的全部标识、栏目及版本，供手机本地标记已读。
       security: [{session: []}]
       parameters:
         - {$ref: '#/components/parameters/ContentVersion'}
@@ -1118,8 +1220,9 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, revision]
+                      required: [id, revision, channel]
                       properties:
+                        channel: {$ref: '#/components/schemas/CampusChannel'}
                         id: {type: string, format: uuid}
                         revision: {type: integer, minimum: 1}
         '400': {description: 查询条件无效}

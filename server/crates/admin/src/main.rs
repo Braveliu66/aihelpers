@@ -109,6 +109,7 @@ async fn asset(Path(file): Path<String>) -> Result<Response> {
         "style.css" => ("server/crates/admin/web/style.css", "text/css"),
         "app.js" => ("server/crates/admin/web/app.js", "text/javascript"),
         "friendship.js" => ("server/crates/admin/web/friendship.js", "text/javascript"),
+        "notices.js" => ("server/crates/admin/web/notices.js", "text/javascript"),
         "charts.js" => ("server/crates/admin/web/charts.js", "text/javascript"),
         "echarts.js" => (
             ".local/admin-tools/node_modules/echarts/dist/echarts.min.js",
@@ -122,7 +123,7 @@ async fn asset(Path(file): Path<String>) -> Result<Response> {
 fn router(s: App) -> Router {
     Router::new().route("/",get(||async{axum::response::Html(include_str!("../web/index.html"))}))
  .route("/assets/{file}",get(asset)).route("/api/v1/admin/{*path}",get(read).post(write))
- .layer(DefaultBodyLimit::max(4096))
+ .layer(DefaultBodyLimit::max(16*1024))
  .layer(axum::middleware::map_response(|mut r:Response|async move{
  let h=r.headers_mut();
  h.insert(header::CACHE_CONTROL,"no-store".parse().unwrap());

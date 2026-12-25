@@ -2,6 +2,11 @@ use super::*;
 #[path = "friendship.rs"]
 mod friendship;
 #[cfg(test)]
+#[path = "notice_tests.rs"]
+mod notice_tests;
+#[path = "notices.rs"]
+mod notices;
+#[cfg(test)]
 mod collector_tests {
     use super::*;
 
@@ -129,6 +134,8 @@ pub const JOBS:&str="SELECT jsonb_build_object('queued',count(*) FILTER(WHERE st
 pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
     let offset = 20 * i64::from(q.page.saturating_sub(1));
     let items:Vec<Value>=match path{
+ "notices"=>return notices::history(db,offset).await,
+ "tasks"=>return notices::tasks(db).await,
  "friendship"=>return friendship::read(db,&q,offset).await,
  "experiences"=>sqlx::query_scalar(include_str!("experience.sql")).bind(q.status).bind(q.id).bind(offset).fetch_all(db).await?,
  "overview"=>{
@@ -168,6 +175,9 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
     Ok(json!({"items":items}))
 }
 pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<Value> {
+    if path.starts_with("notices/") {
+        return notices::action(db, actor, path, v).await;
+    }
     let mut tx = db.begin().await?;
     let reason = field(v, "reason")?;
     let mut target = String::new();

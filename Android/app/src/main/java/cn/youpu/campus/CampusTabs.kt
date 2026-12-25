@@ -22,9 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import cn.youpu.campus.R.drawable as Art
 
 @Composable
@@ -56,6 +53,11 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     var dialog by remember { mutableStateOf("") }
     var site by rememberSaveable { mutableStateOf("") }
     val reader = model.reader?.takeUnless { guest }
+    val homePrefs = remember(owner) { context.getSharedPreferences("home-layout", android.content.Context.MODE_PRIVATE) }
+    val homeKey = when { guest -> GUEST; model.preview -> previewOwner; else -> owner }
+    var home by remember(homeKey) { mutableStateOf(decodeHome(homePrefs.getString(homeKey, null))) }
+    var initialArticle by rememberSaveable(owner) { mutableStateOf<String?>(null) }
+    var initialMessage by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     val live = model.live?.takeUnless { guest }
     val friend = live?.let {
         ObserveLiveConnection(it)
@@ -64,11 +66,23 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         rememberFriendship(it.owner, it)
     }
     val activity = androidx.activity.compose.LocalActivity.current as? MainActivity
+    val messageLink = activity?.messageLink
+    LaunchedEffect(messageLink?.value, reader) {
+        val (target, id) = messageLink?.value ?: return@LaunchedEffect
+        messageLink.value = null
+        if (target == reader && live != null) {
+            dialog = ""
+            schedule = false
+            initialMessage = id
+            site = "messages"
+        }
+    }
     val marketLink = activity?.marketLink
     LaunchedEffect(marketLink?.value, reader) {
         val target = marketLink?.value ?: return@LaunchedEffect
         marketLink.value = null
         if (target == live?.owner) {
+            initialArticle = null
             dialog = ""
             schedule = false
             site = "market"
@@ -93,6 +107,9 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         val device = remember(it) { DailyDevice(model.getApplication(), it) }
         rememberDaily(device, site == "daily", tab == 0 && site.isEmpty() && !schedule, live)
     }
+    LaunchedEffect(daily, site) {
+        if (daily != null) daily.alerts = daily.device.enabled
+    }
     LaunchedEffect(link?.value, reader) {
         if (link?.value == true && reader != null) {
             link.value = false
@@ -101,9 +118,30 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             site = "daily"
         }
     }
-    fun openFunction(name: String) {
+    val scroll = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState())
+    val academic = !guest && !model.preview && model.academic
+    val week = model.weeks.find { it.number == model.currentWeek }
+    val status = when {
+        !academic -> "请使用教务账号登录后查看课表"
+        model.busy -> "正在核对本学期课表…"
+        model.error != null -> model.error.orEmpty()
+        else -> "课表尚未加载"
+    }
+    fun openSchedule() {
+        if (week != null) schedule = true else dialog = "课程表"
+    }
+    fun openFunction(destination: String) {
+        val name = destination.substringBefore(':')
+        if (site == "messages" || site == "message-settings") site = ""
+        initialArticle = destination.substringAfter(':', "").takeIf { it.isNotBlank() }
+        initialMessage = null
         dialog = ""
         when (name) {
+            "课程表" -> openSchedule()
+            "数据统计" -> site = "statistics"
+            "首页卡片" -> site = "home-edit"
+            "消息通知", "消息中心" -> site = "messages"
+            "通知设置" -> site = "message-settings"
             "考试安排", "空闲教室", "查成绩", "教务个人数据" -> {
                 if (reader == null || model.preview) dialog = "教务登录"
                 else site = "school/" + when (name) {
@@ -138,17 +176,28 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             else -> dialog = name
         }
     }
-    val scroll = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState())
-    val academic = !guest && !model.preview && model.academic
-    val week = model.weeks.find { it.number == model.currentWeek }
-    val status = when {
-        !academic -> "请使用教务账号登录后查看课表"
-        model.busy -> "正在核对本学期课表…"
-        model.error != null -> model.error.orEmpty()
-        else -> "课表尚未加载"
+    ObserveMessages(model, journal, site)
+    ObserveUsage(journal.owner, if (schedule) "课程表" else site.ifEmpty { listOf("首页", "功能", "我的")[tab] })
+    if (site == "home-edit") {
+        key(homeKey) {
+            HomeEditor(home, cancel = { site = "" }) {
+                homePrefs.edit().putString(homeKey, encodeHome(it)).apply()
+                home = it
+                site = ""
+            }
+        }
+        return
     }
-    fun openSchedule() {
-        if (week != null) schedule = true else dialog = "课程表"
+    if (site == "statistics") {
+        key(owner) { StatisticsScreen(model, journal) { site = "" } }
+        return
+    }
+    if (site == "messages" || site == "message-settings") {
+        key(owner, site, initialMessage) {
+            MessageScreen(model, journal, initialSettings = site == "message-settings", initialId = initialMessage,
+                close = { initialMessage = null; site = "" }, open = ::openFunction)
+        }
+        return
     }
     if (site.startsWith("school/") && reader != null) {
         key(reader, site) {
@@ -187,15 +236,15 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         return
     }
     if (site == "market" && reader != null && !model.preview) {
-        key(reader) { MarketScreen(model) { site = "" } }
+        key(reader) { MarketScreen(model, initialArticle) { site = "" } }
         return
     }
     if (site == "experiences" && reader != null && !model.preview) {
-        key(reader) { ExperienceScreen(model.getApplication(), reader, live) { site = "" } }
+        key(reader) { ExperienceScreen(model.getApplication(), reader, live, initialPost = initialArticle) { initialArticle = null; site = "" } }
         return
     }
     if (site == "shares" && reader != null) {
-        key(reader) { ShareScreen(model, reader) { site = "" } }
+        key(reader) { ShareScreen(model, reader, initialPost = initialArticle) { initialArticle = null; site = "" } }
         return
     }
     if (site == "daily" && daily != null) {
@@ -207,7 +256,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             LaunchedEffect(Unit) { site = ""; dialog = "本校学生专享" }
             return
         }
-        key(model.reader, site) { FeedScreen(model, site) { site = "" } }
+        key(model.reader, site) { FeedScreen(model, site, initialArticle = initialArticle) { initialArticle = null; site = "" } }
         return
     }
     if (schedule && week != null) {
@@ -232,13 +281,16 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             .padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(listOf("今天", "功能", "我的")[tab], Modifier.weight(1f), fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                if (tab == 0) TextButton({ dialog = "首页卡片" }) {
+                if (tab == 0) TextButton({ openFunction("首页卡片") }) {
                     Glyph(Art.ic_layout_grid, size = 16)
                     Text(" 编辑")
                 }
                 val action = listOf("消息通知", "搜索功能", "应用设置")[tab]
-                IconButton({ dialog = action }, Modifier.background(colors.surface.copy(alpha = .8f), CircleShape)) {
-                    Glyph(listOf(Art.ic_bell, Art.ic_search, Art.ic_settings)[tab], action, colors.onSurface)
+                IconButton({ openFunction(action) }, Modifier.background(colors.surface.copy(alpha = .8f), CircleShape)) {
+                    val unread = if (tab == 0) messageUnread(journal.owner) else 0
+                    BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) {
+                        Glyph(listOf(Art.ic_bell, Art.ic_search, Art.ic_settings)[tab], action, colors.onSurface)
+                    }
                 }
             }
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -247,11 +299,12 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 Text(model.error.orEmpty(), color = colors.error)
                 if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }
             }
-            if (tab == 0 && daily != null) DailyCard(daily) { site = "daily" }
             when (tab) {
-                0 -> Today(model,journal,week,status,::openSchedule,::openFunction)
+                0 -> HomeCards(home, model, journal, week, status, daily, ::openFunction)
                 1 -> Functions(week, ::openSchedule, ::openFunction)
-                else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }, ::openFunction)
+                else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) {
+                    openFunction(if (it == "消息通知") "通知设置" else it)
+                }
             }
         }
         NavigationBar(containerColor = colors.surface.copy(alpha = .88f), windowInsets = WindowInsets(0),
@@ -325,55 +378,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         dismissButton = { if (exiting || dialog == "本校学生专享") TextButton({ dialog = "" }) { Text("取消") } })
 }
 
-@Composable
-private fun Today(model: CampusModel, journal: JournalSession, week: Week?, status: String, schedule: () -> Unit, show: (String) -> Unit) {
-    val date = localToday(ZoneId.of("Asia/Shanghai"))
-    val lessons = week?.onDate(date)
-    Text(date.format(DateTimeFormatter.ofPattern("M 月 d 日 E", Locale.CHINA)) +
-        (week?.let { "　|　第 ${it.number} 教学周" } ?: ""), color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Panel { TaskPanel(journal, localToday()) { show("待办清单") } }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
-        Panel(Modifier.weight(1f).fillMaxHeight().clip(round).clickable(onClick = schedule)) {
-            MiniTitle("今日课表", Art.ic_calendar_days)
-            when {
-                lessons == null -> Text(if (week == null) status else "日期待核实", fontSize = 14.sp)
-                lessons.isEmpty() -> Text("今天没有课程")
-                else -> lessons.take(2).forEach { lesson ->
-                    Row(Modifier.padding(bottom = 8.dp).height(IntrinsicSize.Min)) {
-                        Spacer(Modifier.fillMaxHeight().width(4.dp).background(Color(0xFF78B948), CircleShape))
-                        Column(Modifier.padding(start = 7.dp)) {
-                            Text(lesson.name, fontSize = 15.sp)
-                            Text("第${lesson.slot * 2 - 1}–${lesson.slot * 2}节 " + lesson.room,
-                                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-            Text(if (lessons != null && lessons.size > 2) "全部 ${lessons.size} 次课 ›" else "查看周课表 ›",
-                Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
-        }
-        Panel(Modifier.weight(1f).fillMaxHeight().clip(round).clickable { show("目标与规划") }) {
-            MiniTitle("目标与规划",Art.ic_book_marked)
-            var count by remember(journal) { mutableStateOf<Int?>(null) }
-            LaunchedEffect(journal,journal.version) {
-                journal.attempt { count = journal.read { agentGoals().count { it.status == "进行中" && it.parentId == null } } }
-            }
-            Text(count?.takeIf { it > 0 }?.let { "$it 个进行中的目标" } ?: "安排学习与复习",fontSize = 14.sp)
-            Text("查看计划 ›",color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
-        }
-    }
-    key(journal) { AgentInsightHome(model,journal,{ show("聊一聊") },schedule,{ show("管理关注") }) }
-}
-
-@Composable
-private fun MiniTitle(name: String, icon: Int) {
-    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(name, Modifier.weight(1f), fontWeight = FontWeight.Bold)
-        Glyph(icon, size = 16)
-    }
-}
-
-private val tools = listOf(
+internal val tools = listOf(
     "课程表" to Art.ic_calendar_check, "查成绩" to Art.ic_chart_no_axes_column_increasing,
     "考试安排" to Art.ic_book_marked, "空闲教室" to Art.ic_landmark,
     "番茄专注" to Art.ic_timer, "每日复盘" to Art.ic_notebook_pen,

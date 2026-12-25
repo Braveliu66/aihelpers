@@ -175,7 +175,7 @@ async fn list(
         })
         .transpose()?;
     let fields = if versions {
-        "json_build_object('id',id,'revision',revision)"
+        "json_build_object('id',id,'revision',revision,'channel',channel)"
     } else {
         ARTICLE
     };

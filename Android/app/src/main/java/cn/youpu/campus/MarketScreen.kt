@@ -96,9 +96,16 @@ internal fun MarketField(label: String, text: String, limit: Int, modifier: Modi
 }
 
 @Composable
-internal fun MarketScreen(model: CampusModel, close: () -> Unit) {
+internal fun MarketScreen(model: CampusModel, initialThread: String? = null, close: () -> Unit) {
     val market = rememberMarket(model)
-    val pages = remember(market) { MarketPages(market, close) }
+    val pages = remember(market, initialThread) {
+        MarketPages(market, close).apply {
+            if (initialThread != null) {
+                go("inbox")
+                go("chat/$initialThread")
+            }
+        }
+    }
     BackHandler { pages.back() }
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to springYellow(), .32f to colors.background))

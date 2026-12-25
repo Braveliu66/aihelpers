@@ -24,9 +24,15 @@ import androidx.compose.ui.unit.sp
 import cn.youpu.campus.R.drawable as Art
 
 @Composable
-internal fun ShareScreen(model: CampusModel, reader: String, close: () -> Unit) {
+internal fun ShareScreen(model: CampusModel, reader: String, initialPost: String? = null, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val board = remember(reader) { ShareBoard(model.getApplication(), reader, scope) }
+    val board = remember(reader,initialPost) {
+        ShareBoard(model.getApplication(), reader, scope).apply {
+            selected = initialPost?.let { runCatching { java.util.UUID.fromString(it).toString() }.getOrNull() }
+            if (initialPost != null && selected == null) error = "分享链接无效，请返回查看最新消息"
+        }
+    }
+    LaunchedEffect(board) { board.selected?.let(board::open) }
     val colors = MaterialTheme.colorScheme
     val denied = board.denied
     val editing = board.draft != null

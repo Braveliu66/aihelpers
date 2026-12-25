@@ -576,6 +576,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         preload?.cancel()
         preparedDay = null
         sessions.select(null)
+        cancelMessages(getApplication(), owner)
         cancelDaily(getApplication(), owner)
         cancelAdvice(getApplication(), owner)
         cancelInsightNotice(getApplication(), owner)

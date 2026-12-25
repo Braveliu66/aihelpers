@@ -13,7 +13,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.delay
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import androidx.compose.ui.platform.LocalContext
 import java.time.ZoneId
 
 @Composable
@@ -57,6 +61,11 @@ private fun TaskRow(session: JournalSession, task: LocalTask, archived: Boolean 
         if (!archived) Checkbox(done, { value -> session.write({ checkTask(task,value) }) },enabled = !session.writing)
         Column(Modifier.weight(1f).clickable(enabled = !archived, onClick = edit).padding(vertical = 8.dp)) {
             Text(task.title, textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None)
+            task.deadline?.let {
+                val label = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+                Text("截止 $label",fontSize=12.sp,color=if (!done && it < System.currentTimeMillis())
+                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (showDate) Text("计划于 ${task.date}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (archived) TextButton({ session.write({ trashTask(task,false) }) }) { Text("恢复") }
@@ -67,14 +76,29 @@ private fun TaskRow(session: JournalSession, task: LocalTask, archived: Boolean 
 private fun TaskEditor(session: JournalSession, task: LocalTask, close: () -> Unit) {
     var title by remember { mutableStateOf(task.title) }
     val create = task.id.isEmpty()
+    val context = LocalContext.current
+    val zone = ZoneId.systemDefault()
+    var deadline by remember { mutableStateOf(task.deadline?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDateTime() }) }
     AlertDialog(onDismissRequest = close, title = { Text(if (create) "新增待办" else "编辑待办") },
         text = { Column {
             OutlinedTextField(title,{ title = it.take(100) },singleLine = true,label = { Text("待办内容") })
             Text(if (session.owner == GUEST) "仅本次体验保留" else "计划于 ${task.date} · 仅存本机",fontSize = 13.sp)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                TextButton({
+                    val current = deadline ?: task.date.atTime(18,0)
+                    android.app.DatePickerDialog(context,{ _,year,month,day ->
+                        android.app.TimePickerDialog(context,{ _,hour,minute ->
+                            deadline = LocalDate.of(year,month+1,day).atTime(LocalTime.of(hour,minute))
+                        },current.hour,current.minute,true).show()
+                    },current.year,current.monthValue-1,current.dayOfMonth).show()
+                }) { Text(deadline?.format(DateTimeFormatter.ofPattern("截止 yyyy-MM-dd HH:mm")) ?: "设置截止时间（可选）") }
+                if (deadline != null) TextButton({ deadline = null }) { Text("清除") }
+            }
             if (!create) TextButton({ session.write({ trashTask(task,true) }) { close() } }) { Text("移入回收站") }
         } },
         confirmButton = { TextButton({
-            session.write({ if (create) add(title,task.date) else rename(task,title) }) { close() }
+            val due = deadline?.atZone(zone)?.toInstant()?.toEpochMilli()
+            session.write({ if (create) add(title,task.date,deadline=due) else rename(task,title,due) }) { close() }
         }, enabled = title.isNotBlank() && !session.writing) { Text(if (create) "添加" else "保存") } },
         dismissButton = { TextButton(close) { Text("取消") } })
 }

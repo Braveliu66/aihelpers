@@ -25,10 +25,17 @@ class MainActivity : ComponentActivity() {
     private val pairing = mutableStateOf(if (BuildConfig.PAIRED_API) "正在检查本机配对…" else null)
     internal val dailyLink = mutableStateOf(false)
     internal val friendLink = mutableStateOf(false)
+    internal val messageLink = mutableStateOf<Pair<String,String>?>(null)
+    private fun messageTarget(intent: Intent): Pair<String,String>? {
+        if (intent.action != OPEN_MESSAGE) return null
+        val owner = intent.getStringExtra("messageOwner") ?: return null
+        return owner to (intent.getStringExtra("messageId") ?: "")
+    }
     internal val marketLink = mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        messageLink.value = messageTarget(intent)
         dailyLink.value = intent.action == OPEN_DAILY
         friendLink.value = intent.action == OPEN_FRIENDS
         marketLink.value = intent.getStringExtra("marketOwner")?.takeIf { intent.action == OPEN_MARKET }
@@ -43,6 +50,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) messageLink.value = messageTarget(intent)
         dailyLink.value = savedInstanceState == null && intent.action == OPEN_DAILY
         friendLink.value = savedInstanceState == null && intent.action == OPEN_FRIENDS
         if (savedInstanceState == null && intent.action == OPEN_MARKET)

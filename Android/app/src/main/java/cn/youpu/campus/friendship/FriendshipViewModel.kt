@@ -1,7 +1,6 @@
 package cn.youpu.campus
 
 import android.app.*
-import android.content.Intent
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.*
@@ -179,8 +178,7 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
                 if (!current.optBoolean("eligible") || current.optBoolean("paused")) throw ApiError(403)
                 applyStatus(current)
                 updates.value++
-                events.filter { shouldNotifyFriend(it.field("type"),it.optional("ref"),inThread,visible) }
-                    .map { it.field("type") }.distinct().forEach(::notify)
+                friendMessages(app,owner,events,if (visible) inThread else null)
             }
             cursor = packet.getLong("cursor")
             prefs.edit().putLong("cursor",cursor).apply()
@@ -195,25 +193,6 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
             retryForeground { sync(first) }
             first = false
         }
-    }
-
-    private fun notify(kind: String) {
-        val type = if (kind == "relationship") "mutual" else kind
-        val label = if (kind == "relationship") "好友与搭子关系有更新" else noticeTypes[type] ?: return
-        if (!prefs.getBoolean(type,true)) return
-        if (visible) { notice = label; return }
-        val channel = "friendship"
-        val notificationId = 30 + noticeTypes.keys.indexOf(type)
-        val intent = Intent(app,MainActivity::class.java).setAction(OPEN_FRIENDS)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val tap = PendingIntent.getActivity(app,notificationId,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        manager.createNotificationChannel(NotificationChannel(channel,"同频交友", NotificationManager.IMPORTANCE_DEFAULT))
-        val hidden = Notification.Builder(app,channel).setSmallIcon(R.drawable.ic_bell)
-            .setContentTitle("有谱有新消息").build()
-        val notice = Notification.Builder(app,channel).setSmallIcon(R.drawable.ic_bell)
-            .setContentTitle("同频交友").setContentText(label).setContentIntent(tap).setAutoCancel(true)
-            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden).build()
-        try { manager.notify(owner,notificationId,notice) } catch (_: SecurityException) { }
     }
 
     fun clearNotices() {

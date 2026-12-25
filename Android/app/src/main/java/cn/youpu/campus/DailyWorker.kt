@@ -2,7 +2,6 @@ package cn.youpu.campus
 
 import android.app.*
 import android.content.Context
-import android.content.Intent
 import androidx.work.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +10,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.time.Instant
-import java.util.concurrent.TimeUnit
 
 private const val CHANNEL = "ai-daily"
 internal const val OPEN_DAILY = "cn.youpu.campus.OPEN_DAILY"
@@ -24,25 +22,21 @@ internal class DailyDevice(val app: Application, val owner: String) {
     private val check = "daily-check-$owner"
     private val flush = "daily-read-$owner"
     private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-    val enabled get() = prefs.getBoolean("alerts", false)
+    val enabled get() = prefs.getBoolean("alerts", true)
+    val subscribed get() = prefs.getBoolean("subscribed",false)
     val pending get() = prefs.getString("pending", "").orEmpty()
     val allowed get() = notifications.areNotificationsEnabled() &&
         notifications.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
     fun alerts(on: Boolean) {
         prefs.edit().putBoolean("alerts", on).apply()
-        if (on) {
-            val request = PeriodicWorkRequestBuilder<DailyWorker>(15, TimeUnit.MINUTES)
-                .setInputData(workDataOf("owner" to owner)).setConstraints(network).build()
-            work.enqueueUniquePeriodicWork(check, ExistingPeriodicWorkPolicy.KEEP, request)
-        } else {
-            work.cancelUniqueWork(check)
-            notifications.cancel(owner, 1)
-        }
+        work.cancelUniqueWork(check)
+        if (!on) notifications.cancel(owner, 1)
     }
 
     fun logout() {
-        alerts(false)
+        work.cancelUniqueWork(check)
+        notifications.cancel(owner,1)
         work.cancelUniqueWork(flush)
     }
 
@@ -71,28 +65,20 @@ internal class DailyDevice(val app: Application, val owner: String) {
             else -> request("subscription")
         }
         val status = DailyStatus(result)
+        prefs.edit().putBoolean("subscribed",status.subscribed).apply()
+        val messageId="daily:"+status.date
         if (!status.subscribed || !status.showCard(pending) || !status.ready) {
             notifications.cancel(owner, 1)
-        } else if (enabled && allowed && status.remind(Instant.now(), pending, prefs.getString("notified", "").orEmpty())) {
-            notifyReady(status.date)
+            if (status.date.isNotEmpty()) safelyMessage(owner) {
+                editInbox(app,owner) { list -> list.map {
+                    if (it.type=="daily" && (!status.subscribed || it.id<=messageId)) it.copy(read=true,deferred=false) else it
+                } }
+            }
+        } else if (status.remind(Instant.now(),pending,"")) {
+            val quiet=!enabled || prefs.getString("notified","")==status.date
+            postMessage(app,owner,AppMessage(messageId,"daily","AI 日报已更新","点击查看 ${status.date} 的 AI 动态。","AI 日报"),quiet)
         }
-        status
-    }
-
-    private fun notifyReady(date: String) {
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "AI 日报", NotificationManager.IMPORTANCE_DEFAULT))
-        val intent = Intent(app, MainActivity::class.java).setAction(OPEN_DAILY)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val tap = PendingIntent.getActivity(app, 830, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notice = Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_bell)
-            .setContentTitle("今天的 AI 日报已更新").setContentText("点击查看 $date 的 AI 动态")
-            .setContentIntent(tap).setOnlyAlertOnce(true).build()
-        try {
-            notifications.notify(owner, 1, notice)
-            prefs.edit().putString("notified", date).apply()
-        } catch (_: SecurityException) {
-            // 系统可在检查后收回通知权限。
-        }
+        return status
     }
 }
 
