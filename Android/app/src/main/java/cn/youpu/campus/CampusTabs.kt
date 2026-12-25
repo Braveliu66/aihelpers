@@ -83,6 +83,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     fun openFunction(name: String) {
         dialog = ""
         when (name) {
+            "聊一聊", "我的 AI 伙伴" -> site = "assistant"
+            "模型与 API" -> site = "assistant-settings"
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
             "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
@@ -107,6 +109,12 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     }
     fun openSchedule() {
         if (week != null) schedule = true else dialog = "课程表"
+    }
+    if (site == "assistant" || site == "assistant-settings") {
+        key(owner) {
+            AssistantScreen(model, journal, remember { model.assistant(journal) }, site == "assistant-settings") { site = "" }
+        }
+        return
     }
     if (site == "friendship") {
         key(owner) { FriendshipScreen(friend, model, journal) { site = "" } }
@@ -174,7 +182,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             when (tab) {
                 0 -> Today(journal, week, status, ::openSchedule, ::openFunction)
                 1 -> Functions(week, ::openSchedule, ::openFunction)
-                else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) { dialog = it }
+                else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }, ::openFunction)
             }
         }
         NavigationBar(containerColor = colors.surface.copy(alpha = .88f), windowInsets = WindowInsets(0),
@@ -375,7 +383,7 @@ private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, rev
     }
     Column(Modifier.fillMaxWidth().background(springYellow(), round).padding(16.dp)) {
         Text("✦ AI 用量", fontWeight = FontWeight.Bold)
-        Text("暂未接入计量服务", fontSize = 14.sp)
+        Text("使用自己的 API，费用以模型服务商账单为准", fontSize = 14.sp)
     }
     val groups = listOf(
         listOf("教务个人数据" to Art.ic_landmark, "首页卡片" to Art.ic_layout_grid),
