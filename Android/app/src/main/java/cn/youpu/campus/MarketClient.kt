@@ -1,13 +1,8 @@
 package cn.youpu.campus
 
 import android.app.Application
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Intent
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -41,17 +36,8 @@ internal fun marketListingChanged(before: List<MarketThread>, after: List<Market
     }
 }
 
-internal class MarketNoticesSeen {
-    private var previous = emptySet<String>()
-
-    fun update(threads: List<MarketThread>): Boolean {
-        val fresh = threads.any {
-            it.visible && it.state != "closed" && it.unread > 0 && it.lastId.isNotEmpty() && it.lastId !in previous
-        }
-        previous = threads.mapTo(mutableSetOf()) { it.lastId }
-        return fresh
-    }
-}
+internal fun MarketThread.alertId(): String? =
+    if (visible && state != "closed" && unread > 0 && lastId.isNotBlank()) "market:$id:$lastId" else null
 
 internal const val OPEN_MARKET = "cn.youpu.campus.OPEN_MARKET"
 private const val MARKET_CHANNEL = "market"
@@ -60,39 +46,20 @@ private const val MARKET_NOTICE = 41
 private fun NotificationManager.marketAllowed() = areNotificationsEnabled() &&
     getNotificationChannel(MARKET_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
-private fun NotificationManager.showMarketNotice(app: Application, owner: String) {
-    createNotificationChannel(NotificationChannel(MARKET_CHANNEL, "闲置集市", NotificationManager.IMPORTANCE_DEFAULT))
-    val intent = Intent(app, MainActivity::class.java).setAction(OPEN_MARKET).putExtra("marketOwner", owner)
-        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-    val tap = PendingIntent.getActivity(app, MARKET_NOTICE, intent,
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-    val notice = Notification.Builder(app, MARKET_CHANNEL).setSmallIcon(R.drawable.ic_bell)
-        .setContentTitle("闲置集市有新消息").setContentIntent(tap).setAutoCancel(true)
-        .setVisibility(Notification.VISIBILITY_PRIVATE).build()
-    try { notify(owner, MARKET_NOTICE, notice) } catch (_: SecurityException) { }
-}
-
 // 只在业务变化后核对目录，正文的收取与确认仍由集市页负责。
 @Composable
 internal fun MarketNotices(model: CampusModel, owner: String, inMarket: Boolean) {
-    val seen = remember(owner) { MarketNoticesSeen() }
     val live = model.live ?: return
     val app = model.getApplication<Application>()
     val manager = app.getSystemService(NotificationManager::class.java)
     val viewing by rememberUpdatedState(inMarket)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(owner) {
-        onDispose { manager.cancel(owner, MARKET_NOTICE) }
-    }
-    if (inMarket) LaunchedEffect(owner, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            manager.cancel(owner, MARKET_NOTICE)
-        }
-    }
+    LaunchedEffect(owner) { manager.cancel(owner, MARKET_NOTICE) }
     LaunchedEffect(owner, live, lifecycle) {
         val session = DeviceSession(app)
-        // 仅新消息唤醒，重连、预留与关系变化不为历史未读再发通知。
-        fun revision() = live.revision("market_message", includeReady = false)
+        // 目录变化（含预留/售出）与新消息共用一次核对，重连本身不发提醒。
+        val prefs = MessagePrefs(app, owner)
+        fun revision() = live.revision("market", includeReady = false)
         fun visible() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         var cursor = revision()
         while (isActive) {
@@ -100,17 +67,13 @@ internal fun MarketNotices(model: CampusModel, owner: String, inMarket: Boolean)
             delay(250)
             cursor = revision()
             if (visible() && viewing) continue
-            if (!visible() && (!live.connected || !manager.marketAllowed())) continue
-            val threads = try {
-                withContext(Dispatchers.IO) {
+            if (!visible() && (!live.connected || !prefs.enabled("market") || !manager.marketAllowed())) continue
+            safelyMessage(owner) {
+                val threads = withContext(Dispatchers.IO) {
                     session.request(owner, "market/inbox").objects("threads").map(::MarketThread)
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { continue }
-            if (model.reader != owner || !seen.update(threads)) continue
-            if (visible()) {
-                if (!viewing) Toast.makeText(app, "闲置集市有新消息", Toast.LENGTH_SHORT).show()
-            } else if (live.connected && manager.marketAllowed()) manager.showMarketNotice(app, owner)
+                if (model.reader == owner) marketMessages(app, owner, threads, quiet = visible() && viewing)
+            }
         }
     }
 }
@@ -256,6 +219,7 @@ internal class MarketState(
         }
         me = person
         threads = chats
+        if (owner != null) safelyMessage(owner) { marketMessages(app, owner, chats, quiet = true) }
         relations = rules
         schoolsReady = box.getBoolean("schoolsReady")
         if (scope.isEmpty() || scope == "campus" && !person.student) {

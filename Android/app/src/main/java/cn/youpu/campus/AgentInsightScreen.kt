@@ -1,12 +1,9 @@
 package cn.youpu.campus
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
+import android.app.Application
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -112,7 +109,7 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("明确影响计划时发系统提醒",Modifier.weight(1f))
-            Switch(current.notify,{ value ->
+            Switch(current.data.optBoolean("alert", true),{ value ->
                 if (value && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 else update { it.data.put("alert",value) }
             }, enabled = !saving)
@@ -130,38 +127,27 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
 private suspend fun notifyRisk(context: Context, journal: JournalSession, report: InsightReport) {
     val owner = journal.owner
     val note = report.notes.firstOrNull { it.risk }
-    if (!report.state.notify || note == null) {
-        cancelInsightNotice(context,owner)
+    if (note == null) {
+        cancelInsightNotice(context, owner)
         return
     }
-    val noticeKey = "notified-${note.fact.key}"
-    if (report.state.data.optBoolean(noticeKey)) return
-    val view = journal.focus.view.value ?: return
-    if (view.owner != owner || view.timer.status == Status.RUN && view.timer.phase == Phase.FOCUS) return
+    val state = insightState(context, owner)
+    if (state.revision != report.state.revision || state.ignored(note.fact.key)) return
+    val view = journal.focus.view.value
     val manager = context.getSystemService(NotificationManager::class.java)
-    if (!manager.areNotificationsEnabled() || manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) return
-    val channel = "plan-risk"
-    manager.createNotificationChannel(NotificationChannel(channel,"计划风险",NotificationManager.IMPORTANCE_DEFAULT))
-    if (manager.getNotificationChannel(channel).importance == NotificationManager.IMPORTANCE_NONE) return
-    val tap = PendingIntent.getActivity(context,INSIGHT_NOTIFICATION,Intent(context,MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE)
-    val notice = Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_bell)
-        .setContentTitle("一项安排有变化").setContentText("可能影响你的计划，请打开有谱核对。")
-        .setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true).build()
-    insightState(context,owner) {
-        if (it.notify && it.revision == report.state.revision && !it.ignored(note.fact.key) &&
-            !it.data.optBoolean(noticeKey)) {
-            try {
-                manager.notify(owner,INSIGHT_NOTIFICATION,notice)
-                it.data.put(noticeKey,true)
-            } catch (_: SecurityException) { /* 系统已撤权，保留首页建议。 */ }
-        }
-    }
+    val quiet = !state.data.optBoolean("alert", true) || view == null || view.owner != owner ||
+        (view.timer.status == Status.RUN && view.timer.phase == Phase.FOCUS) ||
+        manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL ||
+        manager.getNotificationChannel("plan-risk")?.importance == NotificationManager.IMPORTANCE_NONE ||
+        state.data.optBoolean("notified-${note.fact.key}")
+    postMessage(context.applicationContext as Application, owner, AppMessage(
+        "risk-${note.fact.key}", "ai", "一项安排有变化", "可能影响你的计划，请打开目标与规划核对。",
+        "目标与规划", important = true), quiet = quiet)
 }
 
 @Composable
 internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, chat: ()->Unit,
-                              schedule: ()->Unit, manage: ()->Unit) {
+                              schedule: ()->Unit, manage: ()->Unit, compact: Boolean = false, hidden: Boolean = false) {
     val context = LocalContext.current
     val owner = journal.owner
     val today = localToday(beijing)
@@ -196,8 +182,23 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, chat:
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
     }
+    if (hidden) return
     val current = report?.takeIf { owner == model.reader && model.account?.canUse(owner,Instant.now().epochSecond) == true }
     val note = current?.notes?.firstOrNull()
+    if (compact) {
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha=.8f), RoundedCornerShape(20.dp))
+            .padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("奶蛙助手", fontWeight = FontWeight.Bold)
+            Text(note?.fact?.title ?: if (failed) "建议暂时不可用" else "今天想做点什么？", maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (note != null) Text(note.reason, style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(chat) { Text("聊一聊") }
+                if (!guest) TextButton(manage) { Text("管理关注") }
+            }
+        }
+        return
+    }
     val uri = LocalUriHandler.current
     var expanded by remember(note?.fact?.key) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha=.8f),RoundedCornerShape(20.dp))

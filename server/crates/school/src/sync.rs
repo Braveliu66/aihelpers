@@ -165,6 +165,12 @@ pub async fn init(db: &PgPool) -> Result<()> {
             .await
             .map_err(|_| "schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('management.notice') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/025_notices.sql"))
+            .execute(&mut *tx).await.map_err(|_| "notice_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 

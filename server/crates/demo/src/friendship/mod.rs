@@ -118,7 +118,7 @@ pub fn routes(s: Market) -> Router {
         .merge(events::live_routes().with_state(s))
 }
 
-async fn account(db: &PgPool, h: &HeaderMap) -> Api<i64> {
+pub(crate) async fn account(db: &PgPool, h: &HeaderMap) -> Api<i64> {
     sqlx::query_scalar(
         "SELECT a.id FROM app_session s JOIN app_account a ON a.id=s.account_id
     WHERE s.digest=$1 AND s.expires_at>now() AND NOT a.disabled",

@@ -35,11 +35,12 @@ class MarketClientTest {
         val request = thread.copy(lastId = "2", state = "pending")
         val ignored = listOf(thread.copy(mode = "mute"), thread.copy(mode = "block"),
             thread.copy(blocked = true), thread.copy(state = "closed"), thread.copy(unread = 0))
-        val notices = MarketNoticesSeen()
-        assertFalse(notices.update(ignored))
-        assertTrue(notices.update(listOf(thread, request)))
-        assertFalse(notices.update(listOf(request, thread)))
-        assertTrue(notices.update(listOf(thread.copy(lastId = "3", ended = "sold"))))
+        val known = mutableSetOf<String>()
+        fun update(rows: List<MarketThread>) = known.addAll(rows.mapNotNull { it.alertId() })
+        assertFalse(update(ignored))
+        assertTrue(update(listOf(thread, request)))
+        assertFalse(update(listOf(request, thread)))
+        assertTrue(update(listOf(thread.copy(lastId = "3", ended = "sold"))))
     }
 
     @Test fun chatTrafficDoesNotReloadListingsButEndReservationAndBlockDo() {

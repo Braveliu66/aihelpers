@@ -114,3 +114,7 @@ label input{display:block;width:100%;margin-top:6px;padding:10px 13px}
 @media(max-width:1000px){aside{transform:translateX(-100%);top:65px;box-shadow:10px 16px 22px #0001}.expanded aside{transform:none}.layout{margin:0}.mobile{display:inline-flex!important}header{padding:0 12px}.crumb,.tools small{display:none}}
 @media(max-width:750px){.grid,.wide>div{grid-template-columns:minmax(0,1fr)}.four,.totals{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:16px 12px}.intro{flex-wrap:wrap;margin-bottom:14px}h1{font-size:20px}section{padding:14px}.metric small{font-size:11px}.metric b{font-size:19px}.spark{display:none}.total svg{display:none}.total b{font-size:17px}#content{gap:12px}.plot{height:200px}.owner{font-size:0;gap:0;padding-left:10px}.owner strong{font-size:14px}#state{margin-right:0}.brand{padding-left:0}.tools{gap:5px}.btn,select{padding:6px 9px}#search input{max-width:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#dot{width:auto;min-width:17px;height:17px;padding:0 4px;right:0;top:0;border-radius:12px;color:white;font:600 11px/14px sans-serif}
+dialog textarea{font:inherit;color:var(--ink);padding:10px;width:100%;resize:vertical;border:1px solid var(--line);border-radius:9px;background:var(--bg)}
+.notice-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;background:var(--bg);margin:14px 0;border-radius:12px}
+.notice-preview h3{margin:0 0 8px}.review-copy small{display:block;white-space:normal;overflow-wrap:anywhere}

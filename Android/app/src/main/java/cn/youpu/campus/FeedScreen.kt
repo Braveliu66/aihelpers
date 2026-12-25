@@ -63,7 +63,7 @@ private fun Feedback(text: String, retry: (() -> Unit)? = null) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FeedScreen(model: CampusModel, site: String, close: () -> Unit) {
+internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String? = null, close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val jobs = site == "employment"
     val owner = model.reader
@@ -82,7 +82,7 @@ internal fun FeedScreen(model: CampusModel, site: String, close: () -> Unit) {
     var search by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember(initialArticle) { mutableStateOf(initialArticle) }
     var term by remember { mutableStateOf("") }
     var seen by remember { mutableStateOf(emptyMap<String, Int>()) }
     var status by remember { mutableStateOf(emptyMap<String, String>()) }

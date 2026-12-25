@@ -8,6 +8,53 @@ servers:
 security:
   - admin: []
 paths:
+  /api/v1/admin/tasks:
+    get:
+      summary: 汇总经验审核和举报、交友审核和举报申诉、采集异常、公共账号及近 24 小时任务异常数量
+      responses:
+        '200': {description: posts、reports、reviews、appeals、sources、collectors、jobs 数量，不含个人数据}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/notices:
+    get:
+      summary: 分页查看已发布与已撤回的通知、接收范围、目标人数和送达、已读数量
+      parameters:
+        - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/notices/{operation}:
+    post:
+      summary: 预览、发布、撤回通知或查看回执明细
+      description: 预览和发布使用 title、body、audience，同维度任选、不同维度同时满足。发布同时提交唯一请求编号和预览 proof，名单变化须重新预览。撤回使用 id 和 reason。个人回执明细使用 id 和 page，操作留痕。
+      parameters:
+        - {in: path, name: operation, required: true, schema: {type: string, enum: [preview, publish, withdraw, receipts]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: {type: string, maxLength: 80}
+                body: {type: string, maxLength: 2000}
+                request: {type: string, format: uuid}
+                proof: {type: string}
+                id: {type: string, format: uuid}
+                page: {type: integer, minimum: 1}
+                reason: {type: string}
+                audience:
+                  type: object
+                  required: [mode]
+                  properties:
+                    mode: {type: string, enum: [all, accounts, students]}
+                    accounts: {type: array, items: {type: integer, format: int64}}
+                    schools: {type: array, items: {type: string}}
+                    colleges: {type: array, items: {type: string}}
+                    majors: {type: array, items: {type: string}}
+                    grades: {type: array, items: {type: string}}
+      responses:
+        '200': {description: 预览返回 count 与 proof，发布返回 id 与 count，撤回返回空对象，明细 items 含 account、delivered、opened}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/collectors:
     get:
       summary: 查看公共数据采集账号及运行状态，不返回校方账号或会话

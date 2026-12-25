@@ -46,8 +46,9 @@ internal data class PlanChange(
 
 internal data class PlanReceipt(val id: String, val time: Long, val changes: List<PlanChange>)
 
-private fun LocalTask.fields() = JSONObject().put("id",id).put("title",title).put("date",date.toString())
-private fun JSONObject.task() = LocalTask(getString("id"),getString("title"),LocalDate.parse(getString("date")))
+private fun LocalTask.fields() = JSONObject().put("id",id).put("title",title).put("date",date.toString()).put("deadline",deadline)
+private fun JSONObject.task() = LocalTask(getString("id"),getString("title"),LocalDate.parse(getString("date")),
+    deadline = if (isNull("deadline")) null else getLong("deadline"))
 private fun JSONArray.ids() = (0 until length()).map { getString(it) }.toSet()
 
 internal fun encodeChanges(changes: List<PlanChange>) = JSONArray(changes.map {

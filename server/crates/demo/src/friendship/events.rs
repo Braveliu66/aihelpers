@@ -31,7 +31,7 @@ pub(super) fn routes() -> Router<Market> {
 
 // 全进程共享一个 PostgreSQL LISTEN，订阅不单独占用连接池。
 // 仅唤醒收件人的在线设备。批量揭晓时不向每个连接广播所有学生的事件。
-const TOPICS: [&str; 8] = [
+const TOPICS: [&str; 10] = [
     "ready",
     "friendship",
     "market",
@@ -40,6 +40,8 @@ const TOPICS: [&str; 8] = [
     "experience",
     "campus",
     "daily",
+    "notices",
+    "message-states",
 ];
 type Versions = [u64; TOPICS.len()];
 static CLIENTS: LazyLock<Mutex<HashMap<i64, watch::Sender<Versions>>>> =

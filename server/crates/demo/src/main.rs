@@ -6,6 +6,7 @@ mod friendship;
 mod market;
 mod metrics;
 mod mobile;
+mod notices;
 mod paired;
 mod school;
 mod shares;
@@ -126,6 +127,16 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *tx)
             .await?;
     }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT to_regprocedure('management.notify_activity()') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/026_activity.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await
 }
 
@@ -180,6 +191,7 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
         .route("/api/v1/school/{section}/refresh", post(school::refresh))
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
+        .merge(notices::routes())
         .merge(shares::routes())
         .merge(experience::routes())
         .with_state(accounts)

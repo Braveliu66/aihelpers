@@ -3,7 +3,7 @@ package cn.youpu.campus
 import java.time.LocalDate
 
 internal data class LocalTask(
-    val id: String, val title: String, val date: LocalDate, val finished: Long? = null
+    val id: String, val title: String, val date: LocalDate, val finished: Long? = null, val deadline: Long? = null
 ) {
     fun visible(today: LocalDate) = date == today || date < today && finished == null
     fun mark(done: Boolean, now: Long) = copy(finished = if (done) finished ?: now else null)

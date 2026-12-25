@@ -42,7 +42,7 @@ private fun decodeEntry(text: String): Entry = with(JSONObject(text)) {
 
 // 每个身份独立文件和密钥。访客及预览只用内存库。
 internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHelper(
-    context, if (owner == GUEST) null else "journal-$owner.db", null, 2
+    context, if (owner == GUEST) null else "journal-$owner.db", null, 3
 ) {
     private val key by lazy {
         val alias = "youpu.journal.$owner.v1"
@@ -76,7 +76,7 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         db.execSQL("CREATE TABLE entry(id TEXT PRIMARY KEY,day TEXT NOT NULL,body BLOB NOT NULL,rev INTEGER NOT NULL,removed INTEGER)")
         db.execSQL("CREATE UNIQUE INDEX entry_day ON entry(day) WHERE removed IS NULL")
         db.execSQL("CREATE INDEX entry_bin ON entry(removed) WHERE removed IS NOT NULL")
-        db.execSQL("CREATE TABLE task(id TEXT PRIMARY KEY,day TEXT NOT NULL,title BLOB NOT NULL,finished INTEGER,origin TEXT UNIQUE,removed INTEGER)")
+        db.execSQL("CREATE TABLE task(id TEXT PRIMARY KEY,day TEXT NOT NULL,title BLOB NOT NULL,finished INTEGER,origin TEXT UNIQUE,removed INTEGER,deadline INTEGER)")
         db.execSQL("CREATE INDEX task_day ON task(day,id) WHERE removed IS NULL")
         db.execSQL("CREATE INDEX task_finish ON task(finished,day) WHERE removed IS NULL")
         db.execSQL("CREATE INDEX task_bin ON task(removed) WHERE removed IS NOT NULL")
@@ -86,6 +86,7 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createPlans(db)
+        if (oldVersion < 3) db.execSQL("ALTER TABLE task ADD COLUMN deadline INTEGER")
     }
 
     private fun createPlans(db: SQLiteDatabase) {
@@ -171,16 +172,19 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
     }
 
     private fun tasks(where: String, vararg args: String) =
-        sql.rawQuery("SELECT id,title,day,finished FROM task WHERE $where",args).use { c ->
+        sql.rawQuery("SELECT id,title,day,finished,deadline FROM task WHERE $where",args).use { c ->
             buildList {
                 while (c.moveToNext()) add(LocalTask(c.getString(0),open(c.getString(0),c.getBlob(1)),
-                    LocalDate.parse(c.getString(2)), if (c.isNull(3)) null else c.getLong(3)))
+                    LocalDate.parse(c.getString(2)), if (c.isNull(3)) null else c.getLong(3),
+                    if (c.isNull(4)) null else c.getLong(4)))
             }
         }
 
     fun today(day: LocalDate, limit: Int = -1) = tasks(
         "removed IS NULL AND (day=? OR (day<? AND finished IS NULL)) ORDER BY finished IS NOT NULL,day,rowid LIMIT ?",
         day.toString(),day.toString(),limit.toString())
+
+    fun deadlines() = tasks("removed IS NULL AND finished IS NULL AND deadline IS NOT NULL")
 
     fun finishedTasks() = tasks("removed IS NULL AND finished IS NOT NULL ORDER BY finished DESC")
 
@@ -198,12 +202,12 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
     fun count(day: LocalDate) = sql.rawQuery("SELECT COUNT(*) FROM task WHERE $byFinish",
         arrayOf(midnight(day),midnight(day.plusDays(1)))).use { it.moveToFirst(); it.getInt(0) }
 
-    fun add(title: String, date: LocalDate, origin: LocalDate? = null) {
+    fun add(title: String, date: LocalDate, origin: LocalDate? = null, deadline: Long? = null) {
         require(title.isNotBlank())
         if (origin != null) require(tomorrowFor(origin,LocalDate.now()) == date)
         val id = UUID.randomUUID().toString()
-        sql.execSQL("INSERT INTO task(id,day,title,origin) VALUES(?,?,?,?)",
-            arrayOf(id,date.toString(),seal(id,title.trim()),origin?.toString()))
+        sql.execSQL("INSERT INTO task(id,day,title,origin,deadline) VALUES(?,?,?,?,?)",
+            arrayOf(id,date.toString(),seal(id,title.trim()),origin?.toString(),deadline))
     }
 
     fun importInvitation(invitation: String, title: String, day: LocalDate): Boolean =
@@ -228,9 +232,9 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         trashTask(task, true)
     }
 
-    fun rename(task: LocalTask, title: String) {
+    fun rename(task: LocalTask, title: String, deadline: Long? = task.deadline) {
         require(title.isNotBlank())
-        sql.execSQL("UPDATE task SET title=? WHERE id=? AND removed IS NULL",arrayOf(seal(task.id,title.trim()),task.id))
+        sql.execSQL("UPDATE task SET title=?,deadline=? WHERE id=? AND removed IS NULL",arrayOf(seal(task.id,title.trim()),deadline,task.id))
     }
 
     fun checkTask(task: LocalTask, done: Boolean) {

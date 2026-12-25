@@ -553,3 +553,88 @@ async fn conditional(db: &PgPool, token: &str, tag: Option<&str>, status: u16) -
     }
     result
 }
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn notices_read_scope_and_state() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    super::init(&db).await.unwrap();
+    let register =
+        |username: &str| Some(json!({"username":username,"password":"fixture-password-A"}));
+    let me = call(&db, "auth/register", register("readera"), "", 200).await;
+    let other = call(&db, "auth/register", register("readerb"), "", 200).await;
+    let token = me["token"].as_str().unwrap();
+    let stranger = other["token"].as_str().unwrap();
+    let id:String=sqlx::query_scalar("WITH n AS (INSERT INTO management.notice(actor,title,body,audience)
+ VALUES('test','title','text',jsonb_build_object('mode','all')) RETURNING id)
+ INSERT INTO management.notice_recipient(notice,account) SELECT id,$1 FROM n RETURNING notice::text")
+ .bind(sqlx::query_scalar::<_,i64>("SELECT id FROM app_account WHERE username='readera'").fetch_one(&db).await.unwrap())
+ .fetch_one(&db).await.unwrap();
+    // 好物互动仅本人可见，服务端不得返回评论原文。
+    sqlx::raw_sql("INSERT INTO sharing.temporary_access(account_id,school,expires_at)
+        SELECT id,'hitwh',now()+interval '1 hour' FROM app_account WHERE username IN ('readera','readerb');
+      INSERT INTO sharing.member(account) SELECT id FROM app_account WHERE username IN ('readera','readerb');
+      WITH p AS (INSERT INTO sharing.post(school,author,tab,category,title,cents,price_type,link,place,body,tried)
+       SELECT 'hitwh',id,'goods','test','title',1,'item','','','',true FROM app_account WHERE username='readera' RETURNING id)
+      INSERT INTO sharing.comment(post,author,body) SELECT p.id,a.id,'fixture-private' FROM p,app_account a WHERE a.username='readerb';")
+      .execute(&db).await.unwrap();
+    let path = "notices";
+    assert_eq!(
+        call(&db, path, None, token, 200).await["activities"][0]["type"],
+        "share"
+    );
+    assert_eq!(
+        call(&db, path, None, stranger, 200).await["activities"],
+        json!([])
+    );
+    call(&db, path, None, "", 401).await;
+    assert_eq!(
+        call(&db, path, None, stranger, 200).await["items"],
+        json!([])
+    );
+    let send = |action: &str| Some(json!({"ids":[id],"action":action}));
+    call(&db, "notices/state", send("read"), stranger, 200).await;
+    call(&db, "notices/state", send("delivered"), token, 200).await;
+    assert_eq!(
+        call(&db, path, None, token, 200).await["items"][0]["read"],
+        false
+    );
+    call(&db, "notices/state", send("read"), token, 200).await;
+    assert_eq!(
+        call(&db, path, None, token, 200).await["items"][0]["read"],
+        true
+    );
+    call(&db, "notices/state", send("delete"), token, 200).await;
+    assert_eq!(
+        call(&db, path, None, token, 200).await["items"][0]["body"],
+        ""
+    );
+    call(
+        &db,
+        "notices/state",
+        Some(json!({"ids":[],"action":"targeting-off"})),
+        token,
+        200,
+    )
+    .await;
+    assert_eq!(call(&db, path, None, token, 200).await["targeting"], false);
+    for action in ["favorite", "delete", "read"] {
+        call(
+            &db,
+            "message-states",
+            Some(json!({"keys":["a".repeat(64)],"action":action})),
+            token,
+            200,
+        )
+        .await;
+    }
+    let states = call(&db, "message-states", None, token, 200).await;
+    assert_eq!(states["items"][0]["deleted"], true);
+    assert_eq!(states["items"][0]["favorite"], false);
+    assert_eq!(
+        call(&db, "message-states", None, stranger, 200).await["items"],
+        json!([])
+    );
+}

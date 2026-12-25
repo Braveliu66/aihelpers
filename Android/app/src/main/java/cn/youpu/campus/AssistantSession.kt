@@ -10,6 +10,7 @@ import java.util.UUID
 
 // 绑定有谱账号和当前 ViewModel，离开聊天页面可以继续收取回复，切号立即失效。
 internal class AssistantSession(context: Context, private val journal: JournalSession) {
+    private val application = context.applicationContext as android.app.Application
     val guest = journal.owner == GUEST
     val library = AgentLibrary(context,journal.owner)
     val ledger = ModelLedger(context,journal.owner)
@@ -65,13 +66,15 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
         current = ChatThread(false)
     }
 
-    private fun launch(block: suspend () -> Unit) {
+    private fun launch(task:String?=null,block: suspend () -> Unit) {
         if (busy || !scope.isActive) return
         busy = true
         error = ""
         scope.launch {
+            var success=false
             try {
                 block()
+                success=true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ModelError) {
@@ -81,6 +84,13 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
             } finally {
                 busy = false
                 pending = ""
+                if (task!=null && isActive && !guest) {
+                    val label = if(success) "已完成" else "未完成"
+                    val owner = journal.owner
+                    postMessage(application,owner,AppMessage("assistant:"+UUID.randomUUID(),"ai",
+                        "$task$label","打开有谱查看，未自动重复请求。",if(task=="AI 规划") "目标与规划" else "聊一聊"),
+                        quiet=messageForeground==(owner to "assistant") || messageForeground==(owner to "goals"))
+                }
             }
         }
     }
@@ -198,7 +208,7 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
         }
     }
 
-    fun plan(text: String, goalId: String?) = launch {
+    fun plan(text: String, goalId: String?) = launch("AI 规划") {
         val api = policy.deep ?: config ?: throw ModelError("请先设置规划模型。")
         val today = LocalDate.now(beijing)
         val prompt = "今天是$today。只输出 1 至 20 项 JSON 数组，每项只有 title 和 day（yyyy-MM-dd）。" +
@@ -222,7 +232,7 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
         if (question.isBlank() || busy || !ready) return
         val selected = mode
         val thread = current
-        launch {
+        launch("AI 对话") {
             mode = Thinking.AUTO
             pending = question
             input = ""

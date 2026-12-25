@@ -76,6 +76,7 @@ class FocusActivity : ComponentActivity() {
         var immersive by rememberSaveable { mutableStateOf(false) }
         var restart by remember { mutableStateOf<String?>(null) }
         val canSee = state.canSee
+        if (canSee) ObserveUsage(state.owner, page)
         val active = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
         val view = LocalView.current
         val awake = active && t.running && t.phase == Phase.FOCUS && t.prefs.awake
