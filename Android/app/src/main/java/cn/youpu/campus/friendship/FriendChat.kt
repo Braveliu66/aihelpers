@@ -1,0 +1,220 @@
+package cn.youpu.campus
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.*
+import java.util.UUID
+
+@Composable
+internal fun FriendList(vm: FriendshipViewModel, open: (String)->Unit) {
+    val updates by vm.updates.collectAsState()
+    var items by remember { mutableStateOf<List<JSONObject>?>(null) }
+    LaunchedEffect(updates) {
+        try { items = vm.repo.request("conversations").rows("items") }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { items = null; vm.error = friendError(e) }
+    }
+    if (items?.isEmpty() == true) FriendPanel {
+        FriendTitle("慢慢认识一个人")
+        FriendHint("双方都点「想认识」后，聊天会出现在这里。")
+    }
+    items?.forEach { item ->
+        FriendPanel {
+            FriendIdentity(item.obj("peer"))
+            val tags = buildList {
+                if (item.field("friendship") == "accepted") add("好友")
+                if (item.field("partner") == "accepted") add("长期搭子")
+            }
+            if (tags.isNotEmpty()) FriendHint(tags.joinToString(" · "))
+            FriendLink("进入聊天 · ${item.optInt("unread")} 条未读") { open(item.getString("id")) }
+        }
+    }
+}
+
+@Composable
+internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: JournalSession, leave: ()->Unit) {
+    val updates by vm.updates.collectAsState()
+    var revision by remember { mutableIntStateOf(0) }
+    var conversation by remember { mutableStateOf<JSONObject?>(null) }
+    var messages by remember { mutableStateOf(listOf<MarketMessage>()) }
+    var text by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<String?>(null) }
+    var edit by remember { mutableStateOf<JSONObject?>(null) }
+    var close by remember { mutableStateOf(false) }
+    DisposableEffect(thread) {
+        vm.inThread = thread
+        onDispose { vm.inThread = null }
+    }
+    LaunchedEffect(thread,updates,revision) {
+        try {
+            val item = vm.repo.request("conversations").rows("items").find { it.field("id") == thread }
+            conversation = item
+            if (item == null) { vm.error = "会话已结束。"; return@LaunchedEffect }
+            pending = vm.repo.unsent(thread)
+            messages = vm.repo.history(thread)
+            if (vm.visible && item.optInt("unread") > 0) messages.lastOrNull { !it.mine && it.clientId.isNotBlank() }?.let {
+                vm.repo.request("relationships/$thread","PUT",friendJson("action" to "read","lastId" to it.id))
+                vm.refresh()
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (e is ApiError && e.status in setOf(401,403,404)) conversation = null
+            vm.error = friendError(e)
+        }
+    }
+    val c = conversation ?: return
+    val peer = c.getJSONObject("peer")
+    val activities = c.rows("commonActivities").associate { it.getString("id") to it.getString("name") }
+    FriendPanel {
+        FriendIdentity(peer)
+        if (c.field("weeklyAnswer").isNotBlank()) {
+            FriendHint(c.field("weeklyQuestion"))
+            Text(c.field("weeklyAnswer"))
+        }
+        c.strings("reasons").firstOrNull()?.let { FriendHint("从这里聊起 · $it") }
+        if (activities.isNotEmpty()) OutlinedButton({ edit = JSONObject() }) { Text("邀请一起活动") }
+    }
+    c.rows("invitations").forEach { invite -> key(invite.getString("id")) {
+        InvitationCard(vm,invite,activities[invite.field("activity")].orEmpty(),journal,
+            { edit = invite },{ revision++ })
+    } }
+    edit?.let { invite ->
+        InvitationEditor(vm,thread,activities,invite) { edit = null; revision++ }
+    }
+    FriendPanel {
+        FriendHint("聊天仅保存在本机，未收取正文最多中转 72 小时。")
+        val scroll = rememberScrollState()
+        Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(scroll),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            messages.forEach { message ->
+                Column(Modifier.align(if (message.mine) Alignment.End else Alignment.Start)
+                    .background(if (message.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        RoundedCornerShape(14.dp)).padding(10.dp)) {
+                    Text(message.text)
+                    FriendHint(friendDate(message.at))
+                }
+            }
+        }
+        LaunchedEffect(messages.size) { scroll.scrollTo(scroll.maxValue) }
+        val draft = pending
+        if (draft == null) FriendInput("消息",text,1000) { text = it }
+        else {
+            Text("上次发送结果未确认 · $draft")
+            TextButton({ vm.execute { vm.repo.discard(thread); pending = null; text = "" } }) { Text("放弃重试") }
+        }
+        val outgoing = draft ?: text.trim()
+        Button({ vm.execute {
+            try {
+                vm.repo.send(thread,outgoing)
+                if (text.trim() == outgoing) text = ""
+            } finally { revision++ }
+        } },enabled = !vm.busy && outgoing.isNotBlank()) { Text(if (draft == null) "发送" else "按原编号重试") }
+    }
+    FriendPanel {
+        FriendTitle("保持联系")
+        mapOf("friendship" to "好友","partner" to "长期搭子").forEach { (kind,label) ->
+            fun request(action: String) = vm.execute {
+                vm.repo.request("relationships/$thread","PUT",friendJson("action" to action,"kind" to kind))
+                revision++
+            }
+            when(c.field(kind)) {
+                "sent" -> FriendHint("等待对方接受$label 申请")
+                "accepted" -> Text("已成为$label")
+                "received" -> Row {
+                    TextButton({ request("accept") }) { Text("接受$label 申请") }
+                    TextButton({ request("decline") }) { Text("拒绝") }
+                }
+                else -> TextButton({ request("request") }) { Text("申请成为$label") }
+            }
+        }
+        TextButton({ close = true }) { Text("解除关系并结束聊天") }
+    }
+    if (close) AlertDialog(onDismissRequest = { close = false },text = { Text("结束与对方的所有关系？之后无法继续发送消息。") },
+        confirmButton = { Button({ vm.execute {
+            vm.repo.request("relationships/$thread","PUT",friendJson("action" to "close")); leave()
+        } }) { Text("结束") } }, dismissButton = { TextButton({ close = false }) { Text("取消") } })
+    FriendSafety(vm,peer.getString("id"),thread,leave)
+}
+
+@Composable
+private fun InvitationCard(vm: FriendshipViewModel, invite: JSONObject, name: String, journal: JournalSession, edit: ()->Unit, refresh: ()->Unit) {
+    val id = invite.getString("id")
+    val at = invite.getLong("at")
+    val end = invite.getLong("end")
+    val place = invite.getString("place")
+    val time = friendDate(at) + " — " + friendDate(end)
+    fun respond(action: String) = vm.execute {
+        vm.repo.request("invitations/$id","PUT",friendJson("revision" to invite.getInt("revision"),"action" to action))
+        refresh()
+    }
+    FriendPanel {
+        FriendTitle("活动邀约 · $name")
+        Text("$time · $place")
+        when (invite.getString("state")) {
+            "accepted" -> {
+                Text("双方已确认")
+                var label by remember(invite.optInt("revision")) { mutableStateOf("添加到我的待办") }
+                if (end > System.currentTimeMillis()) OutlinedButton({
+                    journal.write({
+                        importInvitation(id,"$name · $time · $place",Instant.ofEpochMilli(at).atZone(campusZone).toLocalDate())
+                    }) { label = if (it) "已加入待办" else "已添加过，请在待办中核对时间" }
+                },enabled = !journal.writing) { Text(label) }
+            }
+            "declined" -> FriendHint("已拒绝")
+            else -> if (at <= System.currentTimeMillis()) FriendHint("邀约已过期") else if (invite.optBoolean("mine")) {
+                FriendHint("等待对方确认")
+            } else Row {
+                TextButton({ respond("decline") }) { Text("拒绝") }
+                Button({ respond("accept") }) { Text("接受") }
+            }
+        }
+        if (at > System.currentTimeMillis() && invite.field("state") != "declined") TextButton(edit) { Text("修改后重新确认") }
+    }
+}
+
+internal fun inviteMillis(date: String, time: String) = runCatching {
+    LocalDateTime.parse("${date}T$time").atZone(campusZone).toInstant().toEpochMilli()
+}.getOrNull()
+
+@Composable
+private fun InvitationEditor(vm: FriendshipViewModel, thread: String, names: Map<String,String>, invite: JSONObject, done: ()->Unit) {
+    val editing = invite.has("id")
+    val id = remember { if (editing) invite.getString("id") else UUID.randomUUID().toString() }
+    val day = LocalDate.now(campusZone).plusDays(1)
+    var date by remember { mutableStateOf(if (editing) friendDate(invite.getLong("at"),"yyyy-MM-dd") else day.toString()) }
+    var begin by remember { mutableStateOf(if (editing) friendDate(invite.getLong("at"),"HH:mm") else "15:00") }
+    var finish by remember { mutableStateOf(if (editing) friendDate(invite.getLong("end"),"HH:mm") else "16:30") }
+    var place by remember { mutableStateOf(invite.field("place")) }
+    var activity by remember { mutableStateOf(invite.field("activity",names.keys.firstOrNull().orEmpty())) }
+    val at = inviteMillis(date,begin) ?: 0
+    val end = inviteMillis(date,finish) ?: 0
+    val valid = activity.isNotBlank() && at > System.currentTimeMillis() && end > at && place.isNotBlank()
+    AlertDialog(onDismissRequest = done,title = { FriendTitle("活动邀约") },text = {
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (editing) Text(names[activity].orEmpty()) else FriendChips(names,listOf(activity)) { activity = it }
+            FriendInput("北京日期 YYYY-MM-DD",date,10) { date = it }
+            FriendInput("开始 HH:mm",begin,5) { begin = it }
+            FriendInput("结束 HH:mm",finish,5) { finish = it }
+            FriendInput("建议校内公共场所",place,100) { place = it }
+            FriendHint("请填写未来的同日时段。修改需对方再次确认，已添加的待办需手动调整。")
+        }
+    },confirmButton = {
+        Button({ vm.execute {
+            val body = friendJson("at" to at,"end" to end,"place" to place.trim())
+            if (editing) vm.repo.request("invitations/$id","PUT",body.put("revision",invite.getInt("revision")).put("action","edit"))
+            else vm.repo.request("invitations","POST",body.put("id",id).put("thread",thread).put("activity",activity))
+            done()
+        } },enabled = !vm.busy && valid) { Text("发送邀约") }
+    },dismissButton = { TextButton(done) { Text("取消") } })
+}

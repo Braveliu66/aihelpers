@@ -26,7 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-private fun ContentResolver.image(uri: Uri): Bitmap {
+internal fun ContentResolver.readScaledPhoto(uri: Uri): Bitmap {
     if (Build.VERSION.SDK_INT >= 28) {
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(this, uri)) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -57,7 +57,7 @@ private fun ContentResolver.image(uri: Uri): Bitmap {
 
 // Encode pixels only. Never upload the original container, EXIF location, or picker URI.
 internal suspend fun encodeSharePhoto(resolver: ContentResolver, uri: Uri) = withContext(Dispatchers.IO) {
-    val bitmap = resolver.image(uri)
+    val bitmap = resolver.readScaledPhoto(uri)
     try {
         val bytes = ByteArrayOutputStream()
         for (quality in listOf(86, 72, 55, 38, 20)) {

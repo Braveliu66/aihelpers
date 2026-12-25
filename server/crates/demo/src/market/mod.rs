@@ -1,6 +1,6 @@
 mod chat;
 mod listings;
-mod relay;
+pub(crate) mod relay;
 #[cfg(test)]
 mod tests;
 
@@ -47,8 +47,8 @@ pub async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
 
 #[derive(Clone)]
 pub struct Market {
-    db: PgPool,
-    relays: relay::Relays,
+    pub(crate) db: PgPool,
+    pub(crate) relays: relay::Relays,
 }
 
 impl Market {

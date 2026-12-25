@@ -10,6 +10,7 @@ pub mod mobile;
 pub mod rooms;
 pub mod scheduler;
 pub mod sync;
+pub mod verification;
 pub mod worker;
 
 use scraper::{Html, Selector};

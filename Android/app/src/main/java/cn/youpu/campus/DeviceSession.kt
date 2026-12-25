@@ -121,6 +121,8 @@ internal class DeviceSession(private val app: Application) {
         assertActive(owner)
         return response
     }
+
+    suspend fun friendEvents(owner: String, after: Long) = api.friendEvents(after, session(owner).token)
 }
 
 internal suspend fun dailyRequest(

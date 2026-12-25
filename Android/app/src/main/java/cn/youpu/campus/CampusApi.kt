@@ -34,7 +34,7 @@ class CampusApi(private val assets: AssetManager) {
         try {
             connection.sslSocketFactory = tls
             connection.connectTimeout = 5000
-            connection.readTimeout = 10000
+            connection.readTimeout = if (path == "friendship/portrait/generate") 60000 else 10000
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
             connection.instanceFollowRedirects = false
             connection.useCaches = false
@@ -55,6 +55,18 @@ class CampusApi(private val assets: AssetManager) {
 
     internal suspend fun authenticated(path: String, method: String, body: JSONObject?, token: String) =
         JSONObject(raw(path, body, token, method))
+
+    // 每个 data 帧只是增量提示。正文与游标统一走已鉴权的补查接口。
+    internal fun friendEvents(after: Long, token: String) =
+        (URL("https://$host:18765/api/v1/friendship/events?after=$after").openConnection() as HttpsURLConnection).apply {
+            sslSocketFactory = tls
+            instanceFollowRedirects = false
+            useCaches = false
+            connectTimeout = 5000
+            readTimeout = 45000
+            setRequestProperty("Accept", "text/event-stream")
+            setRequestProperty("Authorization", "Bearer $token")
+        }
 
     suspend fun startSchool(login: SchoolLogin): String =
         request("school/login", JSONObject().put("student", login.student).put("deviceKey", login.deviceKey)).getString("token")

@@ -1,10 +1,12 @@
 # 本地路由压测，不读取开发库，不运行教务采集器。
-param([switch]$Campus)
+param([switch]$Campus, [switch]$Friendship, [ValidateSet(100, 1000, 10000)][int]$MatchN=1000)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+if ($Campus -and $Friendship) { throw 'Run one workload at a time.' }
 Push-Location (Join-Path $PSScriptRoot '..')
 $oldDb = $env:DATABASE_URL
 $oldPassword = $env:POSTGRES_PASSWORD
+$oldMatchN = $env:YOUPU_MATCH_N
 $name = 'youpu-load-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
 $started = $false
 try {
@@ -20,13 +22,17 @@ try {
         Start-Sleep -Seconds 1
     }
     if ($ready -notmatch 'accepting connections') { throw 'aihelper_load unavailable' }
-    $case = if ($Campus) { 'load::campus_load' } else { 'load::academic_load' }
+    $case = if ($Friendship) {
+        $env:YOUPU_MATCH_N = $MatchN
+        'friendship::load::weekly'
+    } elseif ($Campus) { 'load::campus_load' } else { 'load::academic_load' }
     cargo test --locked --manifest-path server/Cargo.toml -p youpu-demo $case -- --ignored --nocapture |
         Where-Object { $_ -notmatch '^GET /api/' }
     docker stats --no-stream --format 'Container memory at finish {{.MemUsage}}' $name
 } finally {
     $env:DATABASE_URL = $oldDb
     $env:POSTGRES_PASSWORD = $oldPassword
+    $env:YOUPU_MATCH_N = $oldMatchN
     if ($started) { docker stop $name | Out-Null }
     Pop-Location
 }

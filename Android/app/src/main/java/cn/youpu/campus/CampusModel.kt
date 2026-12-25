@@ -324,6 +324,14 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() = run { account?.let { loadProfile(it) } }
 
+    // 仅定位已有的专属浏览器会话。补验不调用登录、密码提交或课表同步。
+    internal suspend fun verificationSession(owner: String): Pair<String, String>? {
+        if (reader != owner || !academic) return null
+        val login = vault.load() ?: return null
+        if (reader != owner || account?.matchesSchool(login.student) != true) return null
+        return login.student to login.deviceKey
+    }
+
     fun logout() {
         val owner = reader ?: return leaveSchool()
         val token = schoolToken

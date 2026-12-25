@@ -131,6 +131,12 @@ pub async fn init(db: &PgPool) -> Result<()> {
         sqlx::raw_sql(include_str!("../../../migrations/017_experience_access.sql"))
             .execute(&mut *tx).await.map_err(|_| "experience_access_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('academic.enrollment_verification') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/018_student_verification.sql"))
+            .execute(&mut *tx).await.map_err(|_| "enrollment_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 
