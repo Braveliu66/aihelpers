@@ -114,8 +114,10 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             } catch (_: ActivityNotFoundException) {
                 Toast.makeText(context, "未找到可打开链接的应用", Toast.LENGTH_SHORT).show()
             }
-            "校园资讯", "校招信息" -> if (guest) dialog = "登录后查看" else
+            "校园资讯", "校招信息" -> if (guest || model.preview) dialog = "本校学生专享" else {
+                model.campusDenied = false
                 site = if (name == "校园资讯") "today" else "employment"
+            }
             else -> dialog = name
         }
     }
@@ -184,6 +186,10 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         return
     }
     if (site.isNotEmpty() && site != "daily" && site != "market" && !guest) {
+        if (model.campusDenied) {
+            LaunchedEffect(Unit) { site = ""; dialog = "本校学生专享" }
+            return
+        }
         key(model.reader, site) { FeedScreen(model, site) { site = "" } }
         return
     }
@@ -251,7 +257,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     "闲置集市" -> Text("请先登录有谱或教务账号。未绑定教务的账号也可以在同城购买。")
                     "好物分享" -> Text("好物分享仅限本校同学，请使用已关联学校的有谱账号登录。")
                     "经验分享" -> Text("经验分享仅限本校同学，请使用已核验学校身份的账号登录。")
-                    "登录后查看" -> Text("登录有谱后即可查看 AI 日报、校园资讯和校招信息。")
+                    "登录后查看" -> Text("登录有谱后即可查看 AI 日报。")
+                    "本校学生专享" -> Text("仅限本校学生查看，请先关联教务身份。可使用哈工大（威海）教务账号或已绑定的有谱账号登录。")
                     "搜索功能" -> {
                         OutlinedTextField(query, { query = it }, placeholder = { Text("搜索校园功能") }, singleLine = true)
                         val results = tools.filter { it.first.contains(query.trim()) }
@@ -272,6 +279,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     "教务登录" -> Text("请先使用教务账号登录，再查看教务数据。")
                     "应用设置", "隐私与安全", "数据与同步" -> {
                         if (dialog == "数据与同步") {
+                            CacheSettings(model.getApplication())
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
                             if (journal.canExport) OutlinedButton({ dialog = "个人资料明文导出" }) {
                                 Text("个人资料明文导出")
                             } else Text("登录后可导出本机保存的个人资料。")
@@ -286,15 +295,17 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         },
         confirmButton = {
             TextButton({
-                dialog = ""
+                dialog = if (dialog == "本校学生专享") {
+                    if (guest || model.preview) "返回登录" else "退出登录"
+                } else ""
                 if (exiting) when {
                     guest -> leaveGuest()
                     model.preview -> model.leavePreview()
                     else -> model.logout()
                 }
-            }) { Text(if (exiting) "确认退出" else "知道了") }
+            }) { Text(if (exiting) "确认退出" else if (dialog == "本校学生专享") "切换到教务登录" else "知道了") }
         },
-        dismissButton = { if (exiting) TextButton({ dialog = "" }) { Text("取消") } })
+        dismissButton = { if (exiting || dialog == "本校学生专享") TextButton({ dialog = "" }) { Text("取消") } })
 }
 
 @Composable

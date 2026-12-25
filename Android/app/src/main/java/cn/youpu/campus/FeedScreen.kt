@@ -35,7 +35,8 @@ private val feedShape = RoundedCornerShape(18.dp)
 private fun message(e: Exception): String {
     if (e is CancellationException) throw e
     return when ((e as? ApiError)?.status) {
-        401, 403 -> "请登录或重新验证账号"
+        401 -> "请登录或重新验证账号"
+        403 -> "仅限本校学生查看，请先关联教务身份"
         404 -> "这条信息已失效或不再公开"
         400 -> "请检查日期或筛选条件"
         else -> "暂时无法加载，请检查网络后重试"

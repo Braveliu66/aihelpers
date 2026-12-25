@@ -29,13 +29,17 @@ class SchoolVault(context: Context, scope: String = "hitwh") {
     suspend fun forget() = data.forget()
 }
 
-internal class EncryptedFile(context: Context, scope: String) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "$scope.login"))
+internal class EncryptedFile(context: Context, scope: String, private val cacheEntry: File? = null) {
+    private val file = AtomicFile(cacheEntry ?: File(context.noBackupFilesDir, "$scope.login"))
     private val alias = "youpu.$scope.v1"
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun key() = store().getKey(alias, null) as? SecretKey
 
     suspend fun save(data: JSONObject) = withContext(Dispatchers.IO) {
+        write(data.toString().toByteArray())
+    }
+
+    suspend fun write(bytes: ByteArray) = withContext(Dispatchers.IO) {
         val secret = key() ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -44,7 +48,8 @@ internal class EncryptedFile(context: Context, scope: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secret)
         check(cipher.iv.size == 12)
-        val encrypted = cipher.doFinal(data.toString().toByteArray())
+        cacheEntry?.let { cipher.updateAAD(it.name.toByteArray()) }
+        val encrypted = cipher.doFinal(bytes)
         val out = file.startWrite()
         try {
             out.write(cipher.iv)
@@ -57,11 +62,16 @@ internal class EncryptedFile(context: Context, scope: String) {
     }
 
     suspend fun load(): JSONObject? = withContext(Dispatchers.IO) {
+        read()?.let { JSONObject(it.decodeToString()) }
+    }
+
+    suspend fun read(): ByteArray? = withContext(Dispatchers.IO) {
         if (!file.baseFile.exists()) return@withContext null
         val bytes = file.readFully()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, requireNotNull(key()), GCMParameterSpec(128, bytes, 0, 12))
-        JSONObject(String(cipher.doFinal(bytes,12,bytes.size-12),Charsets.UTF_8))
+        cacheEntry?.let { cipher.updateAAD(it.name.toByteArray()) }
+        cipher.doFinal(bytes,12,bytes.size-12)
     }
 
     suspend fun forget() = withContext(Dispatchers.IO) {

@@ -32,6 +32,10 @@ class Account(
     }
 }
 
+internal fun requireCampusBinding(status: JSONObject) {
+    if (status.opt("bound") != true) throw ApiError(403)
+}
+
 internal fun canExchange(stage: String, verified: Boolean) =
     stage == "ready" || (verified && (stage == "schedule_failed" || stage == "portal"))
 
@@ -64,6 +68,7 @@ internal class DeviceSession(private val app: Application) {
     }
 
     suspend fun remove(owner: String): Account? = lock.withLock {
+        ContentCache.clear(app, owner)
         val file = vault(owner)
         val previous = try { file.load() } finally { file.forget() }
         previous?.let { Account.parse(it, it.getString("owner")) }?.takeIf { it.owner == owner }
@@ -110,13 +115,50 @@ internal class DeviceSession(private val app: Application) {
         }
     }
 
-    suspend fun request(owner: String, path: String, method: String = "GET", body: JSONObject? = null) =
-        authorized(owner) { api.authenticated(path, method, body, it) }
+    private val photos = PhotoAccess()
+
+    suspend fun picture(owner: String, path: String, thumb: Boolean,
+                        decode: suspend () -> android.graphics.Bitmap): android.graphics.Bitmap {
+        assertActive(owner)
+        val result = if (photos.allows(path)) ContentCache.bitmap(owner, path, thumb, decode) else decode()
+        assertActive(owner)
+        return result
+    }
+
+    suspend fun request(owner: String, path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
+        val module = contentModule(path)
+        val image = photos.allows(path)
+        try {
+            if (method != "GET" || (module == null && !image))
+                return authorized(owner) { api.authenticated(path, method, body, it) }
+            assertActive(owner)
+            val result = ContentCache.read(app, owner, path, image) { cached, received ->
+                authorized(owner) { token ->
+                    // 兼容仍对普通会话开放校园栏目的旧服务。只查绑定，不发起在读核验。
+                    if (module == "campus") requireCampusBinding(
+                        api.authenticated("school/profile/verification", "GET", null, token)
+                    )
+                    api.content(path, token, cached, received)
+                }
+            }
+            assertActive(owner)
+            if (!image) photos.remember(path, result)
+            return result
+        } catch (e: ApiError) {
+            if (e.status == 404) photos.reset()
+            if (e.status == 401 || e.status == 403) {
+                photos.reset()
+                if (e.status == 401) ContentCache.clear(app, owner)
+                else if (module != null || image) ContentCache.clear(app, owner, path.substringBefore('?').substringBefore('/'))
+            }
+            throw e
+        }
+    }
 
     suspend fun schoolData(owner: String, section: String) =
         authorized(owner) { api.schoolData(section, it) }
 
-    private suspend fun authorized(owner: String, send: suspend (String) -> JSONObject): JSONObject {
+    private suspend fun <T> authorized(owner: String, send: suspend (String) -> T): T {
         val before = session(owner)
         val response = try {
             send(before.token)

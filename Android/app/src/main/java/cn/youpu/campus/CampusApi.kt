@@ -15,11 +15,13 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
         JSONObject(raw(path, body, token))
 
     private suspend fun raw(path: String, body: JSONObject? = null, token: String? = null,
-                            method: String = if (body == null) "GET" else "POST") = withContext(Dispatchers.IO) {
+                            method: String = if (body == null) "GET" else "POST",
+                            cached: ContentPage? = null, received: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         val connection = transport.open(path)
         try {
             connection.readTimeout = if (path == "friendship/portrait/generate") 60000 else 10000
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
+            cached?.let { connection.setRequestProperty("If-None-Match", it.tag) }
             connection.requestMethod = method
             if (body != null) {
                 connection.doOutput = true
@@ -28,12 +30,17 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
                 connection.setFixedLengthStreamingMode(payload.size)
                 connection.outputStream.use { it.write(payload) }
             }
+            if (connection.responseCode == 304 && cached != null) return@withContext cached.body
             if (connection.responseCode !in 200..299) throw ApiError(connection.responseCode)
+            connection.getHeaderField("ETag")?.let(received)
             connection.inputStream.bufferedReader().use { it.readText() }.ifBlank { "{}" }
         } finally {
             connection.disconnect()
         }
     }
+
+    internal suspend fun content(path: String, token: String, cached: ContentPage?, received: (String) -> Unit) =
+        raw(path, token = token, cached = cached, received = received)
 
     internal suspend fun authenticated(path: String, method: String, body: JSONObject?, token: String) =
         JSONObject(raw(path, body, token, method))

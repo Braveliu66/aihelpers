@@ -232,8 +232,10 @@ private fun ExperiencePicture(b:ExperienceBoard,id:String,local:Boolean=false) {
     var failed by remember(id) { mutableStateOf(false) }
     val picture by produceState<android.graphics.Bitmap?>(null,id,local) {
         try {
-            val jpeg=if(id.length>36) id else b.store.image(id,local)
-            value=withContext(Dispatchers.Default){decodeSharePhoto(jpeg,false)}
+            value = if (!local && id.length <= 36) b.store.picture(id) else {
+                val jpeg = if (id.length > 36) id else b.store.image(id, true)
+                withContext(Dispatchers.Default) { decodeSharePhoto(jpeg, false) }
+            }
         } catch(e:CancellationException){ throw e } catch(_:Exception){failed=true}
     }
     picture?.let { Image(it.asImageBitmap(),"配图",Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height)) }

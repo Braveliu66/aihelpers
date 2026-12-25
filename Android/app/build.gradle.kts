@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 37
         buildConfigField("int", "API_PORT", "18765")
-        versionCode = 16
-        versionName = "0.16-dev"
+        versionCode = 17
+        versionName = "0.17-dev"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
         buildConfigField("boolean", "PAIRED_API", "false")
         manifestPlaceholders["appName"] = "有谱"

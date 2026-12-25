@@ -541,6 +541,7 @@ paths:
       security: [{session: []}]
       description: 当前本校身份可见的已发布内容。开发库可按普通账号 ID 单独限时授权经验分享，不含学院、教务或其他模块。每页 20 条。传 id 时返回完整正文和讨论。本人 posts 或 draft 模式优先返回审核稿，普通读者不会读到待审稿。
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: query, name: id, schema: {type: string, format: uuid}}
         - {in: query, name: kind, schema: {type: string, enum: [story, help]}}
         - {in: query, name: mine, schema: {type: string, enum: [posts, draft, answers, favorites]}}
@@ -551,7 +552,9 @@ paths:
         - {in: query, name: status, schema: {type: string, enum: [open, solved]}}
         - {in: query, name: offset, schema: {type: integer, minimum: 0}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 经验或求助，时间单位为 Unix 秒
           content:
             application/json:
@@ -612,8 +615,12 @@ paths:
     get:
       operationId: experienceProfile
       security: [{session: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 使用本地已核验身份，不访问教务。仅返回本人通知与转换进度。
           content:
             application/json:
@@ -647,9 +654,12 @@ paths:
       operationId: marketItems
       security: [{session: []}]
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: query, name: scope, required: true, schema: {type: string, enum: [campus, city, mine, favorites]}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 仅含有权查看的当前商品，按发布时间倒序，首期客户端筛选
           content:
             application/json:
@@ -769,6 +779,7 @@ paths:
       security: [{session: []}]
       description: 只查本人学校，开发环境可按账号单独限时授权好物分享，不包含教务权限。先组合筛选再排序，每页 20 条。分类使用中文全名。金额单位分，含上下界。months 从北京时间当前时刻按自然月回推，省略不限。asc 和 desc 按价格排序。
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: query, name: tab, schema: {type: string, enum: [goods, food]}}
         - {in: query, name: category, schema: {type: string}}
         - {in: query, name: q, schema: {type: string, maxLength: 80}}
@@ -781,6 +792,7 @@ paths:
         - {in: query, name: mine, schema: {type: string, enum: [posts, favorites, likes]}}
         - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200': {$ref: '#/components/responses/ShareList'}
         '400': {description: 参数或内容无效}
         '401': {description: 登录已失效}
@@ -800,7 +812,10 @@ paths:
     get:
       operationId: getShare
       security: [{session: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200': {$ref: '#/components/responses/ShareDetail'}
         '400': {description: 参数或内容无效}
         '401': {description: 登录已失效}
@@ -1025,6 +1040,7 @@ paths:
       description: 按北京时间发布时间倒序返回学期起点前一个自然月至今天的有效记录，发布满六个自然月删除。仅查询数据库，无有效数据时请同时查看栏目状态。
       security: [{session: []}]
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: query, name: site, schema: {type: string, enum: [today, employment]}}
         - {in: query, name: activeOnly, description: 仅过滤已截止或结束的就业网信息，时间不明时保留, schema: {type: boolean, default: false}}
         - {in: query, name: channel, schema: {$ref: '#/components/schemas/CampusChannel'}}
@@ -1037,7 +1053,10 @@ paths:
         - {in: query, name: cursor, description: 上一页 nextCursor, schema: {type: string, format: uuid}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 当前学期校园信息
           content:
             application/json:
@@ -1055,6 +1074,7 @@ paths:
       description: 仅返回符合当前筛选条件的全部标识及版本，供手机本地标记已读。
       security: [{session: []}]
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: query, name: site, schema: {type: string, enum: [today, employment]}}
         - {in: query, name: activeOnly, description: 仅过滤已截止或结束的就业网信息，时间不明时保留, schema: {type: boolean, default: false}}
         - {in: query, name: channel, schema: {$ref: '#/components/schemas/CampusChannel'}}
@@ -1065,7 +1085,10 @@ paths:
         - {in: query, name: from, description: 发布日期起（含）, schema: {type: string, format: date}}
         - {in: query, name: to, description: 发布日期止（含）, schema: {type: string, format: date}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 未分页的版本清单
           content:
             application/json:
@@ -1089,9 +1112,13 @@ paths:
       operationId: getCampusArticle
       security: [{session: []}]
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 获准公开的文章详情。通知公告保留公开正文。其他栏目缺少关键信息时返回可用的公开正文。
           content:
             application/json:
@@ -1109,8 +1136,13 @@ paths:
       operationId: listCampusJobOptions
       description: 打开校招筛选时从校区当前可见的校招信息提取学历和专业选项，按出现次数倒序排列，数据更新后重新打开即生效。专业也可自行输入关键词。
       security: [{session: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 校招学历和专业候选项
           content:
             application/json:
@@ -1125,8 +1157,13 @@ paths:
     get:
       operationId: listCampusSources
       security: [{session: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 校区配置的学期和逐栏状态。失败时仍可能有在有效期内的上次结果。
           content:
             application/json:
@@ -1431,7 +1468,16 @@ paths:
                   ok: {type: boolean, enum: [true]}
         '401': {description: 缺少令牌或格式错误}
 components:
+  headers:
+    ContentTag:
+      description: 当前用户可见响应的版本标识，按账号及完整查询条件隔离。
+      schema: {type: string}
   parameters:
+    ContentVersion:
+      in: header
+      name: If-None-Match
+      description: 可选。仅在保存了对应完整响应时提交上次的 ETag。
+      schema: {type: string}
     ShareId:
       name: id
       in: path
@@ -1971,9 +2017,13 @@ components:
                 maxLength: 128
                 description: 不能全为空白，确认密码仅在手机上校验。
   responses:
+    ContentUnchanged:
+      description: 当前访问仍获授权且内容未变，无响应正文。客户端可复用对应加密副本。
+      headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
     FriendError:
       description: 参数错误、未登录、未核验或无权限、目标不可见、资料或状态冲突、额度不足或服务暂不可用。
     ShareList:
+      headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
       description: 筛选结果
       content:
         application/json:
@@ -1984,6 +2034,7 @@ components:
               items: {type: array, items: {$ref: '#/components/schemas/SharePost'}}
               hasMore: {type: boolean}
     ShareDetail:
+      headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
       description: 分享及评论
       content:
         application/json:
