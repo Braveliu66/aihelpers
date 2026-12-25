@@ -1,0 +1,95 @@
+package cn.youpu.campus
+
+import java.time.LocalDate
+import java.time.LocalDateTime
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CampusToolTest {
+    private val today = LocalDate.of(2026, 12, 21)
+    private val now = LocalDateTime.of(2026,12,21,10,0)
+    private fun record(key: String, data: JSONObject, scope: String = "2026秋") =
+        JSONObject().put("scope",scope).put("key",key).put("checkedAt","2026-12-21T00:00:00Z").put("data",data)
+
+    @Test fun examsPreserveUncertaintyAndLateResultsCannotReplaceTheNextExam() {
+        fun exam(name: String, start: String, end: String) = record(name, JSONObject()
+            .put("课程名称",name).put("考试具体时间","2026年12月21日").put("start",start).put("end",end))
+        val data = JSONObject().put("items",JSONArray().put(exam("早场","8:00","9:00"))
+            .put(exam("待定","","")).put(exam("物理","15:00","17:00")).put(exam("数学","11:00","13:00")))
+        val next = academicAnswer(CampusSource.EXAMS,data,"下一场考试在哪",now,false)
+        assertEquals("数学",next.rows.single().title)
+        assertEquals("2026秋:数学",next.rows.single().watchId)
+        assertTrue("考场待定" in next.rows.single().details)
+        assertTrue("待定" in next.heading)
+        val all = academicAnswer(CampusSource.EXAMS,data,"考试",now,false)
+        assertEquals(listOf("数学","物理","待定"),all.rows.map { it.title })
+        assertTrue("时间待定" in all.rows.last().details)
+    }
+
+    @Test fun hiddenMarksAreNotOfferedAsAttachmentOrInTheHeading() {
+        val scores = JSONObject().put("items",JSONArray().put(record("a",JSONObject().put("course",JSONObject()
+            .put("课程名称","数学").put("总成绩","91").put("最终成绩","95")))))
+        val gpa = JSONObject().put("items",JSONArray().put(record("b",JSONObject().put("average_text","91.0")
+            .put("rank",JSONArray("[5,30]")),"cumulative")))
+        for ((source,data) in listOf(CampusSource.GRADES to scores, CampusSource.GPA to gpa)) {
+            val hidden = academicAnswer(source,data,"",now,true)
+            assertTrue(hidden.rows.isEmpty())
+            assertFalse(hidden.attachable)
+            assertFalse("91" in hidden.heading)
+        }
+        val score = academicAnswer(CampusSource.GRADES,scores,"",now,false).rows.single()
+        assertTrue("95" in score.details && "91" !in score.details)
+        assertEquals("2026秋:a",score.watchId)
+        assertTrue("5 / 30" in academicAnswer(CampusSource.GPA,gpa,"",now,false).rows.single().details)
+    }
+
+    @Test fun roomsRequireValidDatesCurrentTermAndAvailableWholePeriods() {
+        val week = Week(17,"2026秋","",emptyList(),(21..27).map { "12/$it" })
+        val batch = JSONObject().put("term",week.term).put("first_week",17).put("last_week",18)
+            .put("checked_at","2026-12-21T01:00:00Z")
+            .put("rooms",JSONArray("""[{"week":17,"room":"M楼-101","availableMondayToSunday":[["1,2","5,6"],[],[],[],[],[],[]]},
+            {"week":17,"room":"M楼-102","availableMondayToSunday":[["5,6"],[],[],[],[],[],[]]}]"""))
+        fun ask(text: String) = academicAnswer(CampusSource.ROOMS,JSONObject().put("batch",batch),
+            text,now,false,listOf(week),17)
+        assertEquals("M楼-101",ask("今天第1-2节空教室").rows.single().title)
+        assertEquals(2,ask("第5-6节空教室").rows.size)
+        assertTrue(ask("第1-6节空教室").rows.isEmpty())
+        assertTrue(ask("明天的空教室").rows.isEmpty())
+        assertTrue(ask("下周有空教室吗").rows.isEmpty())
+        assertTrue(ask("12月24日空教室").rows.isEmpty())
+        batch.put("checked_at","2026-12-20T01:00:00Z")
+        assertTrue(ask("空教室").rows.isEmpty())
+        batch.put("checked_at","2026-12-21T01:00:00Z")
+        batch.put("term","2026春")
+        assertTrue(ask("空教室").rows.isEmpty())
+        assertTrue(academicAnswer(CampusSource.ROOMS,JSONObject(),"",now,false).rows.isEmpty())
+    }
+
+    @Test fun routeQueriesBeforeChatWithoutConfusingVentingForAnAction() {
+        val cases = mapOf(
+            "我下一场考试在哪里，什么时候考，帮我安排复习" to "EXAMS",
+            "高等数学什么时候考？" to "EXAMS",
+            "帮我查一下专业排名" to "GPA",
+            "我的学分绩是多少？" to "GPA",
+            "帮我查一下本学期绩点" to "GPA",
+            "我高等数学考了多少分" to "GRADES",
+            "明天下午有空教室吗？" to "ROOMS",
+            "帮我找个自习室" to "ROOMS",
+            "我今天有几节课？" to "SCHEDULE",
+            "今天还有哪些待办" to "TASKS",
+            "最近有什么实习机会" to "JOBS",
+            "今天有哪些校园讲座？" to "LECTURES"
+        )
+        for ((prompt, expected) in cases) {
+            val source = parseCampusCommand(prompt,today) as? CampusSource
+            assertEquals(prompt, expected, source?.name)
+            assertTrue(prompt, source in availableSources)
+        }
+        for (prompt in listOf("我成绩不理想，有点难受", "我害怕下一场考试", "考试让我很焦虑", "我想提高绩点",
+            "如何提高我的成绩", "不要查我的考试时间", "我对考试安排很不满意","我担心我的成绩")) {
+            assertNull(prompt,parseCampusCommand(prompt,today))
+        }
+    }
+}

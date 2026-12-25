@@ -29,7 +29,21 @@ private val bubble = RoundedCornerShape(18.dp)
 internal fun AssistantScreen(
     model: CampusModel, journal: JournalSession, s: AssistantSession, settingsFirst: Boolean, back: () -> Unit
 ) {
-    var page by rememberSaveable { mutableStateOf(if (settingsFirst) "settings" else "") }
+    var page by remember { mutableStateOf(if (settingsFirst) "settings" else "") }
+    var library by remember { mutableStateOf(LibraryRequest()) }
+    var title by remember { mutableStateOf("") }
+    var selectedTool by remember { mutableStateOf<CampusSource?>(null) }
+    var planText by remember { mutableStateOf("") }
+    var planRevision by remember { mutableIntStateOf(-1) }
+    var previous by remember { mutableStateOf("") }
+    fun open(next: String) {
+        if (next == "planner") s.proposal = null
+        if (next == "library") s.material = ""
+        previous = page
+        page = next
+    }
+    fun close() { page = if (previous == "hub") "hub" else ""; previous = "" }
+    fun openLibrary(request: LibraryRequest) { library = request; open("library") }
     val colors = MaterialTheme.colorScheme
     BackHandler { if (page.isEmpty() || settingsFirst && page == "settings") back() else page = "" }
     Box(Modifier.fillMaxSize().background(colors.surface)
@@ -43,9 +57,36 @@ internal fun AssistantScreen(
                         TextButton(back) { Text("返回") }
                     }
                 }
-                page == "settings" -> AssistantSettings(s) { if (settingsFirst) back() else page = "" }
+                page == "settings" -> AssistantSettings(s,{ open("costs") }) { if (settingsFirst) back() else close() }
+                page == "costs" -> AgentCosts(s) { if (previous == "settings") { previous = ""; page = "settings" } else close() }
+                page == "hub" -> AgentHub(s,{ page = "" },{ next ->
+                    if (next == "planner") { planText = s.input; planRevision = -1 }
+                    if (next == "goals") title = ""
+                    open(next)
+                },::openLibrary) { selectedTool = it; page = "" }
+                page == "goals" -> AgentPlanScreen(journal,::close,title)
+                page == "insights" -> AgentInsightSettings(model,journal,::close)
+                page == "planner" -> AgentPlanner(model,journal,s,planText,planRevision,::close)
+                page == "library" -> {
+                    var goals by remember { mutableStateOf<Map<String,String>?>(null) }
+                    LaunchedEffect(journal,journal.version) {
+                        journal.attempt { goals = journal.read { agentGoals().associate { it.id to it.title } } }
+                    }
+                    goals?.let { names ->
+                        AgentLibraryPage(s.library,s.chats,names,library,::close,{ text ->
+                            s.material = text
+                            if (s.input.isBlank()) s.input = "按选中的方法继续"
+                            page = ""
+                        },{ selectedTool = it; page = "" },{ s.select(it); page = "" },journal)
+                    } ?: TextButton(::close) { Text("返回 · 正在读取目标") }
+                }
                 page == "history" -> ChatHistory(s) { page = "" }
-                else -> key(s.current.id) { Conversation(model,journal,s,back,{ page = it }) }
+                else -> key(s.current.id) {
+                    Conversation(model,journal,s,back,::open,::openLibrary,
+                        { title = it; open("goals") },
+                        { text,rev -> planText = text; planRevision = rev; open("planner") },
+                        selectedTool,{ selectedTool = null })
+                }
             }
         }
     }
@@ -97,23 +138,29 @@ private fun ConfirmAction(title: String, detail: String, label: String, dismiss:
 }
 
 @Composable
-private fun Conversation(model: CampusModel, journal: JournalSession, s: AssistantSession, back: () -> Unit, page: (String) -> Unit) {
+private fun Conversation(model: CampusModel, journal: JournalSession, s: AssistantSession, back: () -> Unit,
+    page: (String) -> Unit, library: (LibraryRequest) -> Unit, goal: (String) -> Unit,
+    plan: (String,Int) -> Unit, requested: CampusSource?, handled: () -> Unit) {
     val thread = s.current
     val busy = s.busy || journal.writing
     val colors = MaterialTheme.colorScheme
-    var query by remember { mutableStateOf<CampusSource?>(null) }
+    var query by remember { mutableStateOf(requested) }
+    var toolOnly by remember { mutableStateOf(requested != null) }
+    LaunchedEffect(requested) { if (requested != null) handled() }
     var export by remember { mutableStateOf<AddTask?>(null) }
     var schedule by remember { mutableStateOf<CampusItem?>(null) }
     var web by remember { mutableStateOf(false) }
     var searchPreview by remember { mutableStateOf("") }
     var selected by remember(s.local) { mutableStateOf<CampusItem?>(null) }
     var attachPreview by remember { mutableStateOf(false) }
+    var privatePreview by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val local = s.local
     val config = s.config
     val operation = remember(s.input,local) { UUID.randomUUID() }
 
     fun source(value: CampusSource) {
+        toolOnly = false
         if (value in availableSources && (thread.isolated || value !in s.allowed)) query = value
         else s.lookup(model,value)
     }
@@ -121,11 +168,30 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         val question = s.input.trim()
         if (question.isEmpty() || busy) return
         if (web) { searchPreview = question; return }
-        if (selected != null) { attachPreview = true; return }
+        if (selected != null || s.material.isNotBlank()) {
+            if (config == null) page("settings") else attachPreview = true
+            return
+        }
+        val request = libraryRequest(question)
+        val target = goalTitle(question)
+        if (request != null || target != null) {
+            if (thread.isolated) {
+                s.error = "请在普通对话中管理目标、记忆与技能。"
+                return
+            }
+            s.input = ""
+            if (request != null) library(request) else goal(target.orEmpty())
+            return
+        }
         when (val action = parseCampusCommand(question,LocalDate.now(beijing))) {
             is CampusSource -> source(action)
             is AddTask -> if (thread.isolated) export = action else s.add(action,operation)
-            null -> if (config == null) page("settings") else s.send(question,false)
+            null -> when {
+                needsPlan(question) && !thread.isolated -> plan(question,-1)
+                config == null -> page("settings")
+                Regex("成绩|考试|课表|待办|绩点|学分绩|教室").containsMatchIn(question) -> privatePreview = true
+                else -> s.send(question,false)
+            }
         }
     }
     LaunchedEffect(thread.turns.size,local,s.pending,s.error) {
@@ -157,6 +223,12 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                     Text(info.joinToString("  ·  "),color = colors.onSurfaceVariant,fontSize = 12.sp)
                 }
                 turn.answer.sources.forEachIndexed { i, url -> SourceLink("来源 ${i + 1}",url) }
+                if (!thread.isolated && !turn.search && turn == thread.turns.last()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        TextButton({ library(LibraryRequest("memory",turn.answer.text)) },enabled = !busy) { Text("保存为学习方法") }
+                        TextButton({ library(LibraryRequest("skills",turn.answer.text)) },enabled = !busy) { Text("整理为技能") }
+                    }
+                }
             }
             if (local != null) item {
                 Surface(shape = bubble,color = colors.surfaceContainerLow) {
@@ -168,8 +240,15 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                             SelectionContainer { Text(row.title,fontWeight = FontWeight.Medium) }
                             if (row.details.isNotEmpty()) SelectionContainer { Text(row.details,fontSize = 15.sp) }
                             if (row.link.isNotEmpty()) SourceLink("原文",row.link)
-                            Row {
-                                if (row.link.isNotEmpty() && local.attachable) TextButton({
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                if (!thread.isolated && local.attachable && s.source != null) {
+                                    TextButton({
+                                        plan(listOf(s.lookupText.takeIf(::needsPlan) ?: "帮我安排复习或后续行动",row.title,row.details)
+                                            .joinToString("\n"),s.lookupRevision)
+                                    },enabled = !busy) { Text(if (needsPlan(s.lookupText)) "继续规划" else "拟个计划") }
+                                    if (!s.guest) AgentWatchButton(journal,s.source!!,row.title,row.watchId)
+                                }
+                                if (local.attachable && s.source != null) TextButton({
                                     schedule = row
                                 },enabled = !busy && s.input.isBlank()) { Text("加入待办") }
                                 if (config != null && local.attachable) TextButton({
@@ -189,7 +268,8 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (s.error.isNotBlank()) Text(s.error,color = colors.error,fontSize = 14.sp)
         if (selected != null) TextButton({ selected = null }) { Text("一次性资料 · ${selected!!.title.take(16)}   ×") }
-        ChatComposer(s,busy,web,selected != null,{ web = !web },{ page("settings") },::send)
+        if (s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
+        ChatComposer(s,busy,web,selected != null || s.material.isNotEmpty(),{ web = !web },{ page("settings") },::send)
     }
     schedule?.let { row ->
         ChooseTaskDay(row.title,{ schedule = null }) { action ->
@@ -200,7 +280,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     query?.let { value ->
         ConfirmAction("本次查询${value.label}？","仅在当前页面展示，不自动发送给模型，也不存入对话历史。","允许一次",{ query = null }) {
             query = null
-            s.lookup(model,value)
+            s.lookup(model,value,true,if (toolOnly) "" else s.input)
         }
     }
     export?.let { task ->
@@ -217,8 +297,11 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         web = false
     }
     val row = selected
-    if (row != null && attachPreview && config != null) {
-        val material = row.title + "\n" + row.details
+    if (privatePreview && config != null) ConfirmAction("作为普通问题发送？",
+        "暂未匹配本机工具，不会查询校园资料。普通问答会带同地址的对话上下文并保存历史，可能计费。\n${config.endpoint}\n${s.input}",
+        "发送",{ privatePreview = false }) { privatePreview = false; s.send(s.input.trim(),false) }
+    if ((row != null || s.material.isNotBlank()) && attachPreview && config != null) {
+        val material = listOfNotNull(s.material.takeIf { it.isNotBlank() },row?.let { it.title + "\n" + it.details }).joinToString("\n")
         ConfirmAction("仅本次发给模型？","${config.endpoint}\n${config.model} · 可能计费，不附历史，不启用搜索。\n\n$material\n\n${s.input}",
             "发送本次",{ attachPreview = false }) {
             s.send(s.input.trim(),false,material)

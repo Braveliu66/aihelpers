@@ -526,6 +526,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         preparedDay = null
         sessions.select(null)
         cancelDaily(getApplication(), owner)
+        cancelAdvice(getApplication(), owner)
+        cancelInsightNotice(getApplication(), owner)
         FocusStore.get(getApplication()).select(GUEST)
         preview = false
         val previous = job

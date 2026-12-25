@@ -97,6 +97,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 }
             }
             "聊一聊", "我的 AI 伙伴" -> site = "assistant"
+            "目标与规划" -> site = "goals"
+            "管理关注" -> site = "insights"
             "模型与 API" -> site = "assistant-settings"
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
@@ -134,6 +136,15 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             AcademicScreen(model, reader, site.substringAfter('/'), { site = "" }) {
                 site = ""
                 openSchedule()
+            }
+        }
+        return
+    }
+    if (site == "goals" || site == "insights") {
+        key(owner,site) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding().imePadding()) {
+                if (site == "goals") AgentPlanScreen(journal,{ site = "" })
+                else AgentInsightSettings(model,journal) { site = "" }
             }
         }
         return
@@ -208,7 +219,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             }
             if (tab == 0 && daily != null) DailyCard(daily) { site = "daily" }
             when (tab) {
-                0 -> Today(journal, week, status, ::openSchedule, ::openFunction)
+                0 -> Today(model,journal,week,status,::openSchedule,::openFunction)
                 1 -> Functions(week, ::openSchedule, ::openFunction)
                 else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }, ::openFunction)
             }
@@ -273,7 +284,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
 }
 
 @Composable
-private fun Today(journal: JournalSession, week: Week?, status: String, schedule: () -> Unit, show: (String) -> Unit) {
+private fun Today(model: CampusModel, journal: JournalSession, week: Week?, status: String, schedule: () -> Unit, show: (String) -> Unit) {
     val date = localToday(ZoneId.of("Asia/Shanghai"))
     val lessons = week?.onDate(date)
     Text(date.format(DateTimeFormatter.ofPattern("M 月 d 日 E", Locale.CHINA)) +
@@ -299,26 +310,17 @@ private fun Today(journal: JournalSession, week: Week?, status: String, schedule
             Text(if (lessons != null && lessons.size > 2) "全部 ${lessons.size} 次课 ›" else "查看周课表 ›",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
         }
-        Panel(Modifier.weight(1f).fillMaxHeight()) {
-            MiniTitle("重要事项", Art.ic_bell)
-            Text("暂无已核实的提醒", fontSize = 14.sp)
+        Panel(Modifier.weight(1f).fillMaxHeight().clip(round).clickable { show("目标与规划") }) {
+            MiniTitle("目标与规划",Art.ic_book_marked)
+            var count by remember(journal) { mutableStateOf<Int?>(null) }
+            LaunchedEffect(journal,journal.version) {
+                journal.attempt { count = journal.read { agentGoals().count { it.status == "进行中" && it.parentId == null } } }
+            }
+            Text(count?.takeIf { it > 0 }?.let { "$it 个进行中的目标" } ?: "安排学习与复习",fontSize = 14.sp)
+            Text("查看计划 ›",color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
         }
     }
-    Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("奶蛙 · AI 建议", Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Image(painterResource(Art.frog), null, Modifier.size(46.dp))
-        }
-        Text(when {
-            lessons == null -> "课表核实后，可以在这里查看当天安排。"
-            lessons.isEmpty() -> "今天没有课程，可以安排自己的复习时间。"
-            else -> "今天共 ${lessons.size} 次课，出发前记得核对上课地点。"
-        })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ show("聊一聊") }) { Text("聊一聊") }
-            FilledTonalButton(schedule) { Text("查看安排") }
-        }
-    }
+    key(journal) { AgentInsightHome(model,journal,{ show("聊一聊") },schedule,{ show("管理关注") }) }
 }
 
 @Composable

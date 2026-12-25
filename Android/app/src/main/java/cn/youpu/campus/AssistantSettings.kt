@@ -23,7 +23,7 @@ private val presets = listOf(
     Triple("自定义","","")
 )
 
-private class ApiEditor(val saved: AssistantConfig?, main: Boolean) {
+internal class ApiEditor(val saved: AssistantConfig?, main: Boolean) {
     var base by mutableStateOf(saved?.base ?: if (main) DEEPSEEK else "")
     var model by mutableStateOf(saved?.model ?: if (main) FLASH else "")
     var window by mutableStateOf((saved?.window ?: defaultWindow(base,model)).toString())
@@ -37,7 +37,7 @@ private class ApiEditor(val saved: AssistantConfig?, main: Boolean) {
 }
 
 @Composable
-private fun EditorFields(editor: ApiEditor) {
+internal fun EditorFields(editor: ApiEditor) {
     var expanded by remember { mutableStateOf(false) }
     with(editor) {
         val service = presets.firstOrNull { it.second == base }?.first ?: "自定义"
@@ -73,7 +73,7 @@ private fun EditorFields(editor: ApiEditor) {
 }
 
 @Composable
-internal fun AssistantSettings(s: AssistantSession, back: () -> Unit) {
+internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () -> Unit) {
     val saved = s.config
     val main = remember { ApiEditor(saved,true) }
     val custom = remember { ApiEditor(saved?.custom,false) }
@@ -90,6 +90,7 @@ internal fun AssistantSettings(s: AssistantSession, back: () -> Unit) {
         }
         Text(if (s.guest) "体验模式 · 密钥和聊天仅保留到退出本次体验。" else "密钥仅在本机按账号加密保存。移除密钥不会删除已保存的对话。",
             color = colors.onSurfaceVariant, fontSize = 14.sp)
+        OutlinedButton(costs,Modifier.fillMaxWidth(),enabled = !s.busy) { Text("模型与费用 · 深入规划和后台建议") }
         EditorFields(main)
         Text("长对话压缩",fontSize = 19.sp,fontWeight = FontWeight.Bold)
         Text("发送前预计占用达到 80% 时，保留近期原文，压缩较早内容。仍可翻看全部原文。",fontSize = 14.sp)
@@ -135,10 +136,11 @@ internal fun AssistantSettings(s: AssistantSession, back: () -> Unit) {
             val api = if (method == Compression.CUSTOM) custom.build() else null
             val config = main.build(method,api)
             if (config == null) message = "请核对聊天和压缩配置的 HTTPS 地址、模型名、密钥及上下文窗口。换地址后需重填密钥。"
-            else s.save(config,allowed,back)
+            else s.save(config,allowed,done=back)
         },Modifier.fillMaxWidth(),enabled = !s.busy) { Text("保存并返回") }
-        OutlinedButton({ s.save(saved,allowed,back) },Modifier.fillMaxWidth(),enabled = !s.busy) { Text("仅保存数据权限") }
-        if (saved != null) TextButton({ s.save(null,allowed,back) },enabled = !s.busy) { Text("从本机移除密钥",color = colors.error) }
+        OutlinedButton({ s.save(saved,allowed,done=back) },Modifier.fillMaxWidth(),enabled = !s.busy) { Text("仅保存数据权限") }
+        if (saved != null || s.policy.deep != null || s.policy.background != null)
+            TextButton({ s.save(null,allowed,true,back) },enabled = !s.busy) { Text("移除奶蛙全部模型密钥并关闭后台付费",color = colors.error) }
         Spacer(Modifier.height(12.dp))
     }
 }

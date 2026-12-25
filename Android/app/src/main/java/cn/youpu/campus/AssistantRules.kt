@@ -9,7 +9,8 @@ internal sealed interface CampusCommand
 internal data class AddTask(val title: String, val day: LocalDate) : CampusCommand
 internal enum class CampusSource(val label: String) : CampusCommand {
     TASKS("今日待办"), SCHEDULE("今日课表"), NOTICES("学校通知"), LECTURES("校园讲座"),
-    JOBS("校招实习"), DAILY("AI 日报"), EXAMS("考试安排"), GRADES("个人成绩"), HELP("添加待办"),
+    JOBS("校招实习"), DAILY("AI 日报"), EXAMS("考试安排"), GRADES("个人成绩"),
+    GPA("学分绩与排名"), ROOMS("空闲教室"), HELP("添加待办"),
     OTHER_DAY("其他日期")
 }
 
@@ -42,16 +43,8 @@ internal fun parseCampusCommand(input: String, today: LocalDate): CampusCommand?
     val q = text.trimEnd('？','?','。').replaceFirst(queryPrefix,"")
     return when {
         "待办" in q && listOf("加入","加到","删除","修改","清空","取消","完成所有","新增").any { it in q } -> CampusSource.HELP
-        otherDay.containsMatchIn(q) && ("课表" in q || "待办" in q || "什么课" in q) -> CampusSource.OTHER_DAY
-        q in listOf("待办","待办清单","今天待办","今日待办","今天的待办","今天有什么待办","今天有哪些待办","有哪些待办") -> CampusSource.TASKS
-        q in listOf("课表","课程表","今天的课表","今日课表","今天课表","今天有什么课","今天有课吗","今天上什么课","今天有哪些课") -> CampusSource.SCHEDULE
-        q in listOf("成绩","个人成绩","考试成绩","成绩单","绩点","学分绩","成绩出来了吗") -> CampusSource.GRADES
-        q in listOf("考试","考试安排","考试时间","下次考试时间","考试在哪","下一场考试在哪","什么时候考试","下次什么时候考试") -> CampusSource.EXAMS
-        q in listOf("校招","校招实习","实习信息","校招信息","就业信息") -> CampusSource.JOBS
-        q in listOf("学校通知","校园通知","通知公告") -> CampusSource.NOTICES
-        q in listOf("校园讲座","学术讲座","最近有哪些讲座") -> CampusSource.LECTURES
-        q.replace(" ","").lowercase() in listOf("ai日报","aihot") -> CampusSource.DAILY
-        else -> null
+        otherDay.containsMatchIn(q) && listOf("课表","课程表","待办","什么课","几节课","有课吗").any { it in q } -> CampusSource.OTHER_DAY
+        else -> ToolRegistry.match(q)
     }
 }
 
