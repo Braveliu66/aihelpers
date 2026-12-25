@@ -11,8 +11,8 @@ android {
         minSdk = 26
         targetSdk = 37
         buildConfigField("int", "API_PORT", "18765")
-        versionCode = 13
-        versionName = "0.13-dev"
+        versionCode = 14
+        versionName = "0.14-dev"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
     }
     buildTypes { debug {
