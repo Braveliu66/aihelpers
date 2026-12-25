@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeviceSessionTest {
+    @Test fun onlyConfirmedCleanupReportsClearedCookies() {
+        assertEquals("校方登录页异常，已清除本次登录的 Cookie，请重新登录。", schoolLoginFailure("login_form_unavailable"))
+        assertTrue(schoolLoginFailure("cookie_clear_failed")!!.contains("未能清除"))
+        for (reason in listOf("browser_closed", "login_page_timeout", "login_controls_timeout")) {
+            val message = requireNotNull(schoolLoginFailure(reason))
+            assertTrue(message.contains("重新登录"))
+            assertFalse(message.contains("已清除"))
+        }
+        assertNull(schoolLoginFailure("code_rejected"))
+        assertNull(schoolLoginFailure("queue_timeout"))
+    }
+
+    @Test fun schoolProgressDoesNotEchoUnknownValues() {
+        assertTrue(loginProgress("homepage").contains("官网"))
+        assertTrue(loginProgress("form").contains("登录框"))
+        assertFalse(loginProgress("unexpected").contains("unexpected"))
+    }
+
     @Test fun storedWeekUsesSchoolDatesAndSurvivesMissingWeek() {
         val weeks = listOf(Week(9,"term","",emptyList(),listOf("12/30")),
             Week(10,"term","",emptyList(),listOf("01/02")))

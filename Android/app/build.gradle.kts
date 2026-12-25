@@ -6,6 +6,9 @@ plugins {
 android {
     namespace = "cn.youpu.campus"
     compileSdk { version = release(37) }
+    val publicNet = providers.gradleProperty("youpuPublic").orNull == "true"
+    val linuxProbe = providers.gradleProperty("youpuLinux").orNull == "true"
+    require(!linuxProbe || publicNet) { "youpuLinux requires youpuPublic" }
     defaultConfig {
         applicationId = "cn.youpu.campus"
         minSdk = 26
@@ -14,21 +17,32 @@ android {
         versionCode = 15
         versionName = "0.15-dev"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
+        buildConfigField("boolean", "PAIRED_API", "false")
+        manifestPlaceholders["appName"] = "有谱"
     }
     buildTypes { debug {
         val schoolProbe = providers.gradleProperty("youpuSchoolProbe").orNull == "true"
+        val preview = providers.gradleProperty("youpuPreview").orNull == "true"
+        require(!publicNet || (!schoolProbe && !preview && providers.gradleProperty("youpuUsb").orNull != "true")) {
+            "A paired build cannot load preview, school probe or USB settings"
+        }
         val firstSync = schoolProbe && providers.gradleProperty("youpuFirstSync").orNull == "true"
         val (suffix, port) = when {
+            linuxProbe -> ".linuxprobe" to "0"
+            publicNet -> ".publicnet" to "0"
             firstSync -> ".firstsync" to "18771"
             schoolProbe -> ".schoolprobe" to "18770"
             else -> ".debug" to "18765"
         }
         applicationIdSuffix = suffix
         buildConfigField("int", "API_PORT", port)
-        buildConfigField("boolean", "HITWH_PREVIEW", (providers.gradleProperty("youpuPreview").orNull == "true").toString())
+        buildConfigField("boolean", "HITWH_PREVIEW", preview.toString())
+        buildConfigField("boolean", "PAIRED_API", publicNet.toString())
+        if (publicNet) manifestPlaceholders["appName"] = if (linuxProbe) "有谱·Linux 演练" else "有谱·公网版"
     } }
     val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"
-    sourceSets["debug"].assets.srcDir("../../.local/$demo/public")
+    if (publicNet) sourceSets["debug"].manifest.srcFile("src/paired/AndroidManifest.xml")
+    else sourceSets["debug"].assets.srcDir("../../.local/$demo/public")
     buildFeatures { compose = true; buildConfig = true }
 }
 

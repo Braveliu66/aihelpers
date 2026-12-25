@@ -1,4 +1,4 @@
-//! 教务手机登录仅在本人本机 USB 联调时启用。随机票据保留在手机内存，服务端只以摘要索引。
+//! 教务手机登录仅限 USB 和已配对的双向 TLS 入口。随机票据保留在手机内存，服务端只以摘要索引。
 use crate::auth::{Accounts, bearer, digest, token};
 use axum::{
     Json,
@@ -177,7 +177,7 @@ async fn begin(state: Accounts, input: Credentials, refresh: Option<Refresh>) ->
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    if !state.usb {
+    if !state.allow_mobile_login {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let section = refresh.map_or("login", |r| r.section);
@@ -284,7 +284,7 @@ pub async fn status(State(state): State<Accounts>, headers: HeaderMap) -> Reply 
         } else {
             match &*status {
                 Stage::Queued(position) => json!({"state":"queued","position":position}),
-                Stage::Login => json!({"state":"login"}),
+                Stage::Login(step) => json!({"state":"login","step":step}),
                 Stage::Password => json!({"state":"password"}),
                 Stage::Portal => json!({"state":"portal"}),
                 Stage::Verified => json!({"state":"portal","identityVerified":true}),
@@ -370,8 +370,7 @@ mod tests {
             "aihelper_test"
         );
         crate::init(&db).await.unwrap();
-        let mut state = Accounts::new(db.clone());
-        state.usb = false;
+        let state = Accounts::new(db.clone(), false);
         let student = format!("{:020}", uuid::Uuid::new_v4().as_u128() as u64);
         let device = token();
         let exchange = || {
@@ -560,6 +559,7 @@ mod tests {
     async fn challenge_has_no_access_until_verified_and_expires() {
         let state = Accounts::new(
             sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/aihelper_test").unwrap(),
+            false,
         );
         let secret = token();
         let key = digest(&secret);

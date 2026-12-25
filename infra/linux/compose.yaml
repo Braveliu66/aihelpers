@@ -1,0 +1,129 @@
+name: youpu-linux
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+x-db: &db
+  <<: *common
+  image: postgres:19-alpine
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d $$POSTGRES_DB"]
+    interval: 3s
+    timeout: 3s
+    retries: 25
+x-app: &app
+  <<: *common
+  image: ${YOUPU_IMAGE:-youpu-linux:paired}
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  secrets: [db]
+services:
+  db:
+    <<: *db
+    environment: {POSTGRES_DB: youpu_campus, POSTGRES_PASSWORD_FILE: /run/secrets/root}
+    secrets:
+      - {source: db_root, target: root}
+      - {source: db, target: app}
+    volumes:
+      - primary:/var/lib/postgresql
+      - ./bootstrap.sh:/docker-entrypoint-initdb.d/000.sh:ro
+      - ../../server/migrations/001_sources.sql:/init/001_sources.sql:ro
+  relay:
+    <<: *db
+    environment: {POSTGRES_DB: market_hitwh, POSTGRES_PASSWORD_FILE: /run/secrets/root}
+    secrets:
+      - {source: relay_root, target: root}
+      - {source: relay, target: app}
+    volumes:
+      - relay:/var/lib/postgresql
+      - ./bootstrap.sh:/docker-entrypoint-initdb.d/000.sh:ro
+  api:
+    <<: *app
+    command: [api]
+    depends_on:
+      db: {condition: service_healthy}
+      relay: {condition: service_healthy}
+    security_opt: ["no-new-privileges:true", "seccomp=../seccomp_profile.json"]
+    shm_size: 512mb
+    tmpfs: ["/tmp:mode=1777,size=256m"]
+    pids_limit: 512
+    mem_limit: 3g
+    secrets: [db, relay, payload]
+    ports: ["127.0.0.1:${YOUPU_API_PORT:-18773}:18772"]
+    volumes:
+      - ${YOUPU_PAIR:?required}:/run/pair:ro
+      - ${YOUPU_STATE:?required}/admin/scrape:/app/.local/admin/scrape:ro
+      - browsers:/app/.local/school-mobile
+      - rooms:/app/.local/school-rooms
+      - walk:/app/.local/school-walk
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',18772),3).close()"]
+      interval: 5s
+      retries: 12
+  admin:
+    <<: *app
+    command: [admin]
+    depends_on:
+      api: {condition: service_healthy}
+    volumes:
+      - ${YOUPU_STATE}/admin:/app/.local/admin
+    ports: ["127.0.0.1:18766:18766"]
+  schedule:
+    <<: *app
+    profiles: [schedule]
+    command: [schedule]
+    depends_on:
+      api: {condition: service_healthy}
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v3.5.1
+    command: [--config.file=/etc/prometheus/prometheus.yml, --web.config.file=/auth/web.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=90d]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitor/rules.yml:/etc/prometheus/rules.yml:ro
+      - ${YOUPU_STATE}/admin/web.yml:/auth/web.yml:ro
+      - ${YOUPU_STATE}/admin/monitor-password:/auth/password:ro
+      - ${YOUPU_STATE}/admin/scrape:/auth/scrape:ro
+      - metrics:/prometheus
+  alertmanager:
+    <<: *common
+    image: prom/alertmanager:v0.28.1
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager, --web.config.file=/auth/web.yml, --cluster.listen-address=]
+    volumes:
+      - ../monitor/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${YOUPU_STATE}/admin/web.yml:/auth/web.yml:ro
+      - alarms:/alertmanager
+  grafana:
+    <<: *common
+    image: grafana/grafana:12.3.1
+    profiles: [grafana]
+    ports: ["127.0.0.1:18730:3000"]
+    environment:
+      GF_SERVER_ROOT_URL: http://127.0.0.1:18730/
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /auth/grafana
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PREINSTALL: ""
+      YOUPU_METRICS_PASSWORD: ${YOUPU_METRICS_PASSWORD:?required}
+    volumes:
+      - ${YOUPU_STATE}/admin/grafana-password:/auth/grafana:ro
+      - ../monitor/provisioning:/etc/grafana/provisioning:ro
+      - ../monitor/dashboard.json:/dashboards/youpu.json:ro
+      - grafana:/var/lib/grafana
+volumes:
+  primary:
+  relay:
+  browsers:
+  rooms:
+  walk:
+  metrics:
+  alarms:
+  grafana:
+secrets:
+  db: {file: "${YOUPU_STATE}/db"}
+  db_root: {file: "${YOUPU_STATE}/db_root"}
+  relay: {file: "${YOUPU_STATE}/relay"}
+  relay_root: {file: "${YOUPU_STATE}/relay_root"}
+  payload: {file: "${YOUPU_STATE}/payload"}

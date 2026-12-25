@@ -30,17 +30,17 @@ const INVALID: StatusCode = StatusCode::BAD_REQUEST;
 pub struct Accounts {
     pub(crate) db: PgPool,
     pub(crate) mobile: crate::mobile::Sessions,
-    pub(crate) usb: bool,
+    pub(crate) allow_mobile_login: bool,
     attempts: Arc<Mutex<(Instant, u32)>>,
     school_attempts: Arc<Mutex<(Instant, u32)>>,
 }
 
 impl Accounts {
-    pub fn new(db: PgPool) -> Self {
+    pub fn new(db: PgPool, allow_mobile_login: bool) -> Self {
         Self {
             db,
             mobile: Default::default(),
-            usb: std::env::var("YOUPU_USB").as_deref() == Ok("1"),
+            allow_mobile_login,
             attempts: Arc::new(Mutex::new((Instant::now(), 0))),
             school_attempts: Arc::new(Mutex::new((Instant::now(), 0))),
         }

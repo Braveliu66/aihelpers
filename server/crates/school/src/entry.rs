@@ -387,6 +387,10 @@ pub async fn observe(page: &Page) -> Result<&'static str> {
     let (url, mfa, trust, nav) = page.evaluate(r#"(() => {
         if (location.protocol === 'chrome-error:') {
             const code = document.querySelector('.error-code, #error-code')?.textContent || '';
+            if (/ERR_(?:PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/.test(code)) return ['PROXY_ERROR',false,false,false];
+            if (/ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)/.test(code)) return ['NETWORK_TIMEOUT',false,false,false];
+            if (/ERR_(?:CERT_|SSL_)/.test(code)) return ['TLS_ERROR',false,false,false];
+            if (/ERR_NAME_NOT_RESOLVED/.test(code)) return ['DNS_ERROR',false,false,false];
             return [/\b404\b/.test(code) ? 'HTTP_404' : 'BROWSER_ERROR', false, false, false];
         }
         const labels = new Set([...document.querySelectorAll('a,button,span,li,p,[role=tab],[role=button]')]
@@ -401,6 +405,10 @@ pub async fn observe(page: &Page) -> Result<&'static str> {
         .into_value::<(String,bool,bool,bool)>().map_err(|_| "navigation_pending")?;
     match url.as_str() {
         "HTTP_404" => Err("school_http_404"),
+        "PROXY_ERROR" => Err("school_proxy_error"),
+        "NETWORK_TIMEOUT" => Err("school_network_timeout"),
+        "TLS_ERROR" => Err("school_tls_error"),
+        "DNS_ERROR" => Err("school_dns_error"),
         "BROWSER_ERROR" => Err("school_browser_error"),
         _ => Ok(classify(&url, mfa, trust, nav)),
     }
@@ -457,6 +465,7 @@ pub async fn visible_vpn(home: &Page) -> Result<chromiumoxide::Element> {
                             println!("VPN_LOOKUP_PENDING");
                             read_failed = true;
                         }
+                        if controls_expired(home).await { return Err("no_entry"); }
                         sleep(Duration::from_millis(100)).await;
                         continue;
                     }
@@ -500,7 +509,8 @@ pub async fn visible_vpn(home: &Page) -> Result<chromiumoxide::Element> {
                         return Result::Ok(link);
                     }
                 }
-                sleep(Duration::from_millis(300)).await;
+                if controls_expired(home).await { return Err("no_visible_vpn"); }
+                sleep(Duration::from_millis(100)).await;
             }
         })
         .await
@@ -508,7 +518,7 @@ pub async fn visible_vpn(home: &Page) -> Result<chromiumoxide::Element> {
 }
 
 pub async fn login_page(browser: &Browser) -> Result<Page> {
-    let (page, step) = vpn_page(browser).await?;
+    let (page, step) = vpn_page(browser, |_| {}).await?;
     if step != VpnStep::Password {
         return Err("login_page_not_expected");
     }
@@ -655,15 +665,42 @@ async fn click_vpn(home: &Page, link: &chromiumoxide::Element) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn vpn_page(browser: &Browser) -> Result<(Page, VpnStep)> {
+// 导航等待与控件等待分开。用当前文档的 loadEventEnd，跳转重置，检查下一组控件不重新计时。
+async fn controls_expired(page: &Page) -> bool {
+    page.evaluate(r#"(() => {
+        const nav = performance.getEntriesByType('navigation')[0];
+        return document.readyState === 'complete' && performance.now() - (nav?.loadEventEnd || 0) >= 2000;
+    })()"#).await.is_ok_and(|r| r.into_value::<bool>().unwrap_or(false))
+}
+
+// 仅在已核实的统一认证页调用，验证码和设备信任由 observe 优先识别。
+async fn login_form(page: &Page) -> Result<bool> {
+    let visible = page
+        .evaluate(
+            r#"[...document.querySelectorAll('input[type=password]')].some(e =>
+        e.getClientRects().length && !e.disabled && getComputedStyle(e).visibility === 'visible')"#,
+        )
+        .await
+        .is_ok_and(|r| r.into_value::<bool>().unwrap_or(false));
+    if !visible && controls_expired(page).await {
+        return Err("login_form_unavailable");
+    }
+    Ok(visible)
+}
+
+pub(crate) async fn vpn_page(
+    browser: &Browser,
+    progress: impl Fn(&'static str),
+) -> Result<(Page, VpnStep)> {
+    progress("homepage");
     let (home, link) = homepage_vpn(browser, HOME).await?;
     let old = browser.pages().await.map_err(|_| "browser_closed")?;
     println!("VPN_VISIBLE");
     click_vpn(&home, &link).await?;
     // 只观察这次点击打开的新标签，重定向由浏览器处理。
     let mut previous = None;
-    let mut layout = None;
-    timeout(Duration::from_secs(25), async {
+    progress("vpn");
+    timeout(Duration::from_secs(12), async {
         loop {
             for page in browser.pages().await.map_err(|_| "browser_closed")? {
                 if old.iter().any(|p| p.target_id() == page.target_id()) {
@@ -675,41 +712,43 @@ pub(crate) async fn vpn_page(browser: &Browser) -> Result<(Page, VpnStep)> {
                 };
                 // 只记录固定阶段与主文档状态码，不保存地址、Cookie 或页面内容。
                 let status = if state == "WAITING_LOGIN" {
-                    page.evaluate("performance.getEntriesByType('navigation')[0]?.responseStatus || 0")
-                        .await.ok().and_then(|r| r.into_value::<u16>().ok()).unwrap_or(0)
-                } else { 0 };
+                    page.evaluate(
+                        "performance.getEntriesByType('navigation')[0]?.responseStatus || 0",
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.into_value::<u16>().ok())
+                    .unwrap_or(0)
+                } else {
+                    0
+                };
                 if previous != Some((state, status)) {
                     println!("VPN_TAB {state}");
+                    if state == "WAITING_LOGIN" {
+                        progress("form");
+                    }
                     if status != 0 {
                         println!("VPN_IDS_STATUS {status}");
                     }
                     previous = Some((state, status));
                 }
-                if status == 429 { return Err("school_rate_limited"); }
+                if status == 429 {
+                    return Err("school_rate_limited");
+                }
                 if status >= 400 {
-                    return Err(if status == 404 { "school_http_404" } else { "school_browser_error" });
+                    return Err(if status == 404 {
+                        "school_http_404"
+                    } else {
+                        "school_browser_error"
+                    });
                 }
                 // 仅记录文档是否加载完成以及表单是否可见，不返回地址、页面文字或 Cookie。
-                let password = if state == "WAITING_LOGIN" {
-                    let flags = page.evaluate(r#"[
-                        document.readyState==='complete',
-                        !!document.body?.childElementCount,
-                        !!document.querySelector('input[type=password]'),
-                        [...document.querySelectorAll('input[type=password]')].some(e => e.getClientRects().length && !e.disabled)
-                    ]"#).await.ok().and_then(|r| r.into_value::<[bool;4]>().ok());
-                    if flags != layout {
-                        if let Some([loaded,body,field,visible])=flags {
-                            println!("VPN_FORM loaded={loaded} body={body} field={field} visible={visible}");
-                        }
-                        layout=flags;
-                    }
-                    flags.is_some_and(|flags| flags[3])
-                } else { false };
+                let password = state == "WAITING_LOGIN" && login_form(&page).await?;
                 if let Some(step) = vpn_step(state, password) {
                     return Ok((page, step));
                 }
             }
-            sleep(Duration::from_millis(300)).await;
+            sleep(Duration::from_millis(100)).await;
         }
     })
     .await
@@ -725,14 +764,17 @@ pub struct Layout {
 }
 
 pub async fn inspect(page: &Page) -> Result<Layout> {
-    timeout(Duration::from_secs(25), async {
+    timeout(Duration::from_secs(12), async {
         loop {
             match inspect_once(page).await {
                 Err("login_controls_pending" | "layout_unavailable") => (),
                 Ok(report) if !report.reachable => (),
                 result => return result,
             }
-            sleep(Duration::from_millis(300)).await;
+            if controls_expired(page).await {
+                return Err("login_controls_timeout");
+            }
+            sleep(Duration::from_millis(100)).await;
         }
     })
     .await
@@ -804,6 +846,37 @@ mod navigation_tests {
             "https://webvpn.hitwh.edu.cn/"
         );
         mock.join().unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn qr_only_login_requires_a_stable_missing_password_form() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        let page = session.browser().new_page("about:blank").await.unwrap();
+        page.set_content(
+            r#"<input type="password" hidden><div>哈工大 APP 扫码登录</div>
+          <span>国家网络身份认证</span><a>账号激活</a><a>忘记密码？</a>"#,
+        )
+        .await
+        .unwrap();
+        // 在离线样例中固定页面时钟，避免并行启动多个 Chrome 时调度延迟影响断言。
+        page.evaluate("performance.now = () => (performance.getEntriesByType('navigation')[0]?.loadEventEnd || 0) + 1999")
+            .await.unwrap();
+        assert_eq!(login_form(&page).await, Ok(false));
+        page.evaluate("performance.now = () => (performance.getEntriesByType('navigation')[0]?.loadEventEnd || 0) + 2000")
+            .await.unwrap();
+        assert_eq!(login_form(&page).await, Err("login_form_unavailable"));
+        page.evaluate("document.querySelector('input').hidden=false")
+            .await
+            .unwrap();
+        assert_eq!(login_form(&page).await, Ok(true));
+        assert_eq!(inspect(&page).await.err(), Some("login_controls_timeout"));
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

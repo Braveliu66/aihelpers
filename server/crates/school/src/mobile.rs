@@ -21,7 +21,7 @@ use tokio::{
 #[derive(Clone)]
 pub enum Stage {
     Queued(i64),
-    Login,
+    Login(&'static str),
     Password,
     Portal,
     Verified,
@@ -120,7 +120,7 @@ async fn challenge(
         _ => return Err("cancelled"),
     };
     click(page, channel).await?;
-    let hint=timeout(Duration::from_secs(8),async {
+    let hint=timeout(Duration::from_secs(2),async {
         loop {
             let name=page.evaluate(r#"(() => {
               if(location.origin!=='https://ids.hit.edu.cn') return '';
@@ -221,7 +221,7 @@ async fn authenticate(
         let Some(Action::Password(password)) = crate::dispatch::input(rx).await? else {
             return Err("cancelled");
         };
-        tx.send_replace(Stage::Login);
+        tx.send_replace(Stage::Login("submitted"));
         submit_login(page, student, password).await?;
     }
     let mut hint = None;
@@ -534,7 +534,10 @@ pub async fn login(
         let mut enrollment_ok = false;
         let run = async {
             let browser = session.browser();
-            let (portal, step) = entry::vpn_page(browser).await?;
+            let (portal, step) = entry::vpn_page(browser, |step| {
+                tx.send_replace(Stage::Login(step));
+            })
+            .await?;
             println!("VPN_LANDING {step:?}");
             let restored = step == entry::VpnStep::Portal;
             if !restored {

@@ -29,6 +29,8 @@ fun SchoolChallenge(model: CampusModel) {
     BackHandler { model.leaveSchool() }
     val title = when (model.stage) {
         "queued" -> "教务排队中 · 第 ${model.queuePosition} 位"
+        "login" -> loginProgress(model.loginStep)
+        "portal" -> "已进入门户，正在核对教务身份"
         "choose" -> "选择验证方式"
         "selected" -> "核对用户名"
         "code" -> "填写验证码"

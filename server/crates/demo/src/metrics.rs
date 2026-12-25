@@ -45,14 +45,15 @@ pub fn record(route: &str, code: StatusCode, elapsed: Duration) {
         .with_label_values(&[route])
         .observe(elapsed.as_secs_f64());
 }
-pub async fn start(pool: PgPool) -> std::io::Result<()> {
+pub async fn start(pool: PgPool, container: bool) -> std::io::Result<()> {
     let Ok(key) = std::fs::read_to_string(".local/admin/scrape") else {
         return Ok(());
     };
     if key.trim().len() < 32 {
         return Ok(());
     }
-    let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:18768").await else {
+    let host = if container { "0.0.0.0" } else { "127.0.0.1" };
+    let Ok(listener) = tokio::net::TcpListener::bind((host, 18768)).await else {
         eprintln!("API metrics port unavailable");
         return Ok(());
     };
@@ -67,6 +68,9 @@ pub async fn start(pool: PgPool) -> std::io::Result<()> {
             let mut data = TextEncoder::new()
                 .encode_to_string(&prometheus::gather())
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            if container {
+                process_metrics(&mut data);
+            }
             data.push_str(&format!(
                 "youpu_api_pid {}\nyoupu_pool_size {}\nyoupu_pool_idle {}\nyoupu_inflight_now {}\n",
                 std::process::id(),
@@ -81,4 +85,27 @@ pub async fn start(pool: PgPool) -> std::io::Result<()> {
         let _ = axum::serve(listener, app).await;
     });
     Ok(())
+}
+
+// 管理容器与业务容器 PID 隔离，业务进程仅向已鉴权的采集器导出自身数据。
+fn process_metrics(data: &mut String) {
+    use std::{fmt::Write, sync::Mutex};
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+    static SYSTEM: LazyLock<Mutex<System>> = LazyLock::new(|| {
+        let mut sys = System::new();
+        sys.refresh_cpu_all();
+        Mutex::new(sys)
+    });
+    let Ok(mut sys) = SYSTEM.lock() else { return };
+    let pid = Pid::from_u32(std::process::id());
+    sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+    if let Some(process) = sys.process(pid) {
+        let cpu = process.cpu_usage() / sys.cpus().len().max(1) as f32;
+        let _ = writeln!(
+            data,
+            "youpu_api_cpu {cpu}\nyoupu_api_memory {}\nyoupu_api_uptime {}",
+            process.memory(),
+            process.run_time()
+        );
+    }
 }

@@ -104,7 +104,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
             if (!name.trim().matches(Regex("[0-9]{4,32}")) || password.isBlank()) "请填写学号和教务密码。" else null
         } else accountError(name, password, if (register) confirmation else null)
         if (model.error != null) return
-        if (Build.VERSION.SDK_INT >= 37 &&
+        if (!BuildConfig.PAIRED_API && Build.VERSION.SDK_INT >= 37 &&
             context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
         ) permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         else if (school) model.schoolLogin(name, password) else model.enter(name, password, register)
@@ -183,7 +183,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     }
     FilledTonalButton(preview, enabled = !model.busy, shape = shape,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)) { Text("先体验一下") }
-    if (!school) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
+    if (!school && !BuildConfig.PAIRED_API) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         Text(if (register) "已有账号？" else "还没有账号？", color = colors.onSurfaceVariant)
         TextButton(onClick = ::changeMode, enabled = !model.busy) { Text(if (register) "去登录" else "注册账号") }

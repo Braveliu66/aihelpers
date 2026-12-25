@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, RwLock};
 
 type App = Arc<Service>;
 struct Service {
+    endpoints: monitor::Endpoints,
     db: PgPool,
     auth: Mutex<auth::Auth>,
     key: [u8; 32],
@@ -135,6 +136,7 @@ fn local(name: &str) -> std::io::Result<String> {
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    let container = std::env::var("YOUPU_CONTAINER").as_deref() == Ok("1");
     let password = local("monitor-password")?;
     if mode == "web-config" {
         std::fs::write(
@@ -171,6 +173,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let app = Arc::new(Service {
+        endpoints: monitor::Endpoints::new(container),
         db,
         auth: Mutex::new(auth::Auth::default()),
         key,
@@ -189,7 +192,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     monitor::start(app.clone(), local("scrape")?).await?;
-    if matches!(mode.as_str(), "youpu-monitor" | "youpu-monitor-test") {
+    if !container && matches!(mode.as_str(), "youpu-monitor" | "youpu-monitor-test") {
         let exe = std::env::args().nth(2).ok_or("missing Agent path")?;
         runtime::start_agent(&exe, &mode)?;
         let service = app.clone();
@@ -200,7 +203,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         });
     }
     runtime::log(&format!("有谱管理后台 {ORIGIN}"));
-    axum_server::tls_rustls::bind_rustls(std::net::SocketAddr::from(([127, 0, 0, 1], 18766)), tls)
+    let address = std::net::SocketAddr::from((app.endpoints.bind, 18766));
+    axum_server::tls_rustls::bind_rustls(address, tls)
         .serve(router(app).into_make_service())
         .await?;
     Ok(())

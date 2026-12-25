@@ -1,0 +1,9 @@
+**
+!server/
+!server/crates/**
+!server/Cargo.*
+!server/migrations/**
+!infra/monitor/package*.json
+!infra/linux/start.sh
+server/target/
+**/.local/

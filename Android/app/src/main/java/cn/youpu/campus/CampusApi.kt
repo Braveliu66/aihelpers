@@ -1,43 +1,25 @@
 package cn.youpu.campus
 
-import android.content.res.AssetManager
+import android.app.Application
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.URL
-import java.security.KeyStore
-import java.security.cert.CertificateFactory
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManagerFactory
 
 class ApiError(val status: Int) : Exception()
 
-class CampusApi(private val assets: AssetManager) {
-    private val host by lazy { assets.open("host.txt").bufferedReader().use { it.readText().trim() } }
-    private val tls by lazy {
-        val cert = assets.open("server.pem").use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
-        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null, null)
-            setCertificateEntry("demo", cert)
-        }
-        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
-        SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory
-    }
+class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
+    constructor(app: Application) : this(lazy { CampusTransport.load(app) })
+    private val transport by transport
 
     private suspend fun request(path: String, body: JSONObject? = null, token: String? = null) =
         JSONObject(raw(path, body, token))
 
     private suspend fun raw(path: String, body: JSONObject? = null, token: String? = null,
                             method: String = if (body == null) "GET" else "POST") = withContext(Dispatchers.IO) {
-        val connection = URL("https://$host:${BuildConfig.API_PORT}/api/v1/$path").openConnection() as HttpsURLConnection
+        val connection = transport.open(path)
         try {
-            connection.sslSocketFactory = tls
-            connection.connectTimeout = 5000
             connection.readTimeout = if (path == "friendship/portrait/generate") 60000 else 10000
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
             connection.requestMethod = method
             if (body != null) {
                 connection.doOutput = true
@@ -63,11 +45,7 @@ class CampusApi(private val assets: AssetManager) {
 
     // 每个 data 帧只是增量提示。正文与游标统一走已鉴权的补查接口。
     internal fun friendEvents(after: Long, token: String) =
-        (URL("https://$host:${BuildConfig.API_PORT}/api/v1/friendship/events?after=$after").openConnection() as HttpsURLConnection).apply {
-            sslSocketFactory = tls
-            instanceFollowRedirects = false
-            useCaches = false
-            connectTimeout = 5000
+        transport.open("friendship/events?after=$after").apply {
             readTimeout = 45000
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("Authorization", "Bearer $token")

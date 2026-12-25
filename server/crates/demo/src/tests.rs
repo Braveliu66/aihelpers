@@ -7,6 +7,34 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn paired_router_excludes_registration_and_keeps_mobile_login() {
+    let db = PgPool::connect_lazy("postgres://127.0.0.1:1/aihelper_test").unwrap();
+    let local = api(db.clone());
+    let paired = super::api_with_market(
+        super::auth::Accounts::new(db.clone(), true),
+        super::market::Market::offline(db.clone()),
+        true,
+    );
+    let check = |app: axum::Router, path| async move {
+        let req = Request::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        app.oneshot(req).await.unwrap().status()
+    };
+    let register = "/api/v1/auth/register";
+    assert_eq!(check(local.clone(), register).await, 400);
+    assert_eq!(check(paired.clone(), register).await, 404);
+    assert_eq!(check(paired.clone(), "/api/v1/auth/login").await, 400);
+    assert_eq!(check(paired.clone(), "/api/v1/school/login").await, 422);
+    assert_eq!(check(local, "/api/v1/health").await, 404);
+    assert_eq!(check(paired.clone(), "/api/v1/health").await, 405);
+    db.close().await;
+    let request = Request::get("/api/v1/health").body(Body::empty()).unwrap();
+    assert_eq!(paired.oneshot(request).await.unwrap().status(), 503);
+}
+
 async fn call(db: &PgPool, path: &str, body: Option<Value>, token: &str, expected: u16) -> Value {
     let req = Request::builder()
         .method(if body.is_none() { "GET" } else { "POST" })
