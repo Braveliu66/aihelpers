@@ -185,15 +185,26 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
             arrayOf(id,date.toString(),seal(id,title.trim()),origin?.toString()))
     }
 
-    fun importInvitation(invitation: String, title: String, day: LocalDate): Boolean {
+    fun importInvitation(invitation: String, title: String, day: LocalDate): Boolean =
+        addFrom(invitationOrigin(invitation), title, day) != null
+
+    fun addAssistant(operation: UUID, task: AddTask) = addFrom("assistant:$operation", task.title, task.day)
+
+    private fun addFrom(source: String, title: String, day: LocalDate): LocalTask? {
         val id = UUID.randomUUID().toString()
         return sql.compileStatement("INSERT OR IGNORE INTO task(id,day,title,origin) VALUES(?,?,?,?)").use {
             it.bindString(1,id)
             it.bindString(2,day.toString())
             it.bindBlob(3,seal(id,title))
-            it.bindString(4,invitationOrigin(invitation))
-            it.executeInsert() != -1L
+            it.bindString(4,source)
+            if (it.executeInsert() == -1L) null else LocalTask(id,title,day)
         }
+    }
+
+    fun undoAssistant(task: LocalTask) {
+        val current = tasks("id=? AND removed IS NULL AND origin LIKE 'assistant:%'", task.id).singleOrNull()
+        if (current != task) throw JournalConflict()
+        trashTask(task, true)
     }
 
     fun rename(task: LocalTask, title: String) {

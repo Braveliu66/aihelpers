@@ -70,6 +70,12 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     private var term = ""
 
     private var journal: JournalSession? = null
+    private var assistant: AssistantSession? = null
+
+    internal fun assistant(session: JournalSession): AssistantSession {
+        check(session === journal)
+        return assistant ?: AssistantSession(getApplication(),session).also { assistant = it }
+    }
 
     internal fun journal(owner: String): JournalSession {
         journal?.takeIf { it.owner == owner }?.let { return it }
@@ -78,6 +84,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun closeJournal() {
+        assistant?.close()
+        assistant = null
         journal?.close()
         journal = null
     }
