@@ -75,21 +75,30 @@ internal class DailyState(val device: DailyDevice) {
     }
 }
 
+internal fun dailyCheckDelay(now: ZonedDateTime, connected: Boolean): Long {
+    val limit = if (connected) 900_000L else 300_000L
+    val due = now.with(dailyStart)
+    return if (now < due) Duration.between(now, due).toMillis().coerceIn(1000L, limit) else limit
+}
+
 @Composable
-internal fun rememberDaily(device: DailyDevice, detail: Boolean, home: Boolean): DailyState {
+internal fun rememberDaily(device: DailyDevice, detail: Boolean, home: Boolean, live: LiveUpdates?): DailyState {
     val state = remember(device) { DailyState(device) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    OnLiveUpdate(live, "daily") {
+        // 不替换用户正在阅读的期号。其他页面只为已开启通知的订阅核对状态。
+        if (!detail && (home || state.alerts) && state.status?.subscribed != false)
+            state.refresh(false, home)
+    }
     LaunchedEffect(state, lifecycle, detail, home) {
+        if (!home && !detail) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             launch {
-                do {
+                while (true) {
                     state.refresh(detail, home)
-                    val now = ZonedDateTime.now(beijing)
-                    val due = now.with(dailyStart)
-                    // 首页停留到出刊时间也刷新。已进入阅读页时不替换正在阅读的期号。
-                    val next = if (now < due) Duration.between(now, due).toMillis() else 300_000L
-                    delay(next.coerceIn(1000L, 300_000L))
-                } while (home && !detail)
+                    if (detail) break
+                    delay(dailyCheckDelay(ZonedDateTime.now(beijing), live?.connected == true))
+                }
             }
         }
     }

@@ -25,11 +25,13 @@ class MainActivity : ComponentActivity() {
     private val pairing = mutableStateOf(if (BuildConfig.PAIRED_API) "正在检查本机配对…" else null)
     internal val dailyLink = mutableStateOf(false)
     internal val friendLink = mutableStateOf(false)
+    internal val marketLink = mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         dailyLink.value = intent.action == OPEN_DAILY
         friendLink.value = intent.action == OPEN_FRIENDS
+        marketLink.value = intent.getStringExtra("marketOwner")?.takeIf { intent.action == OPEN_MARKET }
     }
     override fun onStart() {
         super.onStart()
@@ -43,6 +45,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         dailyLink.value = savedInstanceState == null && intent.action == OPEN_DAILY
         friendLink.value = savedInstanceState == null && intent.action == OPEN_FRIENDS
+        if (savedInstanceState == null && intent.action == OPEN_MARKET)
+            marketLink.value = intent.getStringExtra("marketOwner")
         enableEdgeToEdge()
         if (BuildConfig.PAIRED_API) lifecycleScope.launch {
             val check = intent.getBooleanExtra("youpuCheck", false)

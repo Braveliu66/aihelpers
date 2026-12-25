@@ -56,8 +56,25 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     var dialog by remember { mutableStateOf("") }
     var site by rememberSaveable { mutableStateOf("") }
     val reader = model.reader?.takeUnless { guest }
-    val friend = reader?.takeUnless { model.preview }?.let { rememberFriendship(it) }
-    val friendLink = (androidx.activity.compose.LocalActivity.current as? MainActivity)?.friendLink
+    val live = model.live?.takeUnless { guest }
+    val friend = live?.let {
+        ObserveLiveConnection(it)
+        MarketNotices(model, it.owner, site == "market")
+        if (model.academic) ObserveAcademicUpdates(model, it.owner)
+        rememberFriendship(it.owner, it)
+    }
+    val activity = androidx.activity.compose.LocalActivity.current as? MainActivity
+    val marketLink = activity?.marketLink
+    LaunchedEffect(marketLink?.value, reader) {
+        val target = marketLink?.value ?: return@LaunchedEffect
+        marketLink.value = null
+        if (target == live?.owner) {
+            dialog = ""
+            schedule = false
+            site = "market"
+        }
+    }
+    val friendLink = activity?.friendLink
     LaunchedEffect(friendLink?.value,reader) {
         if (friendLink?.value == true && friend != null) {
             friendLink.value = false
@@ -71,10 +88,10 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         android.widget.Toast.makeText(context,"同频交友 · $label",android.widget.Toast.LENGTH_SHORT).show()
         friend.notice = null
     }
-    val link = (androidx.activity.compose.LocalActivity.current as? MainActivity)?.dailyLink
+    val link = activity?.dailyLink
     val daily = reader?.let {
         val device = remember(it) { DailyDevice(model.getApplication(), it) }
-        rememberDaily(device, site == "daily", tab == 0 && site.isEmpty() && !schedule)
+        rememberDaily(device, site == "daily", tab == 0 && site.isEmpty() && !schedule, live)
     }
     LaunchedEffect(link?.value, reader) {
         if (link?.value == true && reader != null) {
@@ -174,7 +191,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         return
     }
     if (site == "experiences" && reader != null && !model.preview) {
-        key(reader) { ExperienceScreen(model.getApplication(), reader) { site = "" } }
+        key(reader) { ExperienceScreen(model.getApplication(), reader, live) { site = "" } }
         return
     }
     if (site == "shares" && reader != null) {

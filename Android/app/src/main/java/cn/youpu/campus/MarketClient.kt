@@ -1,11 +1,19 @@
 package cn.youpu.campus
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -16,6 +24,95 @@ import java.util.UUID
 
 private fun JSONObject.objects(key: String) = getJSONArray(key).let { rows ->
     List(rows.length()) { rows.getJSONObject(it) }
+}
+
+internal fun marketCheckDelay(connected: Boolean, failures: Int, relayUnavailable: Boolean = false): Long = when {
+    failures > 0 -> (5_000L shl (failures - 1).coerceAtMost(5)).coerceAtMost(120_000L)
+    connected -> 60_000L
+    else -> 15_000L
+}.coerceAtLeast(if (relayUnavailable) 60_000L else 0L)
+
+internal fun marketListingChanged(before: List<MarketThread>, after: List<MarketThread>): Boolean {
+    val previous = before.associateBy { it.id }
+    return after.any { row ->
+        val old = previous[row.id] ?: return@any false
+        old.ended != row.ended || old.reserved != row.reserved ||
+            old.reservedHere != row.reservedHere || old.blocked != row.blocked
+    }
+}
+
+internal class MarketNoticesSeen {
+    private var previous = emptySet<String>()
+
+    fun update(threads: List<MarketThread>): Boolean {
+        val fresh = threads.any {
+            it.visible && it.state != "closed" && it.unread > 0 && it.lastId.isNotEmpty() && it.lastId !in previous
+        }
+        previous = threads.mapTo(mutableSetOf()) { it.lastId }
+        return fresh
+    }
+}
+
+internal const val OPEN_MARKET = "cn.youpu.campus.OPEN_MARKET"
+private const val MARKET_CHANNEL = "market"
+private const val MARKET_NOTICE = 41
+
+private fun NotificationManager.marketAllowed() = areNotificationsEnabled() &&
+    getNotificationChannel(MARKET_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+
+private fun NotificationManager.showMarketNotice(app: Application, owner: String) {
+    createNotificationChannel(NotificationChannel(MARKET_CHANNEL, "闲置集市", NotificationManager.IMPORTANCE_DEFAULT))
+    val intent = Intent(app, MainActivity::class.java).setAction(OPEN_MARKET).putExtra("marketOwner", owner)
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    val tap = PendingIntent.getActivity(app, MARKET_NOTICE, intent,
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    val notice = Notification.Builder(app, MARKET_CHANNEL).setSmallIcon(R.drawable.ic_bell)
+        .setContentTitle("闲置集市有新消息").setContentIntent(tap).setAutoCancel(true)
+        .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+    try { notify(owner, MARKET_NOTICE, notice) } catch (_: SecurityException) { }
+}
+
+// 只在业务变化后核对目录，正文的收取与确认仍由集市页负责。
+@Composable
+internal fun MarketNotices(model: CampusModel, owner: String, inMarket: Boolean) {
+    val seen = remember(owner) { MarketNoticesSeen() }
+    val live = model.live ?: return
+    val app = model.getApplication<Application>()
+    val manager = app.getSystemService(NotificationManager::class.java)
+    val viewing by rememberUpdatedState(inMarket)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(owner) {
+        onDispose { manager.cancel(owner, MARKET_NOTICE) }
+    }
+    if (inMarket) LaunchedEffect(owner, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            manager.cancel(owner, MARKET_NOTICE)
+        }
+    }
+    LaunchedEffect(owner, live, lifecycle) {
+        val session = DeviceSession(app)
+        // 仅新消息唤醒，重连、预留与关系变化不为历史未读再发通知。
+        fun revision() = live.revision("market_message", includeReady = false)
+        fun visible() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        var cursor = revision()
+        while (isActive) {
+            snapshotFlow { revision() }.first { it != cursor }
+            delay(250)
+            cursor = revision()
+            if (visible() && viewing) continue
+            if (!visible() && (!live.connected || !manager.marketAllowed())) continue
+            val threads = try {
+                withContext(Dispatchers.IO) {
+                    session.request(owner, "market/inbox").objects("threads").map(::MarketThread)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { continue }
+            if (model.reader != owner || !seen.update(threads)) continue
+            if (visible()) {
+                if (!viewing) Toast.makeText(app, "闲置集市有新消息", Toast.LENGTH_SHORT).show()
+            } else if (live.connected && manager.marketAllowed()) manager.showMarketNotice(app, owner)
+        }
+    }
 }
 
 // 按服务端平台账号和会话分区，绑定后换登录方式仍可查看原聊天。正文不随账号资料备份。
@@ -168,12 +265,15 @@ internal class MarketState(
     }
 
     private suspend fun receive() {
-        val pending = request("pending")
-        if (pending.optBoolean("partial")) schoolsReady = false
-        val incoming = pending.objects("messages").map { MarketMessage(it, false) }
-        receiveMarketMessages(incoming, ::save) { saved ->
-            request("action", JSONObject().put("op", "ack").put("ids", JSONArray(saved.map { it.id })))
-        }
+        // 离线积压超过单页时，上一批落盘并确认后再取下一批。
+        do {
+            val pending = request("pending")
+            if (pending.optBoolean("partial")) schoolsReady = false
+            val incoming = pending.objects("messages").map { MarketMessage(it, false) }
+            receiveMarketMessages(incoming, ::save) { saved ->
+                request("action", JSONObject().put("op", "ack").put("ids", JSONArray(saved.map { it.id })))
+            }
+        } while (incoming.size == 100)
     }
 
     private fun failed(e: Exception): String {
@@ -195,6 +295,8 @@ internal class MarketState(
 
     private suspend fun reload(listings: Boolean) {
         val previous = scope
+        val rules = relations
+        val before = threads
         try {
             inbox()
         } catch (e: Exception) {
@@ -204,7 +306,8 @@ internal class MarketState(
         }
         // 中转库暂不可用时，已授权的商品列表仍可查看。
         var issue = ""
-        if (listings || retryListings || previous != scope) try {
+        if (listings || retryListings || previous != scope || rules != relations ||
+            marketListingChanged(before, threads)) try {
             items = list(scope)
             retryListings = false
         } catch (e: Exception) {
@@ -220,23 +323,36 @@ internal class MarketState(
         syncError = issue
     }
 
-    internal suspend fun poll() {
+    internal suspend fun observe(live: LiveUpdates?) {
         if (owner == null || owner == previewOwner) {
             busy = false
             syncError = "请登录有谱后进入集市。"
             return
         }
-        var round = 0
+        // 回到前台时等一次短握手，首屏加载同时完成 ready 补查。旧服务或弱网不长等。
+        if (live != null && !live.connected) withTimeoutOrNull(350L) { live.online.first { it } }
+        var nextList = 0L
+        var failures = 0
         while (currentCoroutineContext().isActive) {
+            val revision = live?.revision("market")
             lock.withLock {
-                val initial = round == 0
+                val initial = nextList == 0L
                 try {
-                    reload(round++ % 5 == 0)
+                    val now = SystemClock.elapsedRealtime()
+                    val refresh = now >= nextList
+                    reload(refresh)
+                    if (refresh) nextList = now + 60_000L
+                    failures = if (syncError.isEmpty() && schoolsReady) 0 else failures + 1
                 } finally {
                     if (initial) busy = false
                 }
             }
-            delay(5000)
+            // 合并突发消息，查询进行中收到的变化也会补查。旧服务无推送时保留低频同步。
+            val wait = marketCheckDelay(live?.connected == true, failures, me != null && !schoolsReady)
+            if (live == null) delay(wait)
+            else if (withTimeoutOrNull(wait) {
+                snapshotFlow { live.revision("market") }.first { it != revision }
+            } != null) delay(250)
         }
     }
 
@@ -343,8 +459,9 @@ internal fun rememberMarket(model: CampusModel): MarketState {
     val jobs = key(owner) { rememberCoroutineScope() }
     val state = remember(owner, jobs) { MarketState(model.getApplication(), owner, jobs) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(state, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { state.poll() }
+    val live = model.live
+    LaunchedEffect(state, lifecycle, live) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { state.observe(live) }
     }
     return state
 }

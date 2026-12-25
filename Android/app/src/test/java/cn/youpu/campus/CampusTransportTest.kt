@@ -64,10 +64,12 @@ class CampusTransportTest {
             val ca = host.getCertificate("server") as X509Certificate
             val api = CampusApi(lazyOf(CampusTransport(endpoint, ca, identity)))
             assertTrue(runBlocking { api.authenticated("me", "GET", null, "sample").getBoolean("ok") })
-            val events = api.friendEvents(7, "sample")
+            val events = api.liveEvents("sample")
             try {
                 assertFalse(events.instanceFollowRedirects)
-                assertEquals("/api/v1/friendship/events?after=7", events.url.file)
+                assertEquals("/api/v1/live", events.url.file)
+                assertEquals("text/event-stream", events.getRequestProperty("Accept"))
+                assertTrue(events.readTimeout > 90_000)
                 assertEquals(200, events.responseCode)
             } finally { events.disconnect() }
             assertThrows(IOException::class.java) { CampusTransport(endpoint, ca, null).open("me").responseCode }

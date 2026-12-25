@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FriendshipTest {
+    @Test fun onlyRetryTransientFailuresInForeground() {
+        assertEquals(4000L, friendRetryDelay(java.io.IOException(), true, 0))
+        assertEquals(8000L, friendRetryDelay(ApiError(503), true, 1))
+        assertEquals(60000L, friendRetryDelay(ApiError(429), true, 20))
+        assertNull(friendRetryDelay(java.io.IOException(), false, 0))
+        assertNull(friendRetryDelay(ApiError(401), true, 0))
+        assertNull(friendRetryDelay(ApiError(403), true, 0))
+    }
+
     @Test fun avatarOnlyReadsBoundedInlineJpeg() {
         assertEquals("AQID", friendPhotoPayload("data:image/jpeg;base64,AQID"))
         assertNull(friendPhotoPayload("avatar_01"))

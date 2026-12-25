@@ -111,7 +111,22 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
         .await
         .map_err(|_| sqlx::Error::Protocol("school schema".into()))?;
     market::init(db).await?;
-    friendship::init(db).await
+    friendship::init(db).await?;
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(710024)")
+        .execute(&mut *tx)
+        .await?;
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT to_regprocedure('public.youpu_live_change()') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/024_live.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 #[cfg(test)]

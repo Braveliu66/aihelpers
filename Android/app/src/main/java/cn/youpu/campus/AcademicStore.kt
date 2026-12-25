@@ -1,6 +1,9 @@
 package cn.youpu.campus
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,8 +59,30 @@ internal fun schoolResponse(section: String, raw: String): JSONObject {
     return result
 }
 
+// 推送仅标记本人栏目待核实，按需读取有谱缓存，不自动刷新学校。
+internal class AcademicChanges {
+    private var account: String? = null
+    private val checked = mutableSetOf<String>()
+    var revision by mutableIntStateOf(0)
+        private set
+
+    fun invalidate(owner: String) {
+        account = owner
+        checked.clear()
+        revision++
+    }
+
+    fun pending(owner: String, section: String) =
+        owner == account && section != "rooms" && section !in checked
+
+    fun saved(owner: String, section: String, started: Int) {
+        if (account == owner && revision == started) checked.add(section)
+    }
+}
+
 // 空教室整批独立加密，切换个人栏目无需反复解密整学期教室表。
 internal class AcademicStore(private val app: Application, private val sessions: DeviceSession) {
+    val changes = AcademicChanges()
     private val lock = Mutex()
     private val downloads = Mutex()
     private val columns = listOf("rooms", "exams", "scores", "gpa", "profile", "progress", "cet", "innovation", "jobs")
@@ -81,10 +106,12 @@ internal class AcademicStore(private val app: Application, private val sessions:
         savedAcademic(read(owner, section), activeOwner(), owner, section)
     }
 
-    suspend fun fetch(owner: String, section: String, force: Boolean = false): JSONObject = downloads.withLock {
+    suspend fun fetch(owner: String, section: String, force: Boolean = false, preload: Boolean = false): JSONObject = downloads.withLock {
         require(section in columns)
+        val started = changes.revision
         val previous = cached(owner, section)
-        if (!force && previous?.optString("savedDay") == academicDay()) return@withLock previous
+        if (!force && (preload || !changes.pending(owner, section)) && previous?.optString("savedDay") == academicDay())
+            return@withLock previous
         try {
             val data = withContext(Dispatchers.IO) { sessions.schoolData(owner, section) }
             if (section == "rooms" && data.isNull("batch") && previous?.has("batch") == true)
@@ -94,8 +121,10 @@ internal class AcademicStore(private val app: Application, private val sessions:
                 if (activeOwner() == owner) {
                     val current = if (section == "rooms") null else read(owner, section)
                     val saved = (current ?: JSONObject().put("owner", owner)).put(section, data)
-                    try { file(owner, section).save(saved) }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    try {
+                        file(owner, section).save(saved)
+                        changes.saved(owner, section, started)
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) { data.put("cacheFailed", true) }
                 }
             }
@@ -117,7 +146,7 @@ internal class AcademicStore(private val app: Application, private val sessions:
         for (section in targets) {
             if (activeOwner() != owner) return
             try {
-                if (fetch(owner, section, force = refreshed != null).optBoolean("cacheFailed"))
+                if (fetch(owner, section, force = refreshed != null, preload = true).optBoolean("cacheFailed"))
                     failure = java.io.IOException("cache write failed")
             } catch (e: ApiError) {
                 if (e.status in listOf(401, 403, 429)) throw e

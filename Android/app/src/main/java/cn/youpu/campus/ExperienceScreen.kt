@@ -26,6 +26,7 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -39,7 +40,7 @@ private fun JSONObject.stateName() = when (optString("state")) {
 }
 
 @Composable
-internal fun ExperienceScreen(app: Application, owner: String, close: () -> Unit) {
+internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates?, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val b = remember(owner) { ExperienceBoard(app,owner,scope) }
     val scroll = listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState())
@@ -60,6 +61,11 @@ internal fun ExperienceScreen(app: Application, owner: String, close: () -> Unit
     }
     BackHandler { back() }
     LaunchedEffect(b) { b.show("") }
+    OnLiveUpdate(live, "experience") {
+        // 互动只更新本人消息，不重新下载分页列表或打断正在编辑的草稿。
+        snapshotFlow { !b.busy && b.draft == null }.first { it }
+        if (!b.denied && b.mine != "local") b.run { b.me = b.store.get("/me") }
+    }
     // 只在有待转换记录且模块可见时复查审核结果，绝不触发教务登录。
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pending = b.me.rows("archives").any { !it.optBoolean("finished") && it.optString("state") != "returned" }

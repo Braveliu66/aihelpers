@@ -8,6 +8,7 @@ import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -28,7 +29,14 @@ internal fun friendError(e: Exception) = when ((e as? ApiError)?.status) {
     else -> if (e is IOException) "连接中断，请检查网络后重试。" else "未能完成操作，请检查资料或稍后重试。"
 }
 
-internal class FriendshipViewModel(val app: Application, val owner: String) : ViewModel() {
+internal fun friendRetryDelay(error: Exception, visible: Boolean, attempt: Int): Long? {
+    if (!visible) return null
+    if (error is ApiError && error.status == 429) return 60_000L
+    if (error !is IOException && !(error is ApiError && error.status >= 500)) return null
+    return (4_000L shl attempt.coerceAtMost(4)).coerceAtMost(60_000L)
+}
+
+internal class FriendshipViewModel(val app: Application, val owner: String, private val live: LiveUpdates) : ViewModel() {
     val repo = FriendshipRepository(app,owner)
     val status = MutableStateFlow<JSONObject?>(null)
     val updates = MutableStateFlow(0)
@@ -53,7 +61,6 @@ internal class FriendshipViewModel(val app: Application, val owner: String) : Vi
     private var generation = 0L
     var visible = true
     var inThread: String? = null
-    private var receiving = false
 
     fun execute(task: suspend () -> Unit) {
         if (busy) return
@@ -67,17 +74,25 @@ internal class FriendshipViewModel(val app: Application, val owner: String) : Vi
         }
     }
 
-    fun revokeAccess() {
-        generation++
+    fun revokeAccess() = stopReceiving(recheck = false)
+
+    private fun stopReceiving(recheck: Boolean) {
+        val check = ++generation
         startup?.cancel()
         connection?.cancel()
-        status.value = friendJson("eligible" to false)
+        status.value = if (recheck) null else friendJson("eligible" to false)
         offline = null
         clearNotices()
         viewModelScope.launch {
             try { repo.forgetSnapshot() }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "已撤销核验，清除本机缓存失败。" }
+            // 暂停交友同样会返回 403，保留本人恢复交友的入口。
+            if (recheck && visible && check == generation) try {
+                val current = repo.request("status")
+                if (check == generation) applyStatus(current)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* 下次进入时核实 */ }
         }
     }
 
@@ -108,23 +123,39 @@ internal class FriendshipViewModel(val app: Application, val owner: String) : Vi
         }
     }
 
+    private suspend fun retryForeground(request: suspend () -> Unit) {
+        var attempt = 0
+        while (currentCoroutineContext().isActive) {
+            try {
+                request()
+                return
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e is ApiError && e.status in listOf(401,403)) {
+                    stopReceiving(recheck = e.status == 403)
+                    return
+                }
+                delay(friendRetryDelay(e,visible,attempt++) ?: return)
+                if (!visible) return
+            }
+        }
+    }
+
     fun resume() {
         visible = true
         startup?.cancel()
         startup = viewModelScope.launch {
-            // 冷启动离线时还没有 SSE 连接，前台恢复网络后也需要补查。
-            var retry = 1000L
-            while (isActive && visible) {
-                try {
-                    refresh()
-                    if (receiving && status.value?.optBoolean("eligible") == true &&
-                        status.value?.optBoolean("paused") != true) sync(true)
-                    return@launch
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    if (e !is IOException && !(e is ApiError && e.status >= 500)) return@launch
-                    delay(retry)
-                    retry = minOf(5000L, retry * 2)
+            val previous = connection
+            retryForeground {
+                refresh()
+                // 新订阅收到首个版本时会自行补查。
+                if (previous?.isActive == true && previous === connection) sync(true)
+            }
+            // 仅在前台且共享连接断开时，为旧服务和长时间断线提供低频补查。
+            live.online.collectLatest { connected ->
+                if (!connected) while (isActive) {
+                    delay(60_000L)
+                    if (connection?.isActive == true) retryForeground { sync() }
                 }
             }
         }
@@ -158,37 +189,11 @@ internal class FriendshipViewModel(val app: Application, val owner: String) : Vi
     }
 
     private suspend fun listen() {
-        var seconds = 1L
-        while (currentCoroutineContext().isActive) {
-            if (!visible) { delay(1000); continue }
-            try {
-                sync(true)
-                receiving = true
-                repo.events(cursor).collect {
-                    seconds = 1
-                    sync()
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                if (e is ApiError && e.status == 403) {
-                    clearNotices()
-                    try { applyStatus(repo.request("status")); repo.forgetSnapshot() }
-                    catch (error: CancellationException) { throw error }
-                    catch (_: Exception) { status.value = null }
-                    break
-                }
-            } finally { receiving = false }
-            // SSE 断线时前台最多每 5 秒补查一次，后台不轮询。
-            var wait = seconds
-            while (wait > 0) {
-                val step = minOf(5L,wait)
-                delay(step * 1000)
-                wait -= step
-                if (visible && wait > 0) try { sync() }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { break }
-            }
-            seconds = minOf(30L,seconds*2)
+        var first = true
+        live.changes("friendship").collect {
+            // 提示只负责唤醒，游标始终在消息保存、回执和权限复核成功后推进。
+            retryForeground { sync(first) }
+            first = false
         }
     }
 
@@ -239,15 +244,15 @@ internal class FriendshipViewModel(val app: Application, val owner: String) : Vi
 }
 
 @Composable
-internal fun rememberFriendship(owner: String): FriendshipViewModel {
+internal fun rememberFriendship(owner: String, live: LiveUpdates): FriendshipViewModel {
     val app = LocalContext.current.applicationContext as Application
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // 使用账号私有的 Store，切号立即释放视图、连接与提醒。
-    val store = remember(owner) { ViewModelStore() }
+    val store = remember(owner,live) { ViewModelStore() }
     val vm = remember(store) {
         ViewModelProvider(store, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>) = FriendshipViewModel(app,owner) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>) = FriendshipViewModel(app,owner,live) as T
         })[FriendshipViewModel::class.java]
     }
     DisposableEffect(store,lifecycle) {

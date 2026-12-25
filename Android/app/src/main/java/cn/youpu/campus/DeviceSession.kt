@@ -170,7 +170,19 @@ internal class DeviceSession(private val app: Application) {
         return response
     }
 
-    suspend fun friendEvents(owner: String, after: Long) = api.friendEvents(after, session(owner).token)
+    suspend fun liveEvents(owner: String) = authorized(owner) { token ->
+        val connection = api.liveEvents(token)
+        try {
+            if (connection.responseCode != 200) throw ApiError(connection.responseCode)
+            if (connection.contentType?.substringBefore(';') != "text/event-stream")
+                throw java.io.IOException("unexpected event stream")
+            assertActive(owner)
+            connection
+        } catch (e: Exception) {
+            connection.disconnect()
+            throw e
+        }
+    }
 }
 
 internal suspend fun dailyRequest(

@@ -5,6 +5,23 @@ import org.junit.Test
 import org.json.JSONObject
 
 class AcademicStoreTest {
+    @Test fun pushInvalidatesOnlyPrivateSectionsAndLateDownloadsCannotClearANewerHint() {
+        val changes = AcademicChanges()
+        assertFalse(changes.pending("a", "scores"))
+        changes.invalidate("a")
+        val first = changes.revision
+        assertTrue(changes.pending("a", "scores"))
+        assertFalse(changes.pending("b", "scores"))
+        assertFalse(changes.pending("a", "rooms"))
+        changes.invalidate("a")
+        changes.saved("a", "scores", first)
+        assertTrue(changes.pending("a", "scores"))
+        changes.saved("a", "scores", changes.revision)
+        assertFalse(changes.pending("a", "scores"))
+        assertTrue(changes.pending("a", "exams"))
+        assertTrue(changes.pending("a", "jobs"))
+    }
+
     @Test fun genderIsPartOfTheSameOfflineProfileAsCollege() {
         val profile = schoolResponse("profile", """[{"data":{"性别":"女","学院":"示例学院"}}]""")
         val row = JSONObject(profile.toString()).getJSONArray("items").getJSONObject(0).getJSONObject("data")
