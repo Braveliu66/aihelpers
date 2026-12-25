@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
-  title: 有谱账号、教务、校园信息、AI 日报、好物分享与闲置集市
-  version: 0.11.0
+  title: 有谱账号、教务、校园信息、AI 日报、好物分享、闲置集市与经验分享
+  version: 0.12.0
   description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份，USB 教务直登仅可读取本人课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
 externalDocs:
   description: 独立本机管理端契约
@@ -13,6 +13,113 @@ servers:
         default: 192.168.137.1
         description: 调试证书对应的电脑局域网 IPv4 地址
 paths:
+  /api/v1/experiences:
+    get:
+      operationId: listExperiences
+      security: [{session: []}]
+      description: 当前本校身份可见的已发布内容。开发库可按普通账号 ID 单独限时授权经验分享，不含学院、教务或其他模块。每页 20 条。传 id 时返回完整正文和讨论。本人 posts 或 draft 模式优先返回审核稿，普通读者不会读到待审稿。
+      parameters:
+        - {in: query, name: id, schema: {type: string, format: uuid}}
+        - {in: query, name: kind, schema: {type: string, enum: [story, help]}}
+        - {in: query, name: mine, schema: {type: string, enum: [posts, draft, answers, favorites]}}
+        - {in: query, name: scope, schema: {type: string, enum: [school, college]}}
+        - {in: query, name: categories, description: 中文分类用英文逗号分隔，匹配任一项, schema: {type: string}}
+        - {in: query, name: q, schema: {type: string}}
+        - {in: query, name: sort, schema: {type: string, enum: [likes, favorites]}}
+        - {in: query, name: status, schema: {type: string, enum: [open, solved]}}
+        - {in: query, name: offset, schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: 经验或求助，时间单位为 Unix 秒
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, more]
+                properties:
+                  more: {type: boolean}
+                  items: {type: array, items: {$ref: '#/components/schemas/Experience'}}
+        '401': {description: 未登录}
+        '403': {description: 无有效本校身份}
+        '404': {description: 不可见}
+    post:
+      operationId: changeExperience
+      security: [{session: []}]
+      description: submit 提交标题、正文、分类、学院与配图，编辑带 id。转帖带 source、原帖 version、revision 及本地 device。confirm 带经验 id、source、device 和最新已落盘的 revision。solve 用 enabled 标记或撤销解决，可传被采纳的 reply。read 的 id 为消息编号。setting 的 kind 为 college、answers、replies 或 accepted。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [op]
+              properties:
+                op: {type: string, enum: [submit, withdraw, confirm, reply, remove, solve, report, favorite, like, setting, read]}
+                id: {type: string, format: uuid}
+                reply: {type: string, format: uuid}
+                source: {type: string, format: uuid}
+                version: {type: string, format: uuid}
+                device: {type: string, format: uuid}
+                revision: {type: integer, format: int64}
+                kind: {type: string, enum: [story, help, answers, replies, accepted, college]}
+                enabled: {type: boolean}
+                title: {type: string, maxLength: 120}
+                body: {type: string, maxLength: 20000, description: 发言最多 5000 字，举报最多 500 字}
+                categories: {type: array, minItems: 1, items: {type: string}}
+                colleges: {type: array, description: 空数组为全校, items: {type: string, format: uuid}}
+                photos: {type: array, maxItems: 9, items: {type: string, description: Base64 JPEG 或原图标识}}
+      responses:
+        '200':
+          description: 送审返回 id 和版本，解决返回是否提示转帖，确认返回是否已发布
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  version: {type: string, format: uuid}
+                  prompt: {type: boolean}
+                  finished: {type: boolean}
+        '400': {description: 操作或内容无效}
+        '401': {description: 未登录}
+        '403': {description: 无有效本校身份}
+        '404': {description: 不可见}
+        '409': {description: 版本或审核状态变化，请刷新}
+  /api/v1/experiences/me:
+    get:
+      operationId: experienceProfile
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 使用本地已核验身份，不访问教务。仅返回本人通知与转换进度。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  alias: {type: string}
+                  college: {type: string, nullable: true, format: uuid}
+                  useCollege: {type: boolean}
+                  answers: {type: boolean}
+                  replies: {type: boolean}
+                  accepted: {type: boolean}
+                  colleges: {type: array, items: {type: object, required: [id, name]}}
+                  messages: {type: array, items: {type: object, required: [id, post, title, kind, seen, reply]}}
+                  archives: {type: array, items: {type: object, required: [source, story, finished, saved, state]}}
+        '401': {description: 未登录}
+        '403': {description: 无有效本校身份}
+  /api/v1/experiences/photos/{id}:
+    get:
+      operationId: experiencePhoto
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/SharePhoto'}
+        '401': {description: 未登录}
+        '403': {description: 无有效本校身份}
+        '404': {description: 图片不可见}
   /api/v1/market/items:
     get:
       operationId: marketItems
@@ -761,6 +868,36 @@ components:
       required: true
       schema: {type: string, format: uuid}
   schemas:
+    Experience:
+      type: object
+      required: [id, version, revision, kind, title, body, state, categories, colleges, photos, author, owned, created, updated, solved]
+      properties:
+        id: {type: string, format: uuid}
+        version: {type: string, format: uuid}
+        revision: {type: integer, format: int64}
+        kind: {type: string, enum: [story, help]}
+        title: {type: string}
+        body: {type: string}
+        author: {type: string}
+        owned: {type: boolean}
+        state: {type: string, enum: [pending, approved, published, returned]}
+        hasPublished: {type: boolean}
+        reason: {type: string}
+        categories: {type: array, items: {type: string}}
+        colleges: {type: array, items: {type: string, format: uuid}}
+        photos: {type: array, items: {type: string, format: uuid}}
+        created: {type: integer, format: int64}
+        updated: {type: integer, format: int64}
+        solved: {type: boolean}
+        manual: {type: boolean}
+        accepted: {type: string, format: uuid, nullable: true}
+        conversion: {type: object, nullable: true}
+        count: {type: integer}
+        likes: {type: integer}
+        favorites: {type: integer}
+        liked: {type: boolean}
+        favorited: {type: boolean}
+        replies: {type: array, items: {type: object, required: [id, parent, body, author, owned, created, likes, liked]}}
     MarketPerson:
       type: object
       required: [id, name, school, label, student, gender]

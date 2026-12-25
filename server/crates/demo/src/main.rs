@@ -5,6 +5,7 @@ mod daily;
 mod mobile;
 mod school;
 mod shares;
+mod experience;
 mod market;
 use sqlx::PgPool;
 #[cfg(test)]
@@ -91,6 +92,7 @@ fn api_with_market(db: PgPool, market: market::Market) -> Router {
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
         .merge(shares::routes())
+        .merge(experience::routes())
         .with_state(accounts)
         .merge(market.routes())
         .layer(middleware::from_fn(monitor))

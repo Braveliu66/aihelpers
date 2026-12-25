@@ -87,7 +87,7 @@ async fn reader(db: &PgPool, username: &str) -> (i64, String) {
     (id, secret)
 }
 
-fn picture() -> String {
+pub(super) fn picture() -> String {
     let mut jpeg = Vec::new();
     JpegEncoder::new(&mut jpeg)
         .encode_image(&RgbImage::new(4, 4))

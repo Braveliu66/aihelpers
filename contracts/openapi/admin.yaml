@@ -1,13 +1,39 @@
 openapi: 3.0.3
 info:
   title: 有谱本机管理服务
-  version: 1.1.0
+  version: 1.2.0
   description: 独立会话。写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。禁止缓存。
 servers:
   - url: https://127.0.0.1:18766
 security:
   - admin: []
 paths:
+  /api/v1/admin/experiences:
+    get:
+      summary: 主帖待审版本或待处理举报。指定编号时返回对应配图。
+      parameters:
+        - {in: query, name: status, schema: {type: string, enum: [reports, '']}}
+        - {in: query, name: id, schema: {type: string, format: uuid}}
+        - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: 审核指定版本或处理举报，要求同源和独立管理员会话
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, action, reason]
+              properties:
+                id: {type: string, format: uuid}
+                action: {type: string, enum: [approve, return, hide, dismiss]}
+                reason: {type: string, description: 退回原因对投稿人可见}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/auth/login:
     post:
       summary: 登录
