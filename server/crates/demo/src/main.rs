@@ -6,6 +6,7 @@ mod mobile;
 mod school;
 mod shares;
 mod experience;
+mod friendship;
 mod market;
 use sqlx::PgPool;
 #[cfg(test)]
@@ -49,7 +50,8 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
     youpu_school::sync::init(db)
         .await
         .map_err(|_| sqlx::Error::Protocol("school schema".into()))?;
-    market::init(db).await
+    market::init(db).await?;
+    friendship::init(db).await
 }
 
 #[cfg(test)]
@@ -87,6 +89,7 @@ fn api_with_market(db: PgPool, market: market::Market) -> Router {
             get(mobile::status).post(mobile::start),
         )
         .route("/api/v1/school/login/verify", post(mobile::verify))
+        .route("/api/v1/school/profile/verification",get(school::verification).put(school::authorize_verification))
         .route("/api/v1/school/{section}", get(school::read))
         .route("/api/v1/school/{section}/refresh", post(school::refresh))
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
@@ -94,6 +97,7 @@ fn api_with_market(db: PgPool, market: market::Market) -> Router {
         .merge(shares::routes())
         .merge(experience::routes())
         .with_state(accounts)
+        .merge(friendship::routes(market.clone()))
         .merge(market.routes())
         .layer(middleware::from_fn(monitor))
 }
@@ -103,6 +107,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     init(&db).await?;
     let market = market::Market::start(db.clone()).await?;
+    friendship::start(market.clone());
+    friendship::worker(db.clone());
     metrics::start(db.clone()).await?;
     // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
     tokio::spawn(youpu_school::campus::run(db.clone()));

@@ -1,13 +1,52 @@
 openapi: 3.0.3
 info:
   title: 有谱本机管理服务
-  version: 1.2.0
+  version: 1.3.0
   description: 独立会话。写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。禁止缓存。
 servers:
   - url: https://127.0.0.1:18766
 security:
   - admin: []
 paths:
+  /api/v1/admin/friendship:
+    get:
+      summary: 同频交友批次、用户、待审资料、举报及规则
+      parameters:
+        - {in: query, name: kind, schema: {type: string, enum: [rounds, members, reviews, reports, settings]}}
+        - {in: query, name: page, schema: {type: integer, minimum: 1}}
+        - {in: query, name: q, schema: {type: string}}
+        - {in: query, name: id, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 只返回管理所需的资料，批次含 summary，规则含 config。指定审核记录 id 获取交友卡详情时，content.avatar 可含待审的 128×128 JPEG 数据 URI，列表不返回图片。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {type: object}}
+                  summary: {type: object}
+                  config: {type: object}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: 审核文字与头像、处理举报及申诉、暂停或恢复交友，按版本更新后续批次配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, reason]
+              properties:
+                action: {type: string, enum: [approve, return, close, suspend, restore, config]}
+                id: {type: string, format: uuid}
+                reason: {type: string}
+                reply: {type: string}
+                version: {type: integer}
+                patch: {type: object}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/experiences:
     get:
       summary: 主帖待审版本或待处理举报。指定编号时返回对应配图。

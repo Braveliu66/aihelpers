@@ -10,8 +10,8 @@ android {
         applicationId = "cn.youpu.campus"
         minSdk = 26
         targetSdk = 37
-        versionCode = 12
-        versionName = "0.12-dev"
+        versionCode = 13
+        versionName = "0.13-dev"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
     }
     buildTypes { debug {

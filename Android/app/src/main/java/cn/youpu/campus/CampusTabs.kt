@@ -52,6 +52,21 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     var dialog by remember { mutableStateOf("") }
     var site by rememberSaveable { mutableStateOf("") }
     val reader = model.reader?.takeUnless { guest }
+    val friend = reader?.takeUnless { model.preview }?.let { rememberFriendship(it) }
+    val friendLink = (androidx.activity.compose.LocalActivity.current as? MainActivity)?.friendLink
+    LaunchedEffect(friendLink?.value,reader) {
+        if (friendLink?.value == true && friend != null) {
+            friendLink.value = false
+            dialog = ""
+            schedule = false
+            site = "friendship"
+        }
+    }
+    LaunchedEffect(friend?.notice) {
+        val label = friend?.notice ?: return@LaunchedEffect
+        android.widget.Toast.makeText(context,"同频交友 · $label",android.widget.Toast.LENGTH_SHORT).show()
+        friend.notice = null
+    }
     val link = (androidx.activity.compose.LocalActivity.current as? MainActivity)?.dailyLink
     val daily = reader?.let {
         val device = remember(it) { DailyDevice(model.getApplication(), it) }
@@ -71,6 +86,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
             "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
+            "同频交友" -> site = "friendship"
             "每日复盘" -> site = "review"
             "待办清单" -> site = "tasks"
             "番茄专注" -> context.startActivity(android.content.Intent(context, FocusActivity::class.java))
@@ -91,6 +107,10 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     }
     fun openSchedule() {
         if (week != null) schedule = true else dialog = "课程表"
+    }
+    if (site == "friendship") {
+        key(owner) { FriendshipScreen(friend, model, journal) { site = "" } }
+        return
     }
     if (site == "review") {
         key(owner) { JournalScreen(journal) { site = "" } }
@@ -153,7 +173,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             when (tab) {
                 0 -> Today(journal, week, status, ::openSchedule, ::openFunction)
                 1 -> Functions(week, ::openSchedule, ::openFunction)
-                else -> MyPage(model, guest, ::openSchedule) { dialog = it }
+                else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) { dialog = it }
             }
         }
         NavigationBar(containerColor = colors.surface.copy(alpha = .88f), windowInsets = WindowInsets(0),
@@ -339,7 +359,7 @@ private fun Functions(week: Week?, schedule: () -> Unit, show: (String) -> Unit)
 }
 
 @Composable
-private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, show: (String) -> Unit) {
+private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, revoked: () -> Unit, show: (String) -> Unit) {
     val account = model.account
     val academic = !guest && !model.preview && model.academic
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -382,6 +402,7 @@ private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, sho
         Text(model.lastCheck?.let { "上次验证　$it" } ?: "尚未核实账号信息")
         OutlinedButton(model::refresh, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("刷新账号信息") }
     }
+    if (account != null && !guest && !model.preview) VerifyFriendIdentity(model,revoked)
     if (academic) OutlinedButton(schedule, Modifier.fillMaxWidth()) { Text("查看课表") }
     val exit = if (guest) "返回登录" else "退出登录"
     TextButton({ show(exit) }, enabled = academic || !model.busy, modifier = Modifier.fillMaxWidth()) {

@@ -441,3 +441,9 @@ async fn check_feed(db: &PgPool, token: &str) {
         json!([])
     );
 }
+
+#[tokio::test]
+async fn friendship_rejects_unauthenticated_requests() {
+    let db = PgPool::connect_lazy("postgres://localhost/aihelper_test").unwrap();
+    call(&db,"friendship/status",None,"",401).await;
+}

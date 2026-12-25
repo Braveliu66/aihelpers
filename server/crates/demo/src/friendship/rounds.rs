@@ -1,0 +1,407 @@
+use super::*;
+use matching::Candidate;
+
+pub(super) async fn current(db: &PgPool) -> Api<String> {
+    if let Some(id)=sqlx::query_scalar("SELECT id::text FROM friendship.round WHERE cutoff>now() AND state='open' ORDER BY id LIMIT 1")
+        .fetch_optional(db).await.map_err(db_error)? {return Ok(id)}
+    // 以数据库北京时间定位报名批次，跨截止点后只允许下一轮报名。已建批次不随配置漂移。
+    sqlx::query_scalar("WITH base AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date d,config c FROM friendship.settings),
+    friday AS (SELECT d+(5-extract(isodow FROM d)::int+7)%7+off as f,c FROM base CROSS JOIN (VALUES(0),(7)) AS days(off)),
+    times AS (SELECT f,c,(f+make_interval(mins=>(c->>'revealMinute')::int)) AT TIME ZONE 'Asia/Shanghai' AS reveal FROM friday),
+    selected AS (SELECT f,c,reveal, reveal-make_interval(mins=>(c->>'closeBefore')::int) cutoff FROM times)
+    INSERT INTO friendship.round(id,cutoff,reveal_at,config)
+    SELECT f,cutoff,reveal,c FROM selected WHERE coalesce((SELECT r.cutoff FROM friendship.round r WHERE r.id=f),cutoff)>now()
+    ORDER BY f LIMIT 1 ON CONFLICT(id) DO UPDATE SET id=excluded.id RETURNING id::text")
+    .fetch_one(db).await.map_err(db_error)
+}
+
+const HISTORY:&str="SELECT jsonb_build_object('roundId',r.id::text,'state',
+ CASE WHEN r.state<>'revealed' OR r.reveal_at>now() THEN 'computing'
+ WHEN m.id IS NULL THEN 'empty' WHEN m.void OR NOT EXISTS(SELECT FROM friendship.people WHERE account=CASE WHEN m.a=$1 THEN m.b ELSE m.a END) THEN 'expired'
+ WHEN EXISTS(SELECT FROM friendship.active_thread WHERE id=m.id) THEN 'matched'
+ WHEN m.expires<=now() OR mm.decision='decline' OR EXISTS(SELECT FROM friendship.relationship WHERE id=m.id)
+ THEN 'expired' ELSE 'ready' END,
+ 'matchId',CASE WHEN r.state='revealed' AND r.reveal_at<=now() AND NOT m.void THEN m.id END,
+ 'resultMode',CASE WHEN r.state='revealed' AND r.reveal_at<=now() AND NOT m.void THEN m.result->>'resultMode' END)
+ FROM friendship.registration g JOIN friendship.round r ON r.id=g.round_id
+ LEFT JOIN friendship.match_member mm USING(round_id,account)
+ LEFT JOIN friendship.match m ON m.id=mm.match_id
+ WHERE g.account=$1 AND r.cutoff<=now() ORDER BY r.id DESC";
+
+pub(super) async fn status(State(s): State<Market>, h: HeaderMap) -> Reply {
+    let id = account(&s.db, &h).await?;
+    let round = current(&s.db).await?;
+    let mut v:Value=sqlx::query_scalar("SELECT jsonb_build_object(
+    'eligible',i.account IS NOT NULL AND NOT coalesce(p.suspended,false),
+    'paused',coalesce(p.paused,false),'gender',i.gender,'grade',i.grade,'college',i.college,
+    'serverTime',floor(extract(epoch FROM now())*1000)::bigint,'roundId',r.id::text,
+    'cutoffAt',(extract(epoch FROM r.cutoff)*1000)::bigint,'revealAt',(extract(epoch FROM r.reveal_at)*1000)::bigint,
+    'registered',EXISTS(SELECT FROM friendship.registration WHERE round_id=r.id AND account=$1),
+    'unread',(SELECT count(*) FROM friendship.delivery d JOIN friendship.active_thread t ON t.id=d.thread
+    WHERE d.recipient=$1 AND NOT d.seen AND d.status IN ('waiting','purge','done')))
+    FROM friendship.round r LEFT JOIN academic.friendship_identity i ON i.account=$1
+    LEFT JOIN friendship.profile p ON p.account=$1 WHERE r.id=$2::text::date")
+    .bind(id).bind(round).fetch_one(&s.db).await.map_err(db_error)?;
+    let last = if v["eligible"] == true {
+        sqlx::query_scalar::<_, Value>(&format!("{HISTORY} LIMIT 1"))
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await
+            .map_err(db_error)?
+    } else {
+        None
+    };
+    v["resultState"] = last
+        .as_ref()
+        .map(|a| a["state"].clone())
+        .unwrap_or(json!("none"));
+    v["resultRoundId"] = last.map(|a| a["roundId"].clone()).unwrap_or(Value::Null);
+    v["provider"] = json!(portrait::provider());
+    Ok(Json(v))
+}
+pub(super) async fn history(State(s): State<Market>, h: HeaderMap) -> Reply {
+    let id = session(&s.db, &h).await?;
+    let rows: Vec<Value> = sqlx::query_scalar(HISTORY)
+        .bind(id)
+        .fetch_all(&s.db)
+        .await
+        .map_err(db_error)?;
+    Ok(Json(json!({"items":rows})))
+}
+fn date(r: &str) -> Api<()> {
+    chrono::NaiveDate::parse_from_str(r, "%Y-%m-%d")
+        .map(|_| ())
+        .map_err(|_| INVALID)
+}
+pub(super) async fn registered(
+    State(s): State<Market>,
+    h: HeaderMap,
+    Path(r): Path<String>,
+) -> Reply {
+    let id = member(&s.db, &h).await?;
+    date(&r)?;
+    let v:Option<Value>=sqlx::query_scalar("SELECT data->'request' FROM friendship.registration WHERE account=$1 AND round_id=$2::text::date")
+        .bind(id).bind(r).fetch_optional(&s.db).await.map_err(db_error)?;
+    Ok(Json(v.unwrap_or(json!({}))))
+}
+pub(super) async fn cancel(State(s): State<Market>, h: HeaderMap, Path(r): Path<String>) -> Reply {
+    let id = account(&s.db, &h).await?;
+    date(&r)?;
+    let mut tx = s.db.begin().await.map_err(db_error)?;
+    open_round(&mut tx, &r).await?;
+    sqlx::query("DELETE FROM friendship.registration WHERE round_id=$1::text::date AND account=$2")
+        .bind(&r)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    profile::review(&mut tx, id, "weekly", Value::Null, Some(&r)).await?;
+    tx.commit().await.map_err(db_error)?;
+    ok()
+}
+async fn open_round(tx: &mut Tx<'_>, r: &str) -> Api<Value> {
+    sqlx::query_scalar("SELECT config FROM friendship.round WHERE id=$1::text::date AND cutoff>clock_timestamp() AND state='open' FOR SHARE")
+        .bind(r).fetch_optional(&mut **tx).await.map_err(db_error)?.ok_or(CONFLICT)
+}
+
+pub(super) async fn register(
+    State(s): State<Market>,
+    h: HeaderMap,
+    Path(r): Path<String>,
+    Json(v): Json<Value>,
+) -> Reply {
+    let id = session(&s.db, &h).await?;
+    valid_keys(
+        &v,
+        &[
+            "mode",
+            "targetGender",
+            "allowLowerScore",
+            "profileRevision",
+            "portraitRevision",
+            "activityIds",
+            "weeklyAnswer",
+            "confirmDisplay",
+        ],
+    )?;
+    let mode = field(&v, "mode", 12)?;
+    if !matches!(mode, "combined" | "friendship" | "partner")
+        || !matches!(field(&v, "targetGender", 6)?, "any" | "male" | "female")
+        || v["confirmDisplay"] != true
+        || !v["allowLowerScore"].is_boolean()
+    {
+        return Err(INVALID);
+    }
+    if current(&s.db).await? != r {
+        return Err(CONFLICT);
+    }
+    let mut tx = s.db.begin().await.map_err(db_error)?;
+    let config = open_round(&mut tx, &r).await?;
+    let row:Value=sqlx::query_scalar("SELECT jsonb_build_object('rev',p.revision,'draft',p.draft,
+      'portrait',coalesce(o.data,'{}'),'portraitRev',coalesce(o.revision,0),'answers',coalesce(a.answers,'{}'),
+      'activities',coalesce(f.activities,'[]'),'card',jsonb_build_object('nickname',p.nickname,'intro',p.intro),
+      'notes',(SELECT content FROM friendship.review WHERE account=$1 AND state='approved' AND kind='notes' LIMIT 1))
+      FROM friendship.profile p JOIN friendship.people i USING(account)
+      LEFT JOIN friendship.answer a ON a.account=p.account AND a.version=$2
+      LEFT JOIN friendship.portrait o ON o.account=p.account LEFT JOIN friendship.activity_preference f ON f.account=p.account
+      WHERE p.account=$1 FOR UPDATE OF p").bind(id).bind(config["version"].as_i64().ok_or(CONFLICT)?)
+      .fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(FORBIDDEN)?;
+    if row["rev"] != v["profileRevision"] || row["portraitRev"] != v["portraitRevision"] {
+        return Err(CONFLICT);
+    }
+    let requested = v["activityIds"].as_array().ok_or(INVALID)?;
+    let mut acts = Vec::new();
+    if mode != "friendship" {
+        for mut item in row["activities"]
+            .as_array()
+            .ok_or(INVALID)?
+            .iter()
+            .filter(|x| requested.contains(&x["id"]))
+            .cloned()
+        {
+            item.as_object_mut().ok_or(INVALID)?.remove("note");
+            acts.push(item);
+        }
+        if acts.is_empty() || acts.len() != requested.len() {
+            return Err(INVALID);
+        }
+    }
+    let draft = &row["draft"];
+    if mode != "partner"
+        && row["answers"] == json!({})
+        && !draft["interests"].as_array().is_some_and(|i| !i.is_empty())
+        && !portrait::has_traits(&row["portrait"], true)
+    {
+        return Err(INVALID);
+    }
+    let mut card = row["card"].clone();
+    if draft["showInterests"] == true {
+        card["interests"] = draft["interests"].clone();
+    }
+    for flag in ["showCollege", "showGrade"] {
+        card[flag] = json!(draft[flag] == true);
+    }
+    card["portrait"] = portrait::public(&row["portrait"]);
+    if mode != "friendship" {
+        card["notes"] = row["notes"].clone();
+    }
+    let answer = field(&v, "weeklyAnswer", 200)?;
+    let preset = config["weeklyOptions"]
+        .as_array()
+        .ok_or(CONFLICT)?
+        .contains(&json!(answer));
+    let review = if answer.is_empty() || preset {
+        Value::Null
+    } else {
+        json!({"weeklyAnswer":answer})
+    };
+    card["weeklyAnswer"] = if preset { json!(answer) } else { Value::Null };
+    let mut data = json!({"mode":mode,"targetGender":v["targetGender"],"allowLowerScore":v["allowLowerScore"],
+        "request":v,"profile":{"interests":draft["interests"],"showInterests":draft["showInterests"]},
+        "answers":row["answers"],"portrait":row["portrait"],"activities":acts});
+    data["request"]["weeklyAnswer"] = json!(answer);
+    let changed=sqlx::query("INSERT INTO friendship.registration(account,round_id,data,card,revision) VALUES ($1,$2::text::date,$3,$4,1)
+    ON CONFLICT(round_id,account) DO UPDATE SET data=excluded.data,card=excluded.card,revision=friendship.registration.revision+1
+    WHERE friendship.registration.data IS DISTINCT FROM excluded.data OR friendship.registration.card-'weeklyAnswer' IS DISTINCT FROM excluded.card-'weeklyAnswer'")
+    .bind(id).bind(&r).bind(data).bind(card).execute(&mut *tx).await.map_err(db_error)?;
+    if changed.rows_affected() > 0 {
+        profile::review(&mut tx, id, "weekly", review, Some(&r)).await?;
+    }
+    tx.commit().await.map_err(db_error)?;
+    ok()
+}
+
+pub(super) async fn result(State(s): State<Market>, h: HeaderMap, Path(r): Path<String>) -> Reply {
+    let id = session(&s.db, &h).await?;
+    date(&r)?;
+    let row:Value=sqlx::query_scalar("SELECT jsonb_build_object('matchId',m.id,'result',m.result,'first',m.a=$1,
+      'card',g.card||jsonb_build_object('avatar',p.avatar),'publicId',p.public_id,'gender',p.gender,
+      'college',CASE WHEN current_card.draft->'showCollege'='true'::jsonb THEN p.college END,
+      'grade',CASE WHEN current_card.draft->'showGrade'='true'::jsonb THEN p.grade END,
+      'decision',mm.decision,'weeklyQuestion',r.config->'weeklyQuestion',
+      'decisionUntil',(extract(epoch FROM m.expires)*1000)::bigint,
+      'state',CASE WHEN t.id IS NOT NULL THEN 'matched' WHEN m.expires<=now() OR mm.decision='decline' THEN 'expired' ELSE 'ready' END)
+      FROM friendship.match m JOIN friendship.match_member mm ON m.id=mm.match_id AND mm.account=$1
+      JOIN friendship.round r ON r.id=m.round_id JOIN friendship.people p ON p.account=CASE WHEN m.a=$1 THEN m.b ELSE m.a END
+      JOIN friendship.registration g ON g.account=p.account AND g.round_id=m.round_id
+      JOIN friendship.profile current_card ON current_card.account=p.account
+      LEFT JOIN friendship.active_thread t ON t.id=m.id
+      WHERE r.id=$2::text::date AND r.state='revealed' AND m.reveal_at<=now() AND NOT m.void AND
+        (t.id IS NOT NULL OR (m.expires>now() AND mm.decision<>'decline' AND NOT EXISTS
+           (SELECT FROM friendship.relationship WHERE id=m.id))) AND
+        NOT EXISTS(SELECT FROM friendship.block WHERE (account=$1 AND peer=p.account) OR (account=p.account AND peer=$1))")
+      .bind(id).bind(r).fetch_optional(&s.db).await.map_err(db_error)?.ok_or(MISSING)?;
+    let mut card = row["card"].clone();
+    card["publicId"] = row["publicId"].clone();
+    card["gender"] = row["gender"].clone();
+    card["verifiedStudent"] = json!(true);
+    if card["showGrade"] == true {
+        card["grade"] = row["grade"].clone();
+    }
+    if card["showCollege"] == true {
+        card["college"] = row["college"].clone();
+    }
+    if let Some(notes) = card["notes"].as_object_mut() {
+        notes.retain(|key, _| {
+            row["result"]["commonActivities"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x["id"] == *key))
+        });
+    }
+    let first = row["first"] == true;
+    let m = &row["result"];
+    Ok(Json(
+        json!({"matchId":row["matchId"],"resultMode":m["resultMode"],"scores":m["scores"],"reasons":m["reasons"],
+       "peer":card,"commonActivities":m["commonActivities"],"weeklyQuestion":row["weeklyQuestion"],
+       "decision":row["decision"],"decisionUntil":row["decisionUntil"],"state":row["state"],
+       "sourceCategories":m[if first{"sourceB"}else{"sourceA"}],"mySourceCategories":m[if first{"sourceA"}else{"sourceB"}]}),
+    ))
+}
+
+pub(super) async fn decide(
+    State(s): State<Market>,
+    h: HeaderMap,
+    Path(mid): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Reply {
+    let id = session(&s.db, &h).await?;
+    let choice = field(&body, "decision", 7)?;
+    if !matches!(choice, "accept" | "decline") {
+        return Err(INVALID);
+    }
+    let mut tx = s.db.begin().await.map_err(db_error)?;
+    let (a,b):(i64,i64)=sqlx::query_as("SELECT a,b FROM friendship.match m JOIN friendship.round r ON r.id=m.round_id
+       JOIN friendship.people pa ON pa.account=m.a JOIN friendship.people pb ON pb.account=m.b
+       WHERE m.id=$1 AND $2 IN (m.a,m.b) AND r.state='revealed' AND NOT m.void AND m.reveal_at<=now() AND m.expires>now()
+       AND NOT EXISTS(SELECT FROM friendship.block WHERE (account=m.a AND peer=m.b) OR (account=m.b AND peer=m.a)) FOR UPDATE OF m")
+       .bind(mid).bind(id).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(MISSING)?;
+    let n=sqlx::query("UPDATE friendship.match_member SET decision=$3 WHERE match_id=$1 AND account=$2 AND decision IN ('pending',$3)")
+     .bind(mid).bind(id).bind(choice).execute(&mut *tx).await.map_err(db_error)?;
+    if n.rows_affected() != 1 {
+        return Err(CONFLICT);
+    }
+    if choice=="accept" && sqlx::query_scalar::<_,bool>("SELECT count(*)=2 FROM friendship.match_member WHERE match_id=$1 AND decision='accept'")
+       .bind(mid).fetch_one(&mut *tx).await.map_err(db_error)?{
+        social::connect(&mut tx,mid,a,b).await?;
+    }
+    tx.commit().await.map_err(db_error)?;
+    ok()
+}
+
+// 当轮独占的锁只占一个连接。候选计算移出异步运行时，重启后可接手未提交的批次。
+pub(super) async fn tick(db: &PgPool) -> Api<()> {
+    let mut tx = db.begin().await.map_err(db_error)?;
+    let batch:Option<(String,Value,i64)>=sqlx::query_as("SELECT id::text,config,(extract(epoch FROM reveal_at)*1000)::bigint
+        FROM friendship.round WHERE state='open' AND cutoff<=now() ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED")
+        .fetch_optional(&mut *tx).await.map_err(db_error)?;
+    if let Some((r, config, reveal)) = batch {
+        let start = std::time::Instant::now();
+        let outcome = compute(&mut tx, &r, config, reveal).await;
+        if let Err(error) = outcome {
+            tx.rollback().await.map_err(db_error)?;
+            sqlx::query("UPDATE friendship.round SET failures=failures+1 WHERE id=$1::text::date AND state='open'")
+              .bind(&r).execute(db).await.map_err(db_error)?;
+            return Err(error);
+        }
+        sqlx::query(
+            "UPDATE friendship.round SET state='ready',duration_ms=$2 WHERE id=$1::text::date",
+        )
+        .bind(r)
+        .bind(start.elapsed().as_millis() as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    }
+    // 截止至揭晓之间若发生学籍更新，不能将旧偏好下的结果交给任一方。
+    sqlx::query("WITH due AS (
+        UPDATE friendship.round SET state='revealed' WHERE state='ready' AND reveal_at<=now() RETURNING id,reveal_at),
+      candidates AS MATERIALIZED (
+        SELECT g.round_id,g.account,p.gender,g.data->>'targetGender' AS target
+        FROM due JOIN friendship.registration g ON g.round_id=due.id JOIN friendship.people p USING(account)),
+      invalid AS MATERIALIZED (
+        SELECT m.id FROM due JOIN friendship.match m ON m.round_id=due.id
+        LEFT JOIN candidates a ON a.round_id=m.round_id AND a.account=m.a
+        LEFT JOIN candidates b ON b.round_id=m.round_id AND b.account=m.b
+        WHERE NOT m.void AND (a.gender IS NULL OR b.gender IS NULL
+          OR a.target NOT IN ('any',b.gender) OR b.target NOT IN ('any',a.gender)))
+      , cancelled AS (UPDATE friendship.match m SET void=true FROM invalid WHERE m.id=invalid.id RETURNING m.id)
+    INSERT INTO friendship.event(account,kind,ref)
+    SELECT g.account,'match',CASE WHEN c.id IS NULL THEN mm.match_id END
+    FROM due JOIN candidates g ON g.round_id=due.id
+    LEFT JOIN friendship.match_member mm ON mm.round_id=g.round_id AND mm.account=g.account
+    LEFT JOIN cancelled c ON c.id=mm.match_id
+    WHERE due.reveal_at>now()-interval '72 hours' ORDER BY g.account")
+        .execute(&mut *tx).await.map_err(db_error)?;
+    sqlx::query("WITH remind AS (UPDATE friendship.match SET reminded=true WHERE NOT void AND NOT reminded AND reveal_at<=now()
+        AND expires>now() AND expires<=now()+interval '6 hours' RETURNING id)
+    INSERT INTO friendship.event(account,kind,ref) SELECT mm.account,'expiry',m.id FROM remind m
+    JOIN friendship.match_member mm ON mm.match_id=m.id WHERE mm.decision='pending' ORDER BY mm.account")
+        .execute(&mut *tx).await.map_err(db_error)?;
+    tx.commit().await.map_err(db_error)
+}
+async fn compute(tx: &mut Tx<'_>, r: &str, config: Value, reveal: i64) -> Api<()> {
+    let rows: Vec<(i64, String, Value, i64)> = sqlx::query_as(
+        "SELECT p.account,p.gender,g.data,g.revision FROM friendship.registration g
+      JOIN friendship.people p USING(account) WHERE g.round_id=$1::text::date ORDER BY p.account",
+    )
+    .bind(r)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    let versions: Vec<_> = rows.iter().map(|row| (row.0, row.3)).collect();
+    let users: Vec<_> = rows
+        .into_iter()
+        .map(|(account, gender, data, _)| Candidate {
+            account,
+            gender,
+            data,
+        })
+        .collect();
+    let exclude:Vec<(i64,i64)>=sqlx::query_as("SELECT least(account,peer),greatest(account,peer) FROM friendship.block
+      UNION SELECT a,b FROM friendship.relationship WHERE active
+      UNION SELECT a,b FROM friendship.match WHERE round_id>=$1::text::date-7*$2::int AND round_id<$1::text::date")
+      .bind(r).bind(config["skipWeeks"].as_i64().unwrap_or(12) as i32).fetch_all(&mut **tx).await.map_err(db_error)?;
+    let pairs = tokio::task::spawn_blocking(move || {
+        matching::allocate(&users, &exclude.into_iter().collect(), &config, reveal)
+    })
+    .await
+    .map_err(|_| CONFLICT)?;
+    let mut records = Vec::with_capacity(pairs.len());
+    for (a, b, mut result) in pairs {
+        if a > b {
+            let a = result["sourceA"].take();
+            result["sourceA"] = result["sourceB"].take();
+            result["sourceB"] = a;
+        }
+        records.push(json!({"a":a.min(b),"b":a.max(b),"result":result}));
+    }
+    // 计算期间用户仍可退出或拉黑。提交前重新校验，按账号顺序加锁。
+    let locked: Vec<(i64,i64)> = sqlx::query_as(
+        "SELECT p.account,g.revision FROM friendship.profile p JOIN friendship.registration g USING(account)
+      JOIN friendship.people i USING(account)
+      WHERE g.round_id=$1::text::date ORDER BY p.account FOR UPDATE OF p,g",
+    )
+    .bind(r)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    // 授权或资格在计算期间变化时回滚本轮，下一次 tick 使用新快照重算。
+    if locked != versions {
+        return Err(CONFLICT);
+    }
+    sqlx::query("WITH eligible AS MATERIALIZED (SELECT account,gender FROM friendship.people),
+       pairs AS (SELECT * FROM jsonb_to_recordset($2) x(a bigint,b bigint,result jsonb)),
+       inserted AS (INSERT INTO friendship.match(a,b,round_id,result,reveal_at,expires)
+       SELECT x.a,x.b,r.id,x.result,r.reveal_at,r.reveal_at+make_interval(hours=>(r.config->>'decisionHours')::int)
+       FROM pairs x JOIN eligible pa ON pa.account=x.a JOIN eligible pb ON pb.account=x.b
+       JOIN friendship.round r ON r.id=$1::text::date
+       JOIN friendship.registration ga ON ga.round_id=r.id AND ga.account=x.a
+       JOIN friendship.registration gb ON gb.round_id=r.id AND gb.account=x.b
+       WHERE (ga.data->>'targetGender' IN ('any',pb.gender)) AND (gb.data->>'targetGender' IN ('any',pa.gender))
+       AND NOT EXISTS(SELECT FROM friendship.block WHERE (account=x.a AND peer=x.b) OR (account=x.b AND peer=x.a))
+       RETURNING id,a,b,round_id)
+       INSERT INTO friendship.match_member(match_id,account,round_id)
+       SELECT i.id,k.account,i.round_id FROM inserted i CROSS JOIN LATERAL (VALUES (i.a),(i.b)) k(account)")
+       .bind(r).bind(Value::Array(records)).execute(&mut **tx).await.map_err(db_error)?;
+    Ok(())
+}

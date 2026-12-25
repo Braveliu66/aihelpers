@@ -1,4 +1,9 @@
 use super::*;
+#[path = "friendship.rs"]
+mod friendship;
+#[cfg(test)]
+#[path = "friendship_tests.rs"]
+mod friendship_tests;
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 pub struct Filter {
@@ -50,6 +55,7 @@ pub const JOBS:&str="SELECT jsonb_build_object('queued',count(*) FILTER(WHERE st
 pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
     let offset = 20 * i64::from(q.page.saturating_sub(1));
     let items:Vec<Value>=match path{
+ "friendship"=>return friendship::read(db,&q,offset).await,
  "experiences"=>sqlx::query_scalar(include_str!("experience.sql")).bind(q.status).bind(q.id).bind(offset).fetch_all(db).await?,
  "overview"=>{
     let summary:Value=sqlx::query_scalar("SELECT jsonb_build_object('users',(SELECT count(*) FROM app_account),
@@ -88,6 +94,12 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
     let mut target = String::new();
     let id = || v["id"].as_i64().ok_or(INVALID);
     let affected = match path {
+        "friendship" => {
+            target=friendship::change(&mut tx,v).await?;
+            audit(&mut *tx,actor,path,&target,reason,true).await?;
+            tx.commit().await?;
+            return Ok(json!({"ok":true}));
+        }
         "experiences" => {
             let item = field(v, "id")?;
             let decision = field(v, "action")?;

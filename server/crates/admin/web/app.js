@@ -1,4 +1,5 @@
 import {charts,dispose} from './charts.js'
+import {friendshipAdmin} from './friendship.js'
 const $=selector=>document.querySelector(selector)
 const root=$('#root'), dlg=$('dialog')
 const menu=[
@@ -12,6 +13,7 @@ const menu=[
  ['sources','采集管理','M20 10a8 8 0 0 0-14-4l-2 2 M4 3v5h5 M4 14a8 8 0 0 0 14 4l2-2 M20 21v-5h-5','校园数据'],
  ['articles','信息浏览','M4 3h13v17H4z M17 8h4v10q0 2-2 2h-2 M8 8h5 M8 12h5 M8 16h3'],
  ['experiences','经验与求助审核','M4 4h16v16H4z M7 12l3 3 7-7','社区管理'],
+ ['friendship','同频交友','M8 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M2 20a6 6 0 0 1 12 0M15 4a4 4 0 0 1 0 8M16 14a6 6 0 0 1 6 6'],
  ['audit','操作日志','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l4 2','系统管理'],
  ['security','安全设置','M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M9 12l2 2 4-5']]
 const icons=Object.fromEntries(menu.map(([k,,d])=>[k,d]))
@@ -174,7 +176,7 @@ function notifications(list){
 }
 async function load(quiet=false){
  const tick=++generation
- const listPage=['accounts','articles','alerts','audit','experiences'].includes(page)
+ const listPage=['accounts','articles','alerts','audit','experiences','friendship'].includes(page)
  const resource=monitoring()?'resources?live=true':'resources'
  const history='history?range='+range
  const cached=quiet&&trend?.path===history&&Date.now()<trend.until
@@ -205,7 +207,7 @@ async function load(quiet=false){
  const view=({overview:()=>overview(v,o||{}),resources:()=>resources(v),api:()=>performance(v,h),database:()=>database(v),jobs:()=>jobs(o||{}),sources:sourceList,security})[page]||listing
  const plots=cached?[...document.querySelectorAll('[data-plot]')]:[]
  if(!plots.length)dispose()
- $('#content').innerHTML=fail+view()
+ $('#content').innerHTML=fail+(page==='friendship'?friendship.render(results.at(-1).value,filters,index):view())
  document.querySelectorAll('.scroll').forEach((x,i)=>x.scrollLeft=offsets[i]||0)
  if(plots.length)document.querySelectorAll('[data-plot]').forEach((x,i)=>x.replaceWith(plots[i]))
  else charts(h,range)
@@ -228,7 +230,9 @@ function confirmAction(title,desc,path,body,fields=''){
     await api(path,{...body,...data})
  })
 }
+const friendship=friendshipAdmin({esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api})
 async function action(a,k){
+ if(a.startsWith('friend-'))return friendship.action(a.slice(7),k)
  const id=Number(k),row=items.find(x=>x.id===id),s=sources.find(x=>x.channel===k)
  switch(a){
  case 'nav':if(page!==k)location.hash=k;else document.body.classList.remove('expanded');break

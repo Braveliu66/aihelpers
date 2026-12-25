@@ -183,6 +183,7 @@ async fn main() -> Result<()> {
             }
             _ => return Err("unknown_section"),
         }
+        youpu_school::verification::refresh_requested(&db,session.browser(),string(&user["学号"])?).await;
         drain(&worker, &user).await?;
         // 仅本机维护者明确请求两批复核时共用本次会话。常规登录不会启动公共采集。
         if mode == "first-rooms" {

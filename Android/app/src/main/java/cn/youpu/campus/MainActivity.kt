@@ -14,10 +14,12 @@ import androidx.compose.ui.graphics.Color
 class MainActivity : ComponentActivity() {
     private val model by viewModels<CampusModel>()
     internal val dailyLink = mutableStateOf(false)
+    internal val friendLink = mutableStateOf(false)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         dailyLink.value = intent.action == OPEN_DAILY
+        friendLink.value = intent.action == OPEN_FRIENDS
     }
     override fun onStart() {
         super.onStart()
@@ -30,6 +32,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         dailyLink.value = savedInstanceState == null && intent.action == OPEN_DAILY
+        friendLink.value = savedInstanceState == null && intent.action == OPEN_FRIENDS
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme(

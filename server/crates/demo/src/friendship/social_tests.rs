@@ -1,0 +1,354 @@
+use super::*;
+use crate::market::{Market, relay::Relays};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::Request,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+async fn call(api: &Router, token: &str, method: &str, url: &str, body: Value, code: u16) -> Value {
+    let request = Request::builder()
+        .method(method)
+        .uri(url)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), code, "{method} {url}");
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn chat_requires_student_session() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::init(&db).await.unwrap();
+    let api = social::routes().with_state(Market::offline(db));
+    for path in [
+        "/relationships",
+        "/conversations",
+        "/messages/pending",
+        "/sync",
+        "/events",
+    ] {
+        call(&api, "", "GET", path, Value::Null, 401).await;
+    }
+}
+
+async fn student(db: &PgPool) -> (i64, String) {
+    let token = crate::auth::token();
+    let digest = crate::auth::digest(&token);
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO app_account(username,school_subject) VALUES(uuidv7()::text,$1) RETURNING id",
+    )
+    .bind(&digest)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app_session(account_id,digest,school_login) VALUES($1,$2,true)")
+        .bind(id)
+        .bind(&digest)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO academic.enrollment_verification(account,subject,gender,enrolled,checked_at,valid_until)
+    VALUES ($1,$2,'male',true,now(),now()+interval '1 day')")
+    .bind(id).bind(&digest).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO friendship.profile(account) VALUES($1)")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+    (id, token)
+}
+async fn pair(db: &PgPool, a: i64, b: i64) -> Uuid {
+    sqlx::query("INSERT INTO friendship.round(id,cutoff,reveal_at,state,config) SELECT '1970-01-02',now(),now(),'revealed',config
+    FROM friendship.settings ON CONFLICT DO NOTHING").execute(db).await.unwrap();
+    let id:Uuid=sqlx::query_scalar("INSERT INTO friendship.match(a,b,round_id,result,reveal_at,expires)
+    VALUES($1,$2,'1970-01-02',$3,now()-interval '1 min',now()+interval '1 day') RETURNING id")
+    .bind(a).bind(b).bind(json!({"resultMode":"combined","commonActivities":[{"id":"badminton","name":"羽毛球","time":"周六下午"}]}))
+    .fetch_one(db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO friendship.match_member(match_id,account,round_id,decision)
+    VALUES($1,$2,'1970-01-02','accept'),($1,$3,'1970-01-02','pending')",
+    )
+    .bind(id)
+    .bind(a)
+    .bind(b)
+    .execute(db)
+    .await
+    .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    assert_eq!(
+        social::connect(&mut tx, id, a, b).await,
+        Err(StatusCode::CONFLICT)
+    );
+    sqlx::query("UPDATE friendship.match_member SET decision='accept' WHERE match_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        social::connect(&mut tx, id, a, b).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn mutual_delivery_expiry_permissions_and_events() {
+    use futures_util::StreamExt;
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::init(&db).await.unwrap();
+    let service = Market {
+        db: db.clone(),
+        relays: Relays::for_test(&db).await,
+    };
+    let api = social::routes().with_state(service.clone());
+    let (a, alice) = student(&db).await;
+    let (b, bob) = student(&db).await;
+    let (_, other) = student(&db).await;
+    let id = pair(&db, a, b).await;
+    let path = format!("/conversations/{id}/messages");
+    let relation = format!("/relationships/{id}");
+    let send = || json!({"clientId":Uuid::new_v4(),"text":"仅本机保存😀"});
+    let nobody = call(&api, &other, "GET", "/conversations", Value::Null, 200).await;
+    assert_eq!(nobody["items"], json!([]));
+    call(&api, &other, "POST", &path, send(), 403).await;
+    let msg = send();
+    let sent = call(&api, &alice, "POST", &path, msg.clone(), 200).await;
+    assert_eq!(sent, call(&api, &alice, "POST", &path, msg, 200).await);
+    let events = call(&api, &bob, "GET", "/sync", Value::Null, 200).await;
+    assert_eq!(events["events"].as_array().unwrap().len(), 2);
+    assert_eq!(events["events"][1]["type"], "message");
+    assert!(!events.to_string().contains("仅本机"));
+    let after = events["events"][0]["id"].as_i64().unwrap();
+    let req = Request::builder()
+        .uri(format!("/events?after={after}"))
+        .header("authorization", format!("Bearer {bob}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = api.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut stream = response.into_body().into_data_stream();
+    let line = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8(line.to_vec()).unwrap();
+    assert!(text.contains("message") && !text.contains("仅本机"));
+    let ack = json!({"ids":[sent["id"]]});
+    call(&api, &other, "POST", "/messages/ack", ack.clone(), 200).await;
+    let received = call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await;
+    assert_eq!(received["messages"][0]["text"], "仅本机保存😀");
+    for _ in 0..2 {
+        call(&api, &bob, "POST", "/messages/ack", ack.clone(), 200).await;
+    }
+    let mid = Uuid::parse_str(sent["id"].as_str().unwrap()).unwrap();
+    assert!(
+        service
+            .relays
+            .get("hitwh", b, &[mid])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let chat = call(&api, &bob, "GET", "/conversations", Value::Null, 200).await;
+    assert_eq!(chat["items"][0]["unread"], 1);
+    call(
+        &api,
+        &bob,
+        "PUT",
+        &relation,
+        json!({"action":"read","lastId":mid}),
+        200,
+    )
+    .await;
+    let old = call(&api, &alice, "POST", &path, send(), 200).await;
+    sqlx::query("UPDATE friendship.delivery SET sent_at=now()-interval '73 hours' WHERE thread=$1 AND status='waiting'")
+    .bind(id).execute(&db).await.unwrap();
+    chat::sweep(&service).await.unwrap();
+    let pending = call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await;
+    assert_eq!(pending["messages"], json!([]));
+    assert_eq!(pending["expired"][0]["id"], old["id"]);
+    call(
+        &api,
+        &bob,
+        "POST",
+        "/messages/ack",
+        json!({"ids":[old["id"]]}),
+        200,
+    )
+    .await;
+    call(&api, &alice, "POST", &path, send(), 200).await;
+    sqlx::query("INSERT INTO friendship.block(account,peer) VALUES($1,$2)")
+        .bind(a)
+        .bind(b)
+        .execute(&db)
+        .await
+        .unwrap();
+    call(&api, &bob, "POST", &path, send(), 403).await;
+    let blocked = call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await;
+    assert_eq!(blocked["messages"], json!([]));
+    assert_eq!(blocked["expired"], json!([]));
+    sqlx::query("UPDATE academic.enrollment_verification SET enrolled=false WHERE account=$1")
+        .bind(a)
+        .execute(&db)
+        .await
+        .unwrap();
+    call(&api, &alice, "GET", "/sync", Value::Null, 403).await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn invitation_changes_need_new_consent_and_close_is_final() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::init(&db).await.unwrap();
+    let api = social::routes().with_state(Market::offline(db.clone()));
+    let (a, alice) = student(&db).await;
+    let (b, bob) = student(&db).await;
+    let id = pair(&db, a, b).await;
+    let relation = format!("/relationships/{id}");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 86400000;
+    let inv = Uuid::new_v4();
+    let path = format!("/invitations/{inv}");
+    let plan = json!({"id":inv,"thread":id,"activity":"badminton","at":at,"end":at+3600000,"place":"体育馆"});
+    let mut unrelated = plan.clone();
+    unrelated["activity"] = json!("not-a-match");
+    call(&api, &alice, "POST", "/invitations", unrelated, 409).await;
+    for _ in 0..2 {
+        call(&api, &alice, "POST", "/invitations", plan.clone(), 200).await;
+    }
+    let accept = |revision| json!({"action":"accept","revision":revision});
+    call(&api, &alice, "PUT", &path, accept(1), 409).await;
+    for _ in 0..2 {
+        call(&api, &bob, "PUT", &path, accept(1), 200).await;
+    }
+    let edit =
+        json!({"action":"edit","revision":2,"at":at+300000,"end":at+3600000,"place":"二号馆"});
+    for _ in 0..2 {
+        call(&api, &bob, "PUT", &path, edit.clone(), 200).await;
+    }
+    call(&api, &bob, "PUT", &path, accept(3), 409).await;
+    call(&api, &alice, "PUT", &path, accept(1), 409).await;
+    call(&api, &alice, "PUT", &path, accept(3), 200).await;
+    call(
+        &api,
+        &alice,
+        "PUT",
+        &relation,
+        json!({"action":"request","kind":"partner"}),
+        200,
+    )
+    .await;
+    let decision = json!({"action":"accept","kind":"partner"});
+    call(&api, &alice, "PUT", &relation, decision.clone(), 409).await;
+    call(&api, &bob, "PUT", &relation, decision, 200).await;
+    let list = call(&api, &bob, "GET", "/relationships", Value::Null, 200).await;
+    assert_eq!(list["items"][0]["partner"], "accepted");
+    let invites = list["items"][0]["invitations"].as_array().unwrap();
+    assert_eq!(invites.len(), 1);
+    assert_eq!(invites[0]["place"], "二号馆");
+    assert_eq!(invites[0]["revision"], 4);
+    assert_eq!(invites[0]["state"], "accepted");
+    for _ in 0..2 {
+        call(
+            &api,
+            &alice,
+            "PUT",
+            &relation,
+            json!({"action":"close"}),
+            200,
+        )
+        .await;
+    }
+    call(&api, &bob, "PUT", &path, accept(3), 403).await;
+    let closed = call(&api, &bob, "GET", "/conversations", Value::Null, 200).await;
+    assert_eq!(closed["items"], json!([]));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn live_stream_wakes_on_commit_and_revalidates_session() {
+    use futures_util::StreamExt;
+    use tokio::time::{Duration, timeout};
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::init(&db).await.unwrap();
+    let (owner, token) = student(&db).await;
+    let service = Market::offline(db.clone());
+    events::start(&service);
+    let api = social::routes().with_state(service);
+    let req = Request::builder()
+        .uri("/events")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let events = api.oneshot(req).await.unwrap();
+    assert_eq!(events.status(), 200);
+    let mut stream = events.into_body().into_data_stream();
+    // 热身并确认连接无历史，不依赖监听器初次与数据库握手的固定时长。
+    let window = Duration::from_secs(8);
+    let signal = "SELECT pg_notify('friendship_changed',$1::bigint::text)";
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("INSERT INTO friendship.event(account,kind) VALUES($1,'expiry')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_millis(100), stream.next())
+            .await
+            .is_err()
+    );
+    tx.commit().await.unwrap();
+    let received = timeout(window, async {
+        loop {
+            if let Ok(item) = timeout(Duration::from_millis(250), stream.next()).await {
+                break item.unwrap().unwrap();
+            }
+            sqlx::query(signal).bind(owner).execute(&db).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        String::from_utf8(received.to_vec())
+            .unwrap()
+            .contains("expiry")
+    );
+    sqlx::query("DELETE FROM app_session WHERE account_id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO friendship.event(account,kind) VALUES($1,'message')")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(timeout(window, stream.next()).await.unwrap().is_none());
+}

@@ -1,0 +1,72 @@
+package cn.youpu.campus
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class FriendshipTest {
+    @Test fun avatarOnlyReadsBoundedInlineJpeg() {
+        assertEquals("AQID", friendPhotoPayload("data:image/jpeg;base64,AQID"))
+        assertNull(friendPhotoPayload("avatar_01"))
+        assertNull(friendPhotoPayload("https://example.org/photo.jpg"))
+        assertNull(friendPhotoPayload("data:image/png;base64,AQID"))
+        assertNull(friendPhotoPayload("data:image/jpeg;base64," + "A".repeat(32768)))
+    }
+
+    @Test fun explicitChoiceBeatsDefaults() {
+        assertEquals("any", matchGender("friendship", "female", null))
+        assertEquals("female", matchGender("partner", "female", null))
+        assertEquals("male", matchGender("combined", "female", null))
+        assertEquals("any", matchGender("combined", "female", "any"))
+        assertEquals("any", matchGender("combined", "", null))
+    }
+
+    @Test fun noSharedArchiveOrPersonalFieldsInItsName() {
+        val key = friendshipFile("alice", "me")
+        assertNotEquals(key, friendshipFile("bob", "me"))
+        assertNotEquals(key, friendshipFile("alice", "outbox"))
+        assertFalse(key.contains("alice"))
+    }
+
+    @Test fun modelKeyOnlyGoesToConfirmedHttpsHost() {
+        assertTrue(compatibleModelUrl("https://example.org/v1/chat/completions"))
+        listOf("http://example.org", "https://user@example.org", "file:///private", "https://",
+            "https://example.org/token?key=secret", "https://a.com#part").forEach { assertFalse(compatibleModelUrl(it)) }
+    }
+
+    @Test fun invitationOriginSeparateFromOtherFeatures() {
+        val id = "75ea0ccd-654c-419c-a749-49cb0cf7db10"
+        assertEquals(invitationOrigin(id), invitationOrigin(id))
+        assertNotEquals(invitationOrigin(id), "2026-12-25")
+    }
+
+    @Test fun invitationTimesUseCampusClockAndRejectInvalidDates() {
+        val ms = requireNotNull(inviteMillis("2026-12-25","20:00"))
+        assertEquals("2026-12-25T12:00:00Z", java.time.Instant.ofEpochMilli(ms).toString())
+        assertEquals("2026-12-25 20:00", friendDate(ms,"yyyy-MM-dd HH:mm"))
+        assertNull(inviteMillis("2027-02-29","20:00"))
+        assertNull(inviteMillis("2027-01-01","26:00"))
+    }
+
+    @Test fun userCanRemovePreviouslySelectedDaysAndTags() {
+        val initial = listOf("6:afternoon","2027-01-01:evening")
+        assertEquals(listOf("2027-01-01:evening"),initial.toggleItem("6:afternoon"))
+        assertEquals(initial,initial.toggleItem("7:evening").toggleItem("7:evening"))
+        assertEquals(emptyList<String>(),listOf("真诚").toggleItem("真诚"))
+    }
+
+    @Test fun portraitTraitsHaveExplicitDestinations() {
+        assertEquals("partner",traitGroup("activityGoals"))
+        assertEquals("partner",traitGroup("pace"))
+        assertEquals("friendship",traitGroup("values"))
+        assertEquals("",traitGroup("interests"))
+        assertFalse(friendSources.containsKey("schoolLogin"))
+        assertFalse(friendSources.containsKey("messages"))
+    }
+
+    @Test fun currentChatOnlySuppressesItsOwnForegroundNotification() {
+        assertFalse(shouldNotifyFriend("message","a","a",true))
+        assertTrue(shouldNotifyFriend("message","b","a",true))
+        assertTrue(shouldNotifyFriend("message","a","a",false))
+        assertTrue(shouldNotifyFriend("invitation","a","a",true))
+    }
+}

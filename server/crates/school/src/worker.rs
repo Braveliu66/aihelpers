@@ -46,6 +46,15 @@ impl Worker<'_> {
     async fn collect(&self, job: i64, section: &str, scope: &str, person: &Value) -> Result<()> {
         let p = self.page;
         let data = match section {
+            // 学籍补验由同一会话的 verification 适配器完成，不复制整份个人资料。
+            "profile" if scope == "enrollment" => {
+                let complete:bool=sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM academic.verification_subject s
+                     JOIN academic.enrollment_verification v USING(account,subject)
+                     WHERE s.owner=$1 AND requested_at IS NULL AND checked_at IS NOT NULL)")
+                     .bind(self.id).fetch_one(self.db).await.map_err(|_|"verification_check")?;
+                return if complete {Ok(())} else {Err("verification_incomplete")};
+            }
             "profile" => vec![record("current", "profile", person.clone())],
             "schedule" => return self.schedule(job, scope).await,
             "gpa" => return self.grades(job, scope).await,

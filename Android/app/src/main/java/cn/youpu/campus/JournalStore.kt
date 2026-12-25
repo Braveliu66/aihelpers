@@ -185,6 +185,17 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
             arrayOf(id,date.toString(),seal(id,title.trim()),origin?.toString()))
     }
 
+    fun importInvitation(invitation: String, title: String, day: LocalDate): Boolean {
+        val id = UUID.randomUUID().toString()
+        return sql.compileStatement("INSERT OR IGNORE INTO task(id,day,title,origin) VALUES(?,?,?,?)").use {
+            it.bindString(1,id)
+            it.bindString(2,day.toString())
+            it.bindBlob(3,seal(id,title))
+            it.bindString(4,invitationOrigin(invitation))
+            it.executeInsert() != -1L
+        }
+    }
+
     fun rename(task: LocalTask, title: String) {
         require(title.isNotBlank())
         sql.execSQL("UPDATE task SET title=? WHERE id=? AND removed IS NULL",arrayOf(seal(task.id,title.trim()),task.id))

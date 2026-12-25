@@ -44,7 +44,10 @@ async fn execute(db: &PgPool, owner: i64, profile_id: &str, rooms_only: bool) ->
             .fetch_one(db).await.map_err(|_|"identity_read")?;
         if !verified{return Err("identity_mismatch")}
         if rooms_only{rooms::collect(db,&tab).await}
-        else{drain(&Worker{db,page:&tab,id:owner},&person).await}
+        else {
+            crate::verification::refresh_requested(db,session.browser(),string(&person["学号"])?).await;
+            drain(&Worker{db,page:&tab,id:owner},&person).await
+        }
     }.await;
     session.close().await?;
     result
@@ -103,6 +106,11 @@ pub async fn tick(db: &PgPool, room_profile: Option<&str>) -> Result<()> {
     for id in ids {
         due(db, id).await?;
     }
+    sqlx::query("UPDATE school_job j SET state='cancelled',reason='permission_expired'
+        WHERE j.section='profile' AND j.scope='enrollment' AND state='queued' AND NOT EXISTS (
+          SELECT 1 FROM academic.verification_subject s JOIN academic.enrollment_verification v USING(account,subject)
+          WHERE s.owner=j.owner AND requested_at>now()-interval '15 minutes')")
+        .execute(db).await.map_err(|_|"verification_expiry")?;
     let next:Option<(i64,String)>=sqlx::query_as("SELECT owner,profile_id::text FROM school_job j JOIN school_identity i ON i.id=owner WHERE structured AND state='queued' AND active ORDER BY j.id LIMIT 1")
  .fetch_optional(db).await.map_err(|_|"queue")?;
     if let Some((owner, id)) = next

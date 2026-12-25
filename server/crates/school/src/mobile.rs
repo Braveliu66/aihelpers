@@ -177,7 +177,9 @@ async fn submit_login(page: &Page, student: &str, password: String) -> Result<()
         .find_xpaths("//a[translate(normalize-space(.),' ','')='登录']")
         .await
         .map_err(|_| "controls")?;
-    let [login] = links.as_slice() else { return Err("controls") };
+    let [login] = links.as_slice() else {
+        return Err("controls");
+    };
     // 导航可能早于点击回执，只派发一次，不重放密码。
     let _ = timeout(Duration::from_secs(3), login.click()).await;
     Ok(())
@@ -272,6 +274,26 @@ fn mobile_id(student: &str, key: &str) -> uuid::Uuid {
     uuid::Uuid::from_slice(&hash[..16]).expect("16 bytes")
 }
 
+// 只打开本人已有的隔离配置，不回退到测试浏览器、密码登录或课表采集。
+pub async fn verify_existing(db: sqlx::PgPool, student: String, key: String) -> Result<()> {
+    let root = Path::new(".local/school-mobile");
+    let id = mobile_id(&student, &key);
+    if !root.join(id.to_string()).join("Default").is_dir() {
+        return Err("profile_unavailable");
+    }
+    let mut lock = db.begin().await.map_err(|_| "database")?;
+    if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(710013)")
+        .fetch_one(&mut *lock)
+        .await
+        .map_err(|_| "database")?
+    {
+        return Err("school_busy");
+    }
+    let session = Profile::for_identity(root, id).launch_mobile(false).await?;
+    crate::verification::refresh_requested(&db, session.browser(), &student).await;
+    session.close().await
+}
+
 pub async fn login(
     db: sqlx::PgPool,
     student: String,
@@ -325,6 +347,7 @@ pub async fn login(
         if person["学号"] != student {
             return Err("identity_mismatch");
         }
+        crate::verification::refresh_requested(&db, browser, &student).await;
         // 学号核验独立于课表是否已采集、是否与本周一致。
         tx.send_replace(Stage::Verified);
         let id: i64 = sqlx::query_scalar(

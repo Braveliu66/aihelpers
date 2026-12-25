@@ -107,6 +107,7 @@ async fn asset(Path(file): Path<String>) -> Result<Response> {
     let (path, kind) = match file.as_str() {
         "style.css" => ("server/crates/admin/web/style.css", "text/css"),
         "app.js" => ("server/crates/admin/web/app.js", "text/javascript"),
+        "friendship.js" => ("server/crates/admin/web/friendship.js", "text/javascript"),
         "charts.js" => ("server/crates/admin/web/charts.js", "text/javascript"),
         "echarts.js" => (
             ".local/admin-tools/node_modules/echarts/dist/echarts.min.js",
