@@ -131,11 +131,13 @@ async fn collect(db: &PgPool, browser: &Browser, student: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn refresh_requested(db: &PgPool, browser: &Browser, student: &str) {
-    // 核验失败不阻塞课表和正常登录，只记录固定错误代码。
+pub async fn refresh_requested(db: &PgPool, browser: &Browser, student: &str) -> bool {
+    // 核验失败不阻塞课表，通知手机流程关窗后清理本次 Cookie。
     if let Err(reason) = collect(db, browser, student).await {
         eprintln!("ENROLLMENT {reason}");
+        return false;
     }
+    true
 }
 
 #[cfg(test)]

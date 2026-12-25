@@ -25,6 +25,13 @@ enum Mode {
     Mobile,
 }
 
+// Windows 日常手机登录使用已验证的 Playwright 构建，缺失时不换浏览器。
+fn daily_chrome() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join("ms-playwright/chromium-1260/chrome-win64/chrome.exe");
+    path.is_file().then_some(path)
+}
+
 impl Profile {
     pub fn fresh(root: &Path) -> Self {
         Self::for_identity(root, Uuid::new_v4())
@@ -167,10 +174,9 @@ impl Profile {
             .testing_chrome
             .clone()
             .or_else(|| std::env::var_os("YOUPU_CHROMIUM").map(PathBuf::from));
-        if matches!(mode, Mode::Mobile) && executable.is_none() {
-            executable = std::env::var_os("ProgramFiles(x86)")
-                .map(|root| PathBuf::from(root).join("Microsoft/Edge/Application/msedge.exe"))
-                .filter(|path| path.is_file());
+        let daily = cfg!(windows) && matches!(mode, Mode::Mobile) && executable.is_none();
+        if daily {
+            executable = Some(daily_chrome().ok_or("browser_not_found")?);
         }
         if let Some(exe) = executable {
             // Edge 兼容层重启进程后，驱动会把原进程退出当作启动失败。
@@ -209,6 +215,16 @@ impl Profile {
             visible,
             mode,
         };
+        if daily
+            && !session
+                .browser
+                .version()
+                .await
+                .is_ok_and(|v| v.product.starts_with("Chrome/161."))
+        {
+            session.close().await?;
+            return Err("browser_version_mismatch");
+        }
         session
             .browser
             .execute(SetPermissionParams::new(
@@ -294,6 +310,55 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires default Windows Chrome for Testing 161"]
+    async fn daily_chrome161_reuses_only_its_own_cookie_until_logout() {
+        use chromiumoxide::cdp::browser_protocol::network::{CookieParam, TimeSinceEpoch};
+        let Some(chrome) = daily_chrome() else { return };
+        if std::env::var_os("YOUPU_CHROMIUM").is_some_and(|exe| Path::new(&exe) != chrome) {
+            return;
+        }
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let id = Uuid::new_v4();
+        let a = Profile::for_identity(&root, id);
+        a.begin_login().unwrap();
+        let session = a.launch_mobile(false).await.unwrap();
+        let version = session.browser().version().await.unwrap();
+        let cookie = CookieParam::builder()
+            .name("probe")
+            .value("offline")
+            .domain("fixture.invalid")
+            .expires(TimeSinceEpoch::new(2_000_000_000.0))
+            .build()
+            .unwrap();
+        session.browser().set_cookies(vec![cookie]).await.unwrap();
+        session.close().await.unwrap();
+        a.finish_login(true).unwrap();
+        assert!(
+            version.product.starts_with("Chrome/161."),
+            "{}",
+            version.product
+        );
+        assert!(!version.user_agent.contains("Edg/"));
+        for (profile, expected) in [
+            (Profile::fresh(&root), false),
+            (Profile::for_identity(&root, id), true),
+            (Profile::for_identity(&root, id), false),
+        ] {
+            profile.begin_login().unwrap();
+            let session = profile.launch_mobile(false).await.unwrap();
+            let cookies = session.browser().get_cookies().await.unwrap();
+            session.close().await.unwrap();
+            profile.finish_login(true).unwrap();
+            assert_eq!(cookies.iter().any(|c| c.name == "probe"), expected);
+            if expected {
+                profile.logout().unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires local Chromium"]

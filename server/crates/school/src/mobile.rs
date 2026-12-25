@@ -284,9 +284,18 @@ pub fn mobile_id(student: &str, key: &str) -> uuid::Uuid {
     uuid::Uuid::from_slice(&hash[..16]).expect("16 bytes")
 }
 
+// 不让 Chrome 打开旧 Edge 的配置，也不借用单次联调的 Cookie。
+const LEGACY_ROOT: &str = ".local/school-mobile";
+const PROBE_ROOT: &str = ".local/school-mobile-chrome161";
+const DAILY_ROOT: &str = if cfg!(windows) {
+    ".local/school-mobile/daily-chrome161"
+} else {
+    LEGACY_ROOT
+};
+
 // 从绑定的配置编号定位，不能使用客户端提供的路径。
 pub fn logout_profile(id: uuid::Uuid) -> Result<()> {
-    for root in [".local/school-mobile", ".local/school-mobile-chrome161"] {
+    for root in [DAILY_ROOT, LEGACY_ROOT, PROBE_ROOT] {
         Profile::for_identity(Path::new(root), id).logout()?;
     }
     Ok(())
@@ -294,7 +303,7 @@ pub fn logout_profile(id: uuid::Uuid) -> Result<()> {
 
 // 只打开本人已有的隔离配置，不回退到测试浏览器、密码登录或课表采集。
 pub async fn verify_existing(db: sqlx::PgPool, student: String, key: String) -> Result<()> {
-    let root = Path::new(".local/school-mobile");
+    let root = Path::new(DAILY_ROOT);
     let id = mobile_id(&student, &key);
     if !root.join(id.to_string()).join("Default").is_dir() {
         return Err("profile_unavailable");
@@ -308,8 +317,9 @@ pub async fn verify_existing(db: sqlx::PgPool, student: String, key: String) -> 
         profile.begin_login()?;
         let result = async {
             let session = profile.launch_mobile(false).await?;
-            crate::verification::refresh_requested(&db, session.browser(), &student).await;
-            session.close().await
+            let ok = crate::verification::refresh_requested(&db, session.browser(), &student).await;
+            session.close().await?;
+            ok.then_some(()).ok_or("verification")
         }
         .await;
         profile.finish_login(result.is_ok())?;
@@ -443,13 +453,17 @@ async fn collect(
     Ok(snapshot(None, warning))
 }
 
-// 核验学号后，单项数据查询失败仍可保留有效登录。取消或登录失效必须清理。
+// 学期未开放是正常业务结果，其他采集错误不能留到下次复用。
 fn keep_login(verified: bool, error: Option<&str>) -> bool {
-    verified
-        && !matches!(
-            error,
-            Some("cancelled" | "timeout" | "browser_closed" | "verification" | "identity_mismatch")
-        )
+    verified && matches!(error, None | Some("term_not_open"))
+}
+
+fn failure(result: &Result<Stage>) -> Option<&'static str> {
+    match result {
+        Ok(Stage::Ready { warning, .. }) => *warning,
+        Err(e) => Some(*e),
+        _ => None,
+    }
 }
 
 pub async fn login(
@@ -465,9 +479,9 @@ pub async fn login(
         let profile = if cfg!(all(windows, debug_assertions))
             && let Some(exe) = std::env::var_os("YOUPU_CHROME_TESTING_ONCE")
         {
-            Profile::chrome_testing(Path::new(".local/school-mobile-chrome161"), id, exe.into())?
+            Profile::chrome_testing(Path::new(PROBE_ROOT), id, exe.into())?
         } else {
-            Profile::for_identity(Path::new(".local/school-mobile"), id)
+            Profile::for_identity(Path::new(DAILY_ROOT), id)
         };
         profile.begin_login()?;
         let session = match profile.launch_mobile(true).await {
@@ -478,6 +492,7 @@ pub async fn login(
             }
         };
         let mut active_owner = None;
+        let mut enrollment_ok = false;
         let run = async {
             let browser = session.browser();
             let (portal, step) = entry::vpn_page(browser).await?;
@@ -504,7 +519,7 @@ pub async fn login(
             }
             let id = identity(&db, &student).await?;
             tx.send_replace(Stage::Verified);
-            crate::verification::refresh_requested(&db, browser, &student).await;
+            enrollment_ok = crate::verification::refresh_requested(&db, browser, &student).await;
             active_owner = Some(id);
             let week = academic::weekly(&tab).await?;
             let worker = worker::Worker {
@@ -523,8 +538,9 @@ pub async fn login(
         };
         let closed = session.close().await;
         let keep = closed.is_ok()
+            && enrollment_ok
             && !tx.is_closed()
-            && keep_login(active_owner.is_some(), result.as_ref().err().copied());
+            && keep_login(active_owner.is_some(), failure(&result));
         let cleanup = profile.finish_login(keep);
         if let Some(owner) = active_owner
             && result.is_err()
@@ -538,11 +554,7 @@ pub async fn login(
         result
     };
     let result = crate::dispatch::mobile(&db, &student, refresh, &tx, work).await;
-    let reason = match &result {
-        Ok(Stage::Ready { warning, .. }) => *warning,
-        Err(e) => Some(*e),
-        _ => None,
-    };
+    let reason = failure(&result);
     if crate::dispatch::report(&db, reason).await.is_err() {
         eprintln!("SCHOOL_HEALTH_WRITE_FAILED");
     }
@@ -576,8 +588,20 @@ mod tests {
         for error in ["cancelled", "browser_closed", "timeout", "verification"] {
             assert!(!keep_login(true, Some(error)));
         }
+        assert!(!keep_login(false, None));
         assert!(keep_login(true, None));
-        assert!(keep_login(true, Some("no_week")));
+        let partial = Ok(Stage::Ready {
+            owner: 1,
+            term: String::new(),
+            week: String::new(),
+            collecting: None,
+            warning: Some("page_drift"),
+        });
+        assert!(!keep_login(true, failure(&partial)));
+        assert!(keep_login(true, Some("term_not_open")));
+        for error in ["no_week", "page_drift", "manual_dialog"] {
+            assert!(!keep_login(true, Some(error)));
+        }
     }
 
     #[test]
