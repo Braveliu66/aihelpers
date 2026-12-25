@@ -8,7 +8,7 @@ import kotlinx.coroutines.*
 import java.time.LocalDate
 
 // 随 CampusModel 保留编辑中内容，切换身份释放连接与草稿。
-internal class JournalSession(context: Context, val owner: String) {
+internal class JournalSession(context: Context, val owner: String, private val signedIn: () -> Boolean) {
     private val db = JournalStore(context, owner)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -23,6 +23,7 @@ internal class JournalSession(context: Context, val owner: String) {
     var permissions by mutableStateOf(Permissions())
     var permissionReady by mutableStateOf(false)
     @Volatile private var closed = false
+    val canExport get() = !closed && owner != GUEST && signedIn()
     private var loading: Job? = null
 
     init { loadSettings() }

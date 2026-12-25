@@ -116,6 +116,15 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
             decodeEntry(open(it.getString(0),it.getBlob(2))))
     }
 
+    fun exportReviews() = sql.rawQuery(
+        "SELECT day,id,rev FROM entry WHERE removed IS NULL ORDER BY day DESC",null).use { c ->
+        buildList {
+            while (c.moveToNext()) add(ExportItem.Review(LocalDate.parse(c.getString(0)),c.getString(1),c.getLong(2)))
+        }
+    }
+
+    fun exportTasks() = tasks("removed IS NULL ORDER BY day DESC,rowid")
+
     fun months(month: YearMonth) = sql.rawQuery(
         "SELECT day FROM entry WHERE removed IS NULL AND day BETWEEN ? AND ?",
         arrayOf(month.atDay(1).toString(),month.atEndOfMonth().toString())).use {

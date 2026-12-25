@@ -191,6 +191,13 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         ScheduleScreen(model) { schedule = false }
         return
     }
+    if (dialog == "个人资料明文导出") {
+        key(journal) {
+            if (journal.canExport) PrivateExportScreen(journal) { dialog = "" }
+            else LaunchedEffect(Unit) { dialog = "" }
+        }
+        return
+    }
     BackHandler(tab != 0 || guest) { if (tab == 0) leaveGuest() else tab = 0 }
     val colors = MaterialTheme.colorScheme
     val green = if (isSystemInDarkTheme()) Color(0xFF28472A) else Color(0xFFB8DD96)
@@ -263,9 +270,16 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     "退出登录", "返回登录" -> Text(if (academic) "退出会清除登录凭据。课表等教务资料将加密保留，仅同一教务账号重新登录后可查看。"
                         else "确定返回登录页吗？")
                     "教务登录" -> Text("请先使用教务账号登录，再查看教务数据。")
-                    "应用设置", "隐私与安全", "数据与同步" -> Text(if (academic)
-                        "有谱手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
-                        else if (guest) "体验模式不读取教务资料。" else "有谱手机登录有效期为一年。")
+                    "应用设置", "隐私与安全", "数据与同步" -> {
+                        if (dialog == "数据与同步") {
+                            if (journal.canExport) OutlinedButton({ dialog = "个人资料明文导出" }) {
+                                Text("个人资料明文导出")
+                            } else Text("登录后可导出本机保存的个人资料。")
+                        }
+                        Text(if (academic)
+                            "有谱手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
+                            else if (guest) "体验模式不读取教务资料。" else "有谱手机登录有效期为一年。")
+                    }
                     else -> Text("此功能暂未开放。")
                 }
             }

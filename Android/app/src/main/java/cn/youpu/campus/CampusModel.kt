@@ -122,7 +122,9 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     internal fun journal(owner: String): JournalSession {
         journal?.takeIf { it.owner == owner }?.let { return it }
         closeJournal()
-        return JournalSession(getApplication(), owner).also { journal = it }
+        return JournalSession(getApplication(), owner) {
+            !preview && account?.canUse(owner,Instant.now().epochSecond) == true
+        }.also { journal = it }
     }
 
     internal fun closeJournal() {

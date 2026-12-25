@@ -64,17 +64,10 @@ internal fun AgentLibraryPage(
             catch (_: Exception) { message = "未导入。请选择 64 KB 以内的 UTF-8 SKILL.md，需有规范的 name、description 和正文。仅支持文本技能。" }
         }
     }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        val entry = exporting
-        exporting = null
-        if (uri != null && entry != null && library.items?.contains(entry) == true) scope.launch {
-            val step = entry.current
-            val content = listOf(step.title,step.body,"来源 · " + step.source,"范围 · " + scopeName(goals,step.goalId)).joinToString("\n")
-            try {
-                withContext(Dispatchers.IO) { requireNotNull(resolver.openOutputStream(uri,"wt")).use { it.write(content.toByteArray()) } }
-                message = "已将这条记忆导出为明文。"
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { message = "写入失败，请重新选择保存位置。" }
+    exporting?.let { item ->
+        ConfirmPrivateExport(journal,listOf(ExportItem.Memory(item))) { result ->
+            exporting = null
+            message = result
         }
     }
 
@@ -144,7 +137,9 @@ internal fun AgentLibraryPage(
                 onEdit={ editing=LibraryEdit(chosen,it,chosen.memory) },
                 onSwitch={ replace(chosen,chosen.copy(enabled=!chosen.enabled)) },
                 onDelete={ deleting=chosen },
-                onExport={ exporting=chosen; export.launch("奶蛙记忆.txt") },
+                onExport={
+                    if (journal.canExport) exporting=chosen else message="登录后可导出本机保存的记忆。"
+                },
                 onUse={ text -> use(chosen) { onUse(text) } },
                 onLookup={ source -> use(chosen) { onLookup(source) } })
         } else {
