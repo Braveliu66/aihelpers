@@ -1,5 +1,5 @@
 // 详情按记录单独请求，列表与定时刷新不取审核正文、举报证据或个人画像。
-export function friendshipAdmin({esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api}){
+export function friendshipAdmin({reviewModal,esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api}){
  const kinds={rounds:'匹配与统计',reviews:'资料审核',members:'用户管理',reports:'举报与申诉',settings:'题库与规则'}
  const reviews={card:'交友卡与头像',notes:'活动说明',weekly:'本周回答'}
  const states={open:'报名中',computed:'待揭晓',ready:'待揭晓',revealed:'已揭晓',failed:'异常'}
@@ -44,8 +44,8 @@ export function friendshipAdmin({esc,btn,button,select,panel,pairs,pill,table,st
     if(kind==='settings')return top+settings(config)
     const body=({
       rounds:()=>rounds(items,summary),
-      reviews:()=>panel('待审核资料',table('类型|发布者|批次|提交时间|操作',items.map(x=>[
-          esc(reviews[x.kind]),esc(x.nickname),esc(x.round||'—'),stamp(x.created),button('审核','friend-review',x.id)]))),
+      reviews:()=>panel('待审核资料',table('操作|类型|发布者|批次|提交时间',items.map(x=>[
+          button('查看并审核','friend-review',x.id),esc(reviews[x.kind]),esc(x.nickname),esc(x.round||'—'),stamp(x.created)]))),
       members:()=>panel('交友资格',table('昵称|交友编号|学籍核验|当前状态|操作',items.map(x=>[
           esc(x.nickname),esc(x.id),pill(x.eligible?'有效':'无有效核验',x.eligible?'':'gray'),
           pill(x.suspended?'已限制':x.paused?'本人暂停':'正常',x.suspended?'red':''),
@@ -108,10 +108,7 @@ export function friendshipAdmin({esc,btn,button,select,panel,pairs,pill,table,st
         const photo=x.kind==='card' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(avatar)
           ? '<img style="display:block;width:128px;height:128px;object-fit:contain;margin:12px auto;border-radius:12px" alt="待审核头像" src="'+esc(avatar)+'">' : ''
         const body=photo+pairs(Object.fromEntries(Object.entries(text).map(([k,v])=>[fields[k]||k,v])))
-        return modal(reviews[x.kind]+' · '+x.nickname,body+select('action',{'':'请选择操作',approve:'通过审核',return:'退回修改'})+reason(),d=>{
-            if(!d.action)throw Error('请选择审核操作')
-            return api('friendship',{id,...d})
-        })
+        return reviewModal(reviews[x.kind]+' · '+x.nickname,body,'friendship',id)
     }
     return modal('举报与申诉',pairs({'被举报人':x.nickname,'交友编号':x.peer,'举报原因':x.reason,'主动提交的证据':x.evidence||'未附证据',
         '上次回复':x.reply||'—','申诉':x.appeal||'—'})+input('reply','给举报人的回复','text','maxlength="150"')+reason(),
