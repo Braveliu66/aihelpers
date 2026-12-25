@@ -5,7 +5,6 @@ use chromiumoxide::cdp::browser_protocol::page::{
 };
 use futures_util::StreamExt;
 use std::time::Duration;
-use tokio::time::sleep;
 
 pub fn is_query(group: &str, label: &str) -> bool {
     matches!(
@@ -72,6 +71,7 @@ pub async fn inspect(page: &Page) -> Result<(), &'static str> {
         menu.len(),
         menu.iter().map(|(_, items)| items.len()).sum::<usize>()
     );
+    let mut gap = crate::RequestGap::new(Duration::from_millis(1200));
     for (group, items) in menu {
         for (name, local) in items {
             if !local || !is_query(&group, &name) {
@@ -83,6 +83,7 @@ pub async fn inspect(page: &Page) -> Result<(), &'static str> {
                     .replace("__SECTION__", section)
                     .replace("__LABEL__", &name);
                 println!("INSPECT {group} {name} {section}");
+                gap.before_request().await;
                 let eval = page.evaluate(script);
                 tokio::pin!(eval);
                 let output = loop {
@@ -98,10 +99,12 @@ pub async fn inspect(page: &Page) -> Result<(), &'static str> {
                     }
                 };
                 println!("{group} {name} {section} {output}");
-                if output == "auth_required" || output == "unknown_origin" {
+                if matches!(
+                    output.as_str(),
+                    "auth_required" | "unknown_origin" | "timeout"
+                ) {
                     return Err("inventory_interrupted");
                 }
-                sleep(Duration::from_millis(1200)).await;
             }
         }
     }

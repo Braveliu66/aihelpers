@@ -2,6 +2,7 @@ pub mod academic;
 pub mod browser;
 pub mod campus;
 pub mod daily;
+pub mod dispatch;
 pub mod entry;
 pub mod grades;
 pub mod inventory;
@@ -19,6 +20,36 @@ use std::{collections::HashSet, error::Error, future::Future, time::Duration};
 use url::Url;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+// 间隔按相邻请求开始时间计算，读取、解析、落库和排队都计入间隔。
+pub(crate) struct RequestGap {
+    interval: Duration,
+    next: tokio::time::Instant,
+}
+
+impl RequestGap {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            next: tokio::time::Instant::now(),
+        }
+    }
+
+    async fn wait(&self) {
+        if self.next > tokio::time::Instant::now() {
+            tokio::time::sleep_until(self.next).await;
+        }
+    }
+
+    fn started(&mut self) {
+        self.next = tokio::time::Instant::now() + self.interval;
+    }
+
+    async fn before_request(&mut self) {
+        self.wait().await;
+        self.started();
+    }
+}
 
 pub fn vpn_entry(html: &str) -> Result<String> {
     let page = Html::parse_document(html);

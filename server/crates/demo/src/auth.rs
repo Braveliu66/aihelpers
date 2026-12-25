@@ -32,6 +32,7 @@ pub struct Accounts {
     pub(crate) mobile: crate::mobile::Sessions,
     pub(crate) usb: bool,
     attempts: Arc<Mutex<(Instant, u32)>>,
+    school_attempts: Arc<Mutex<(Instant, u32)>>,
 }
 
 impl Accounts {
@@ -41,15 +42,21 @@ impl Accounts {
             mobile: Default::default(),
             usb: std::env::var("YOUPU_USB").as_deref() == Ok("1"),
             attempts: Arc::new(Mutex::new((Instant::now(), 0))),
+            school_attempts: Arc::new(Mutex::new((Instant::now(), 0))),
         }
     }
-    pub(crate) fn limit(&self) -> Result<(), StatusCode> {
-        let mut counter = self.attempts.lock().map_err(|_| SERVER)?;
+    pub(crate) fn limit(&self, school: bool) -> Result<(), StatusCode> {
+        let bucket = if school {
+            &self.school_attempts
+        } else {
+            &self.attempts
+        };
+        let mut counter = bucket.lock().map_err(|_| SERVER)?;
         if counter.0.elapsed() >= Duration::from_secs(60) {
             *counter = (Instant::now(), 0);
         }
         counter.1 += 1;
-        if counter.1 > 30 {
+        if counter.1 > if school { 128 } else { 30 } {
             return Err(LIMIT);
         }
         Ok(())
@@ -100,7 +107,7 @@ async fn password_auth(state: Accounts, body: Input<Credentials>, new: bool) -> 
     {
         return Err(INVALID);
     }
-    state.limit()?;
+    state.limit(false)?;
     let stored: Option<(i64, String)> = sqlx::query_as(
         "SELECT id,password_hash FROM app_account WHERE username=$1 AND password_hash IS NOT NULL",
     )
@@ -139,7 +146,7 @@ async fn password_auth(state: Accounts, body: Input<Credentials>, new: bool) -> 
         None=>sqlx::query_scalar("INSERT INTO app_account(username,password_hash) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id")
             .bind(&username).bind(saved.1).fetch_optional(&mut *tx).await.map_err(|_|SERVER)?.ok_or(StatusCode::CONFLICT)?
     };
-    issue(tx, id, username, false).await
+    issue(tx, id, username, None).await
 }
 
 #[derive(Deserialize)]
@@ -159,11 +166,22 @@ async fn issue(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     id: i64,
     username: String,
-    school: bool,
+    identity: Option<(Option<i64>, Vec<u8>, uuid::Uuid)>,
 ) -> Reply {
+    let school = identity.is_some();
+    let (owner, device, profile) = match identity {
+        Some((owner, device, profile)) => (owner, Some(device), Some(profile)),
+        None => (None, None, None),
+    };
     // 与禁用事务串行，避免密码校验期间签出新会话。
-    if !sqlx::query_scalar::<_,bool>("SELECT NOT disabled FROM app_account WHERE id=$1 FOR UPDATE")
-        .bind(id).fetch_one(&mut *tx).await.map_err(|_|SERVER)? {return Err(DENIED);}
+    if !sqlx::query_scalar::<_, bool>("SELECT NOT disabled FROM app_account WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| SERVER)?
+    {
+        return Err(DENIED);
+    }
     let secret = token();
     let refresh = token();
     sqlx::query("DELETE FROM app_session WHERE coalesce(device_until,expires_at)<=now()")
@@ -171,13 +189,13 @@ async fn issue(
         .await
         .map_err(|_| SERVER)?;
     let until = sqlx::query_scalar(
-        "INSERT INTO app_session(digest,account_id,refresh_digest,school_login,device_until)
-         VALUES($1,$2,$3,$4,((now() AT TIME ZONE 'Asia/Shanghai')+interval '12 months') AT TIME ZONE 'Asia/Shanghai')
+        "INSERT INTO app_session(digest,account_id,refresh_digest,school_login,school_owner,school_device,school_profile,expires_at,device_until)
+         VALUES($1,$2,$3,$4,$5,$6,$7,((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months') AT TIME ZONE 'Asia/Shanghai',((now() AT TIME ZONE 'Asia/Shanghai')+interval '12 months') AT TIME ZONE 'Asia/Shanghai')
          RETURNING floor(extract(epoch FROM device_until))::bigint")
         .bind(digest(&secret))
         .bind(id)
         .bind(digest(&refresh))
-        .bind(school)
+        .bind(school).bind(owner).bind(device).bind(profile)
         .fetch_one(&mut *tx)
         .await
         .map_err(|_| SERVER)?;
@@ -194,7 +212,7 @@ pub async fn refresh(State(state): State<Accounts>, body: Input<Refresh>) -> Rep
     let refresh = token();
     let (name, until, school) = sqlx::query_as(
         "UPDATE app_session s SET digest=$2, refresh_digest=$3,
-         expires_at=least(device_until, now()+interval '15 minutes')
+         expires_at=least(device_until, ((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months') AT TIME ZONE 'Asia/Shanghai')
          FROM app_account a WHERE s.account_id=a.id AND NOT a.disabled AND refresh_digest=$1 AND device_until>now()
          RETURNING a.username,floor(extract(epoch FROM device_until))::bigint,school_login",
     )
@@ -209,18 +227,21 @@ pub async fn refresh(State(state): State<Accounts>, body: Input<Refresh>) -> Rep
 }
 
 pub async fn school_session(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
-    let student = crate::mobile::take_verified(&state, &bearer(&headers)?).ok_or(DENIED)?;
+    let (student, device, profile) =
+        crate::mobile::take_verified(&state, &bearer(&headers)?).ok_or(DENIED)?;
     let mut tx = state.db.begin().await.map_err(|_| SERVER)?;
-    let bound: Option<(bool, Option<i64>)> = sqlx::query_as(
-        "SELECT active, account_id FROM school_identity WHERE school='hitwh' AND student=$1 FOR UPDATE")
+    let bound: Option<(bool, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT active, account_id, id FROM school_identity WHERE school='hitwh' AND student=$1 FOR UPDATE")
         .bind(&student).fetch_optional(&mut *tx).await.map_err(|_| SERVER)?;
     let (id, name) = match bound {
-        Some((false, _)) => return Err(DENIED),
-        Some((true, Some(id))) => sqlx::query_as("SELECT id,username FROM app_account WHERE id=$1")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|_| SERVER)?,
+        Some((false, _, _)) => return Err(DENIED),
+        Some((true, Some(id), _)) => {
+            sqlx::query_as("SELECT id,username FROM app_account WHERE id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|_| SERVER)?
+        }
         _ => {
             // 保留名称包含冒号，普通注册无法占用。仅用校方已核实的主体，绝不按用户名猜测关联。
             sqlx::query_as(
@@ -235,23 +256,46 @@ pub async fn school_session(State(state): State<Accounts>, headers: HeaderMap) -
             .map_err(|_| SERVER)?
         }
     };
-    issue(tx, id, name, true).await
+    issue(tx, id, name, Some((bound.map(|b| b.2), device, profile))).await
 }
 
 pub async fn me(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
     let key = bearer(&headers)?;
-    let name:String=sqlx::query_scalar("SELECT username FROM app_account JOIN app_session s ON account_id=id WHERE digest=$1 AND expires_at>now()")
+    let name:String=sqlx::query_scalar("SELECT username FROM app_account JOIN app_session s ON account_id=id WHERE digest=$1 AND NOT disabled AND expires_at>now()")
         .bind(key).fetch_optional(&state.db).await.map_err(|_|SERVER)?.ok_or(DENIED)?;
     Ok(Json(json!({"username":name})))
 }
 
-pub async fn logout(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
+#[derive(Deserialize)]
+pub struct Logout {
+    #[serde(rename = "deviceKey")]
+    device_key: Option<String>,
+}
+
+pub async fn logout(
+    State(state): State<Accounts>,
+    headers: HeaderMap,
+    body: Option<Json<Logout>>,
+) -> Reply {
     let key = bearer(&headers)?;
     state.mobile.lock().map_err(|_| SERVER)?.remove(&key);
-    sqlx::query("DELETE FROM app_session WHERE digest=$1 OR refresh_digest=$1")
-        .bind(key)
-        .execute(&state.db)
-        .await
-        .map_err(|_| SERVER)?;
+    type Revoked = (Option<uuid::Uuid>, Option<Vec<u8>>, Option<String>);
+    let removed: Option<Revoked> = sqlx::query_as(
+        "DELETE FROM app_session s WHERE digest=$1 OR refresh_digest=$1
+         RETURNING school_profile,school_device,(SELECT student FROM school_identity WHERE id=s.school_owner)")
+        .bind(key).fetch_optional(&state.db).await.map_err(|_|SERVER)?;
+    if let Some((profile, device, student)) = removed {
+        let profile = profile.or_else(|| {
+            // 旧版平台会话没有目录编号。只接受与已核验设备摘要一致的密钥。
+            let supplied = body?.0.device_key?;
+            if device? != digest(&supplied) {
+                return None;
+            }
+            Some(youpu_school::mobile::mobile_id(&student?, &supplied))
+        });
+        if let Some(profile) = profile {
+            crate::mobile::revoke_profile(&state, profile)?;
+        }
+    }
     Ok(Json(json!({"ok":true})))
 }

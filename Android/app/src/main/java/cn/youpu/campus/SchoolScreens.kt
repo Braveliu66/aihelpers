@@ -28,6 +28,7 @@ fun SchoolChallenge(model: CampusModel) {
     var code by remember { mutableStateOf("") }
     BackHandler { model.leaveSchool() }
     val title = when (model.stage) {
+        "queued" -> "教务排队中 · 第 ${model.queuePosition} 位"
         "choose" -> "选择验证方式"
         "selected" -> "核对用户名"
         "code" -> "填写验证码"
@@ -84,6 +85,7 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
     val weeks = model.weeks
     val current = weeks.indexOfFirst { it.number == model.currentWeek }.coerceAtLeast(0)
     val pager = rememberPagerState(initialPage = current) { weeks.size }
+    LaunchedEffect(weeks.size, model.currentWeek) { pager.scrollToPage(current) }
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val week = weeks[pager.currentPage.coerceIn(weeks.indices)]
@@ -94,9 +96,11 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("个人课表", fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            TextButton({ model.advance() }, enabled = !model.busy) { Text("刷新") }
+            TextButton(model::refreshSchedule, enabled = !model.busy) { Text("刷新") }
             TextButton(back) { Text("返回", color = colors.onSurfaceVariant) }
         }
+        SyncStatus(model)
+        model.error?.let { Text(it, color = colors.error) }
         Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFF205747)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -196,4 +200,15 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
                 }
             },confirmButton = { TextButton({ details = emptyList() }) { Text("关闭") } })
     }
+}
+
+@Composable
+internal fun SyncStatus(model: CampusModel) {
+    model.collecting?.let { label ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("正在同步 · $label", Modifier.weight(1f))
+            TextButton(model::leaveSchool) { Text("停止同步") }
+        }
+    }
+    model.collectionNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }

@@ -10,6 +10,13 @@ const IDS: &str = "ids.hit.edu.cn";
 const PORTAL: &str = "i.hitwh.edu.cn";
 const JWTS: &str = "http://jwts.hitwh.edu.cn/";
 
+// 第一轮立即检查。仅在控件尚未就绪时继续观察本地页面，不刷新或重放请求。
+pub(crate) fn page_checks() -> tokio::time::Interval {
+    let mut ticks = tokio::time::interval(Duration::from_millis(100));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticks
+}
+
 pub async fn find_academic_app(page: &Page) -> Result<chromiumoxide::Element> {
     // 名称也出现在推荐列表，按最近的 li 核对启动控件，不固化应用编号。
     let mut apps = page.find_xpaths("//div[@id='yyckdz'][ancestor::li[1][.//div[normalize-space(.)='新教务平台']]]/parent::*")
@@ -46,7 +53,7 @@ pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
         loop {
             match find_academic_app(page).await {
                 // Chromium 在 XPath 暂无匹配时也可能返回查询区间错误。
-                Err("app_missing" | "apps_unavailable") => sleep(Duration::from_millis(250)).await,
+                Err("app_missing" | "apps_unavailable") => sleep(Duration::from_millis(100)).await,
                 result => return result,
             }
         }
@@ -81,7 +88,7 @@ pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
                     return Ok(tab);
                 }
             }
-            sleep(Duration::from_millis(250)).await;
+            sleep(Duration::from_millis(100)).await;
         }
     })
     .await
@@ -185,11 +192,16 @@ pub async fn restore_portal(browser: &Browser) -> Result<Page> {
         .new_page("https://i.hitwh.edu.cn/mhsy/index")
         .await
         .map_err(|_| "portal_unavailable")?;
-    for i in 0..40 {
-        sleep(Duration::from_millis(300)).await;
+    let mut ticks = page_checks();
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(12) {
+        ticks.tick().await;
         match observe(&page).await {
             Ok("PORTAL_READY") => return Ok(page),
-            Ok("WAITING_LOGIN") if i >= 6 && remember(&page).await.is_ok() => {
+            Ok("WAITING_LOGIN")
+                if started.elapsed() >= Duration::from_millis(2100)
+                    && remember(&page).await.is_ok() =>
+            {
                 let _ = page.close().await;
                 return Err("verification");
             }
@@ -230,12 +242,14 @@ async fn student_tab(tab: Page) -> Result<Page> {
             })()"#).await;
             let Ok(clicked)=clicked else {break Result::Ok(())};
             if clicked.into_value::<bool>().map_err(|_|"jwts_click_unconfirmed")? {return Result::Ok(())}
-            sleep(Duration::from_millis(400)).await;
+            sleep(Duration::from_millis(100)).await;
         }
     }).await.map_err(|_|"jwts_login_link_missing")??;
     println!("JWTS_SSO_START");
-    for _ in 0..40 {
-        sleep(Duration::from_millis(500)).await;
+    let mut ticks = page_checks();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while tokio::time::Instant::now() < deadline {
+        ticks.tick().await;
         let Ok(result) = tab.evaluate(r#"(() => {
         if (location.protocol === 'chrome-error:') return 'JWTS_BROWSER_ERROR';
         if (location.origin === 'https://ids.hit.edu.cn') return 'JWTS_AT_IDS';
@@ -292,7 +306,7 @@ pub async fn open_grade_query(tab: &Page) -> Result<crate::grades::Grades> {
     timeout(Duration::from_secs(30), async {
         loop {
             match crate::grades::read(tab).await {
-                Err("grade_frame_pending") => sleep(Duration::from_millis(250)).await,
+                Err("grade_frame_pending") => sleep(Duration::from_millis(100)).await,
                 result => return result,
             }
         }
@@ -417,28 +431,72 @@ pub fn check_callback(page: &str, form: &str) -> Result<Callback> {
 }
 
 pub async fn visible_vpn(home: &Page) -> Result<chromiumoxide::Element> {
-    let dest = crate::vpn_entry(&home.content().await.map_err(|_| "home_unreadable")?)
-        .map_err(|_| "check_vpn_entry")?;
+    // 仅在服务内记住公开首页的视口和滚动距离。入口还没占位时，用同尺寸的上次位置唤起延迟加载。
+    static LAST_SCROLL: std::sync::Mutex<Option<[i32; 3]>> = std::sync::Mutex::new(None);
+    let saved = LAST_SCROLL.lock().ok().and_then(|slot| *slot);
+    if let Some([width, height, top]) = saved {
+        let _ = home
+            .evaluate(format!(
+                r#"
+            if (innerWidth==={width} && innerHeight==={height} && !scrollY &&
+                ![...document.querySelectorAll('a[target="_blank"][href*="webvpn.hitwh.edu.cn"]')]
+                    .some(a=>a.getClientRects().length)) {{
+                window.scrollTo({{top:{top},behavior:'instant'}});
+            }}"#
+            ))
+            .await;
+    }
+    let mut read_failed = false;
     timeout(Duration::from_secs(6), async {
             loop {
-                let links = home
-                    .find_elements("a[target='_blank'][href*='webvpn.hitwh.edu.cn']")
-                    .await
-                    .map_err(|_| "no_entry")?;
+                // 渲染期间 CDP 节点可能失效。只重读链接，不刷新页面或重复点击。
+                let links = match home.find_elements("a[target='_blank'][href*='webvpn.hitwh.edu.cn']").await {
+                    Ok(links) if !links.is_empty() => links,
+                    result => {
+                        if result.is_err() && !read_failed {
+                            println!("VPN_LOOKUP_PENDING");
+                            read_failed = true;
+                        }
+                        sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                let dest = crate::vpn_entry(&home.content().await.map_err(|_| "home_unreadable")?)
+                    .map_err(|_| "check_vpn_entry")?;
                 for link in links {
                     // 属性中可能省略末尾斜线。按浏览器解析后的绝对 URL 精确核对。
                     if link.string_property("href").await.ok().flatten().as_ref() == Some(&dest)
                         && link.inner_text().await.ok().flatten().is_some_and(|s| {
                             s.split_whitespace().collect::<String>() == "数据库VPN"
                         })
-                        && link.call_js_fn(r#"function() {
+                        && link.call_js_fn(r#"async function() {
                             if (!this.getClientRects().length) return false;
-                            this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
-                            const r=this.getBoundingClientRect();
-                            return r.width>0 && r.height>0 && r.top>=0 && r.bottom<=innerHeight &&
-                                this.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-                        }"#,false).await.is_ok_and(|r|r.result.value.and_then(|v|v.as_bool())==Some(true))
+                            const box=this.getBoundingClientRect();
+                            if (box.top<0 || box.bottom>innerHeight) {
+                                this.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+                            }
+                            let last;
+                            for (let i=0;i<20;i++) {
+                                const r=this.getBoundingClientRect();
+                                const visible=this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
+                                    r.width>0 && r.height>0 && r.top>=0 && r.bottom<=innerHeight &&
+                                    r.left>=0 && r.right<=innerWidth &&
+                                    this.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                                if (visible && last && last.top===r.top && last.left===r.left &&
+                                    last.width===r.width && last.height===r.height) return true;
+                                last=visible ? r : null;
+                                await new Promise(resolve=>setTimeout(resolve,40));
+                            }
+                            return false;
+                        }"#,true).await.is_ok_and(|r|r.result.value.and_then(|v|v.as_bool())==Some(true))
                     {
+                        if let Ok(position) = home.evaluate("[innerWidth,innerHeight,Math.round(scrollY)]").await
+                            && let Ok(view) = position.into_value::<[i32;3]>()
+                            && view[2]>0
+                            && let Ok(mut slot) = LAST_SCROLL.lock()
+                        {
+                            *slot = Some(view);
+                        }
                         return Result::Ok(link);
                     }
                 }
@@ -446,7 +504,7 @@ pub async fn visible_vpn(home: &Page) -> Result<chromiumoxide::Element> {
             }
         })
         .await
-        .map_err(|_| "no_visible_vpn")?
+        .map_err(|_| if read_failed { "no_entry" } else { "no_visible_vpn" })?
 }
 
 pub async fn login_page(browser: &Browser) -> Result<Page> {
@@ -474,26 +532,137 @@ fn vpn_step(state: &str, has_password: bool) -> Option<VpnStep> {
     }
 }
 
-pub(crate) async fn vpn_page(browser: &Browser) -> Result<(Page, VpnStep)> {
-    let home = browser.new_page(HOME).await.map_err(|_| "home_failed")?;
-    if home.url().await.ok().flatten().as_deref() != Some(HOME) {
-        return Err("check_home");
+// 只复用启动空白页，已有业务页不改动。CDP 的 new_page(url) 会等整页 load，
+// 官网图片较慢时，应在入口真实可用后立即继续。
+async fn homepage_vpn(browser: &Browser, address: &str) -> Result<(Page, chromiumoxide::Element)> {
+    println!("HOME_OPEN");
+    let home = timeout(Duration::from_secs(8), async {
+        for page in browser.pages().await.map_err(|_| "browser_closed")? {
+            if matches!(
+                page.url().await.ok().flatten().as_deref(),
+                Some("about:blank" | "chrome://newtab/" | "chrome://new-tab-page/")
+            ) {
+                return Ok(page);
+            }
+        }
+        browser
+            .new_page("about:blank")
+            .await
+            .map_err(|_| "home_failed")
+    })
+    .await
+    .map_err(|_| "home_tab_timeout")??;
+    home.bring_to_front().await.map_err(|_| "home_failed")?;
+    println!("HOME_NAVIGATE");
+    let navigate = home.goto(address.to_owned());
+    let ready = async {
+        loop {
+            if home.url().await.ok().flatten().as_deref()==Some(address)
+                && home.evaluate(r#"document.querySelector('a[target="_blank"][href*="webvpn.hitwh.edu.cn"]') !== null"#)
+                    .await.is_ok_and(|v| v.into_value::<bool>().ok()==Some(true)) {
+                break;
+            }
+            sleep(Duration::from_millis(150)).await;
+        }
+    };
+    let link = timeout(Duration::from_secs(20), async {
+        tokio::select! {
+            result=navigate => { result.map_err(|_|"home_failed")?; }
+            _=ready => {}
+        }
+        if home.url().await.ok().flatten().as_deref() != Some(address) {
+            return Err("check_home");
+        }
+        println!("HOME_CONFIRMED");
+        let link = visible_vpn(&home).await?;
+        if home.url().await.ok().flatten().as_deref() != Some(address) {
+            return Err("check_home");
+        }
+        Ok(link)
+    })
+    .await
+    .map_err(|_| "home_timeout")??;
+    Ok((home, link))
+}
+
+// 仅用于公开入口的独立只读检查。没有 Cookie、登录凭据或自动重定向。
+async fn http_vpn_link(url: &str) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| "client_failed")?;
+    let mut response = client.get(url).send().await.map_err(|_| "home_failed")?;
+    match response.status().as_u16() {
+        200 => {}
+        429 => return Err("school_rate_limited"),
+        _ => return Err("school_unavailable"),
     }
-    let link = visible_vpn(&home).await?;
-    let old = browser.pages().await.map_err(|_| "browser_closed")?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "home_unreadable")? {
+        if body.len() + chunk.len() > 2 * 1024 * 1024 {
+            return Err("home_oversize");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    crate::vpn_entry(std::str::from_utf8(&body).map_err(|_| "home_unreadable")?)
+        .map_err(|_| "check_vpn_entry")
+}
+
+pub async fn check_http_homepage() -> Result<()> {
+    http_vpn_link(HOME).await?;
+    println!("HTTP_VPN_LINK_VERIFIED");
+    Ok(())
+}
+
+// 仅检查公开入口，不点击、不进入认证或教务系统。
+pub async fn check_homepage(browser: &Browser) -> Result<()> {
+    homepage_vpn(browser, HOME).await?;
     println!("VPN_VISIBLE");
+    Ok(())
+}
+
+async fn click_vpn(home: &Page, link: &chromiumoxide::Element) -> Result<()> {
     let point = link
         .clickable_point()
         .await
         .map_err(|_| "vpn_position_failed")?;
+    // 复核实际派发点，防止迟到的图片或悬浮层改变点击目标。
+    let hit = format!(
+        r#"function() {{
+        return this.href==='https://webvpn.hitwh.edu.cn/' && this.target==='_blank' &&
+            this.checkVisibility({{checkOpacity:true,checkVisibilityCSS:true}}) &&
+            this.contains(document.elementFromPoint({},{}));
+    }}"#,
+        point.x, point.y
+    );
+    if !link
+        .call_js_fn(hit, false)
+        .await
+        .is_ok_and(|r| r.result.value.and_then(|v| v.as_bool()) == Some(true))
+    {
+        return Err("vpn_position_failed");
+    }
     // 新标签可能已打开而点击回执仍未到。只派发一次，以目标页确认结果。
     if !matches!(
         timeout(Duration::from_secs(3), home.click(point)).await,
         Ok(Ok(_))
     ) {
         println!("VPN_CLICK_UNCONFIRMED");
+    } else {
+        println!("VPN_CLICK_SENT");
     }
+    Ok(())
+}
+
+pub(crate) async fn vpn_page(browser: &Browser) -> Result<(Page, VpnStep)> {
+    let (home, link) = homepage_vpn(browser, HOME).await?;
+    let old = browser.pages().await.map_err(|_| "browser_closed")?;
+    println!("VPN_VISIBLE");
+    click_vpn(&home, &link).await?;
     // 只观察这次点击打开的新标签，重定向由浏览器处理。
+    let mut previous = None;
+    let mut layout = None;
     timeout(Duration::from_secs(25), async {
         loop {
             for page in browser.pages().await.map_err(|_| "browser_closed")? {
@@ -504,11 +673,38 @@ pub(crate) async fn vpn_page(browser: &Browser) -> Result<(Page, VpnStep)> {
                     Err("navigation_pending") => continue,
                     result => result?,
                 };
-                let password = state == "WAITING_LOGIN"
-                    && page
-                        .evaluate(r#"[...document.querySelectorAll('input[type=password]')].some(e => e.getClientRects().length && !e.disabled)"#)
-                        .await
-                        .is_ok_and(|r| r.into_value::<bool>().ok() == Some(true));
+                // 只记录固定阶段与主文档状态码，不保存地址、Cookie 或页面内容。
+                let status = if state == "WAITING_LOGIN" {
+                    page.evaluate("performance.getEntriesByType('navigation')[0]?.responseStatus || 0")
+                        .await.ok().and_then(|r| r.into_value::<u16>().ok()).unwrap_or(0)
+                } else { 0 };
+                if previous != Some((state, status)) {
+                    println!("VPN_TAB {state}");
+                    if status != 0 {
+                        println!("VPN_IDS_STATUS {status}");
+                    }
+                    previous = Some((state, status));
+                }
+                if status == 429 { return Err("school_rate_limited"); }
+                if status >= 400 {
+                    return Err(if status == 404 { "school_http_404" } else { "school_browser_error" });
+                }
+                // 仅记录文档是否加载完成以及表单是否可见，不返回地址、页面文字或 Cookie。
+                let password = if state == "WAITING_LOGIN" {
+                    let flags = page.evaluate(r#"[
+                        document.readyState==='complete',
+                        !!document.body?.childElementCount,
+                        !!document.querySelector('input[type=password]'),
+                        [...document.querySelectorAll('input[type=password]')].some(e => e.getClientRects().length && !e.disabled)
+                    ]"#).await.ok().and_then(|r| r.into_value::<[bool;4]>().ok());
+                    if flags != layout {
+                        if let Some([loaded,body,field,visible])=flags {
+                            println!("VPN_FORM loaded={loaded} body={body} field={field} visible={visible}");
+                        }
+                        layout=flags;
+                    }
+                    flags.is_some_and(|flags| flags[3])
+                } else { false };
                 if let Some(step) = vpn_step(state, password) {
                     return Ok((page, step));
                 }
@@ -554,7 +750,8 @@ async fn inspect_once(page: &Page) -> Result<Layout> {
         const within=e=>{
             const r=e.getBoundingClientRect();
             const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-            return r.width>0 && r.height>0 && r.x>=0 && r.y>=0 &&
+            return e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) && !e.disabled &&
+                r.width>0 && r.height>0 && r.x>=0 && r.y>=0 &&
                 r.right<=innerWidth && r.bottom<=innerHeight && (e.contains(top)||top?.control===e);
         };
         const root=document.documentElement;
@@ -582,6 +779,32 @@ async fn inspect_once(page: &Page) -> Result<Layout> {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+    #[tokio::test]
+    async fn public_http_check_only_reads_one_anonymous_document() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let mock = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut buf = [0; 4096];
+            let len = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..len]).to_lowercase();
+            assert!(req.starts_with("get / "));
+            assert!(!req.contains("cookie:") && !req.contains("authorization:"));
+            let body = r#"<a href="https://webvpn.hitwh.edu.cn/">数据库 VPN</a>"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            http_vpn_link(&url).await.unwrap(),
+            "https://webvpn.hitwh.edu.cn/"
+        );
+        mock.join().unwrap();
+    }
 
     #[test]
     fn vpn_does_not_mistake_an_intermediate_redirect_for_a_session() {
@@ -600,5 +823,116 @@ mod navigation_tests {
         }
         assert!(!academic_tab("https://jwts.hitwh.edu.cn.invalid/"));
         assert!(!academic_tab("https://jwts.hitwh.edu.cn@other.invalid/"));
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn vpn_scroll_once_waits_for_the_button_before_one_click() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        let page = session.browser().new_page("about:blank").await.unwrap();
+        page.set_content(
+            r#"<div style="height:4000px"></div>
+            <a target="_blank" href="https://webvpn.hitwh.edu.cn/"><span>数据库VPN</span></a>
+            <div style="height:2000px"></div>
+            <script>
+            window.moves=0; window.clicks=0; window.finished=false;
+            const button=document.querySelector('a');
+            button.style.opacity='0';
+            addEventListener('scroll',()=>{
+                moves++;finished=false;
+                setTimeout(()=>button.style.opacity='1',180);
+            });
+            addEventListener('scrollend',()=>{finished=true});
+            document.querySelector('a').onclick=e=>{
+                e.preventDefault();
+                if(e.isTrusted && finished && button.style.opacity==='1') clicks++;
+            };
+            </script>"#,
+        )
+        .await
+        .unwrap();
+        let start = std::time::Instant::now();
+        let link = visible_vpn(&page).await.unwrap();
+        click_vpn(&page, &link).await.unwrap();
+        println!("VPN_SCROLL_MS {}", start.elapsed().as_millis());
+        page.evaluate("document.querySelector('a').style.pointerEvents='none';true")
+            .await
+            .unwrap();
+        assert_eq!(click_vpn(&page, &link).await, Err("vpn_position_failed"));
+        let result = page
+            .evaluate("[window.moves,window.clicks]")
+            .await
+            .unwrap()
+            .into_value::<[i32; 2]>()
+            .unwrap();
+        // 同一窗口尺寸，入口直到滚动至上次位置后才会显示。
+        let lazy = session.browser().new_page("about:blank").await.unwrap();
+        lazy.set_content(r#"<div style="height:4000px"></div>
+            <div id="slot"></div><div style="height:2000px"></div>
+            <script>addEventListener('scroll',()=>{
+                if(scrollY>2500) setTimeout(()=>{
+                    document.getElementById('slot').innerHTML='<a target="_blank" href="https://webvpn.hitwh.edu.cn/">数据库VPN</a>';
+                },100);
+            },{once:true})</script>"#).await.unwrap();
+        let restored = visible_vpn(&lazy).await.is_ok();
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(result, [1, 1], "一次滚动到位，按钮可见后点击一次");
+        assert!(restored, "延迟显示时应复用相同视口上次的距离");
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium and loopback only"]
+    async fn homepage_vpn_does_not_wait_for_slow_resources() {
+        use std::io::{Read, Write};
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let browser = crate::browser::Profile::fresh(&root)
+            .launch_mobile(false)
+            .await
+            .unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", server.local_addr().unwrap());
+        let (done, stop) = std::sync::mpsc::channel();
+        let slow = std::thread::spawn(move || {
+            server.set_nonblocking(true).unwrap();
+            let mut client = loop {
+                let Ok((mut client, _)) = server.accept() else {
+                    if stop.recv_timeout(Duration::from_millis(25)).is_ok() {
+                        return;
+                    }
+                    continue;
+                };
+                client.set_nonblocking(false).unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
+                let mut request = [0; 1024];
+                if client.read(&mut request).unwrap_or(0) > 0 {
+                    break client;
+                }
+            };
+            let body = r#"<meta charset="utf-8"><a target="_blank" href="https://webvpn.hitwh.edu.cn/">数据库VPN</a><img src="/slow.png">"#;
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            drop(client);
+            let _ = stop.recv_timeout(Duration::from_secs(8));
+            drop(server);
+        });
+        let result = timeout(
+            Duration::from_secs(5),
+            homepage_vpn(browser.browser(), &address),
+        )
+        .await;
+        let _ = done.send(());
+        slow.join().unwrap();
+        browser.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(matches!(result, Ok(Ok(_))), "入口已可见，不能再等图片加载");
     }
 }

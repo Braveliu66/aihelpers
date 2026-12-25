@@ -1,7 +1,9 @@
 package cn.youpu.campus
 
 import android.app.Application
-import android.os.SystemClock
+import java.time.LocalDate
+import java.time.ZoneId
+import org.json.JSONObject
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -27,8 +29,9 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     var lastCheck by mutableStateOf<String?>(null)
         private set
     private var expiry: Job? = null
-    private var schoolExpiry: Job? = null
-    private var schoolDeadline = 0L
+    private fun scheduleFile(owner: String) = EncryptedFile(getApplication(), "weeks-$owner")
+    var queuePosition by mutableIntStateOf(0)
+        private set
     private var job: Job? = null
     private var schoolToken: String? = null
     private var checkingSchool = false
@@ -67,7 +70,15 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         private set
     var currentWeek by mutableIntStateOf(0)
         private set
-    private var term = ""
+    private val initialSections = linkedMapOf(
+        "profile" to "个人资料", "schedule" to "本学期课表", "exams" to "考试安排",
+        "gpa" to "学分绩", "scores" to "历史成绩", "progress" to "学习进度",
+        "cet" to "四六级", "innovation" to "创新学分"
+    )
+    var collecting by mutableStateOf<String?>(null)
+        private set
+    var collectionNotice by mutableStateOf<String?>(null)
+        private set
 
     private var journal: JournalSession? = null
     private var assistant: AssistantSession? = null
@@ -90,10 +101,11 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         journal = null
     }
 
+    // 旧版本设备会话尚未绑定已核验的课表身份，用户主动补验后再换取新会话。
+    private var needsSchoolExchange = false
+
     private fun clearSchool() {
-        schoolExpiry?.cancel()
-        schoolExpiry = null
-        schoolDeadline = 0L
+        queuePosition = 0
         schoolReader = null
         pending = null
         submitted = false
@@ -103,7 +115,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         currentWeek = 0
         hint = ""
         codeRejected = false
-        term = ""
+        collecting = null
+        collectionNotice = null
     }
 
     private fun run(block: suspend () -> Unit) {
@@ -118,12 +131,12 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: ApiError) {
                 if (checkingSchool) {
-                    if (e.status == 401 || e.status == 403 || schoolToken == null) clearSchool()
+                    if ((e.status == 401 || e.status == 403) && !academic) clearSchool()
                     error = when (e.status) {
                         401, 403 -> "教务授权已结束，请重新验证教务身份。"
                         409 -> "已有验证正在进行，请稍后再试。"
                         429 -> "操作过于频繁，请稍后再试。"
-                        503 -> "本机尚未开启 USB 教务联调。"
+                        503 -> "教务服务已暂停或尚未开启，请稍后再试。"
                         else -> "校方验证未完成，请返回后重试。"
                     }
                     return@launch
@@ -147,8 +160,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 error = "无法读取服务返回的资料。"
             } finally {
                 if (isActive && checkingSchool && error != null) {
-                    weeks = emptyList()
-                    if (stage == "login" && schoolToken == null) clearSchool()
+                    collecting = null
+                    if (stage == "login" && schoolToken == null) { pending = null; stage = "failed" }
                 }
                 if (isActive) busy = false
             }
@@ -164,7 +177,6 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (busy) return
-        if (schoolDeadline != 0L && SystemClock.elapsedRealtime() >= schoolDeadline) clearSchool()
         if (restoreOnStart) {
             restoreOnStart = false
             run {
@@ -175,15 +187,72 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     error = "有谱登录已满一年，请重新登录。"
                     return@run
                 }
+                if (saved.schoolLogin) loadSavedSchedule(saved)
                 loadProfile(saved)
-                if (saved.schoolLogin) restoreSchool()
             }
         } else if (current != null && stage.isEmpty()) {
             run {
+                if (current.schoolLogin) loadSavedSchedule(current)
                 loadProfile(current)
-                if (current.schoolLogin) restoreSchool()
             }
         }
+    }
+
+    private suspend fun displaySchedule(owner: String, data: JSONObject, week: Int = 0): Boolean {
+        val rows = data.getJSONArray("weeks")
+        if (rows.length() == 0) return false
+        val term = rows.getJSONObject(0).getString("scope")
+        val parsed = withContext(Dispatchers.Default) { parseWeeks(rows.toString(), term) }
+        if (reader != owner || !academic) return false
+        val today = LocalDate.now(ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("MM/dd"))
+        currentWeek = savedWeek(parsed, today, if (week > 0) week else data.optInt("week"))
+        weeks = parsed
+        return true
+    }
+
+    private suspend fun loadSavedSchedule(session: Account, week: Int = 0, local: Boolean = true) {
+        val owner = session.owner
+        val file = scheduleFile(owner)
+        var version = ""
+        if (local) {
+            try {
+                val saved = file.load()
+                if (saved != null && saved.optString("owner") == owner && displaySchedule(owner, saved)) {
+                    stage = "ready"
+                    version = saved.optString("version")
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* 损坏的副本由服务器恢复 */ }
+        }
+        val suffix = if (version.matches(Regex("[a-f0-9]{64}"))) "?version=$version" else ""
+        val data = try {
+            sessions.request(owner, "school/schedule/snapshot$suffix")
+        } catch (e: ApiError) {
+            if (reader == owner && e.status in listOf(401,403)) {
+                clearSchool()
+                file.forget()
+                if (e.status == 403) {
+                    needsSchoolExchange = true
+                    stage = "schedule_failed"
+                    error = "当前课表访问已失效，请重新验证教务身份。"
+                    return
+                }
+            }
+            throw e
+        }
+        if (reader != owner || !academic) return
+        if (!data.isNull("weeks")) {
+            if (!displaySchedule(owner, data, week.takeIf { it > 0 } ?: currentWeek)) {
+                if (weeks.isEmpty()) stage = "schedule_failed"
+                collectionNotice = "暂无新的完整周课表，可手动同步。"
+                return
+            }
+            try {
+                file.save(data.put("owner", owner).put("week", currentWeek))
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { collectionNotice = "本机课表保存失败，当前仍可查看。" }
+        }
+        if (reader == owner && weeks.isNotEmpty()) stage = "ready"
     }
 
     private suspend fun restoreSchool() {
@@ -202,11 +271,36 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun start(login: SchoolLogin) {
         checkingSchool = true
-        clearSchool()
+        if (academic && weeks.isNotEmpty() && account?.matchesSchool(login.student) == true) {
+            submitted = false
+            collecting = null
+            collectionNotice = null
+            schoolToken = null
+        } else clearSchool()
         schoolReader = readOwner("school", login.student)
         pending = login
         stage = "login"
         schoolToken = api.startSchool(login)
+        poll()
+    }
+
+    fun refreshSchedule() = run {
+        checkingSchool = true
+        val current = account ?: return@run
+        if (stage != "ready" || weeks.isEmpty()) {
+            restoreSchool()
+            return@run
+        }
+        val login = requireNotNull(vault.load())
+        require(current.matchesSchool(login.student))
+        val next = sessions.request(current.owner, "school/schedule/refresh", "POST",
+            JSONObject().put("deviceKey", login.deviceKey)).getString("token")
+        if (reader != current.owner) return@run
+        schoolToken = next
+        submitted = false
+        pending = login
+        collectionNotice = null
+        stage = "login"
         poll()
     }
 
@@ -224,22 +318,34 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun poll() {
         val token = schoolToken ?: return
+        var received = false
         while (true) {
             val state = api.schoolState(token)
             if (schoolToken != token) return
+            if (stage == "queued") collecting = null
             stage = state.getString("state")
+            queuePosition = state.optInt("position", 0)
             hint = state.optString("hint")
             codeRejected = state.optString("reason") == "code_rejected"
-            if (account == null && canExchange(stage, state.optBoolean("identityVerified"))) {
+            if ((account == null || needsSchoolExchange) && canExchange(stage, state.optBoolean("identityVerified"))) {
                 val login = requireNotNull(pending)
+                val previous = if (needsSchoolExchange) sessions.restore() else null
+                if (previous != null) require(previous.matchesSchool(login.student))
                 val session = api.exchange(token, requireNotNull(schoolReader))
                 require(session.matchesSchool(login.student))
                 vault.save(login)
                 sessions.save(session)
                 activate(session)
+                needsSchoolExchange = false
+                if (previous != null) viewModelScope.launch { runCatching { api.logout(previous) } }
             }
             if (stage in listOf("ready", "schedule_failed", "failed")) pending = null
+            if (stage == "failed") collecting = null
             when (stage) {
+                "queued" -> {
+                    collecting = "排队中，第 ${queuePosition} 位"
+                    delay(3000)
+                }
                 "password" -> {
                     val login = pending
                     if (login == null || submitted) {
@@ -249,7 +355,13 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     submitted = true
                     api.password(token,login.password)
                 }
+                "portal" -> {
+                    if (state.optBoolean("identityVerified")) collecting = "本周课表"
+                    delay(800)
+                }
                 "schedule_failed" -> {
+                    collecting = null
+                    if (state.optString("reason") == "identity_mismatch") clearSchool()
                     error = when (state.optString("reason")) {
                         "no_schedule" -> "当前账号还没有已采集的课表。"
                         "week_changed" -> "本周课表有变化，需先重新核对。"
@@ -261,9 +373,16 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 "choose", "selected", "code" -> return
                 "failed" -> {
                     error = when (state.optString("reason")) {
+                        "school_paused" -> "学校服务暂不可用，已暂停同步并通知管理员。"
+                        "queue_full" -> "教务排队人数已满，请稍后再试。"
+                        "queue_timeout" -> "排队已超时，请稍后重试。"
                         "school_busy" -> "教务窗口正在使用，请稍后再试。"
                         "no_schedule" -> "此教务身份尚未采集课表。"
                         "week_changed" -> "本周课表有变化，需先重新核对。"
+                        "home_tab_timeout", "home_timeout", "home_failed", "check_home" ->
+                            "校区官网未能正常打开，尚未提交密码。"
+                        "check_vpn_entry", "no_visible_vpn", "vpn_position_failed" ->
+                            "官网的数据库 VPN 入口不可用，尚未提交密码。"
                         "portal_callback_404" -> "认证后返回学校门户时出现 404，已停止登录。"
                         "school_http_404" -> "学校页面返回 404，已停止登录。"
                         "school_browser_error" -> "浏览器未能打开学校页面，已停止登录。"
@@ -275,19 +394,23 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     return
                 }
                 "ready" -> {
-                    term = state.getString("term")
-                    currentWeek = requireNotNull(weekNumber(state.getString("week")))
-                    if (schoolExpiry == null) {
-                        schoolDeadline = SystemClock.elapsedRealtime() + 900000L
-                        schoolExpiry = viewModelScope.launch {
-                            delay(900000L)
-                            if (schoolToken == token) clearSchool()
-                        }
+                    val week = requireNotNull(weekNumber(state.getString("week")))
+                    val section = initialSections[state.optString("collecting")]
+                    if (!received || section == null) {
+                        val current = account ?: return
+                        loadSavedSchedule(current, week, local = false)
+                        if (schoolToken != token || reader != current.owner) return
+                        received = true
                     }
-                    val result = api.weeks(token, term)
-                    require(result.any { it.number == currentWeek })
-                    if (schoolToken == token) weeks = result
-                    return
+                    collecting = section
+                    collectionNotice = when {
+                        state.isNull("warning") -> null
+                        state.optString("warning") == "term_not_open" -> "部分学期尚未开放，已保留核实结果。"
+                        state.optString("warning") == "verification" -> "校方要求重新验证，已暂停同步。"
+                        else -> "部分栏目未能更新，保留上次核实结果。"
+                    }
+                    if (section == null) return
+                    delay(1200)
                 }
                 else -> delay(800)
             }
@@ -297,7 +420,12 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     fun leaveSchool() {
         val token = schoolToken
         job?.cancel()
-        clearSchool()
+        if (academic && weeks.isNotEmpty()) {
+            schoolToken = null
+            collecting = null
+            pending = null
+            stage = "schedule_failed"
+        } else clearSchool()
         busy = false
         error = if (academic) "教务验证已取消，其他功能可继续使用。" else null
         if (token != null) viewModelScope.launch { runCatching { api.closeSchool(token) } }
@@ -353,6 +481,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         expiry?.cancel()
         clearSchool()
         account = null
+        needsSchoolExchange = false
         closeJournal()
         lastCheck = null
         error = null
@@ -361,9 +490,12 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             previous?.join()
             try {
                 val current = sessions.remove(owner)
-                if (school) vault.forget()
+                val device = if (school) runCatching { vault.load() }.getOrNull()?.deviceKey else null
+                if (school) { scheduleFile(owner).forget(); vault.forget() }
                 if (token != null) launch { runCatching { api.closeSchool(token) } }
-                if (current != null) launch { runCatching { api.logout(current) } }
+                if (current != null && runCatching { api.logout(current, device) }.isFailure && school) {
+                    error = "已退出本机，未能确认服务器已清除教务登录状态。"
+                }
             } catch (_: Exception) {
                 error = "请检查手机本地登录资料是否已清除。"
             } finally {

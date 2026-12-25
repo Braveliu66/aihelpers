@@ -90,3 +90,28 @@ fn exam_times_do_not_include_weekday() {
     assert_eq!(r[0].data["start"], "09:00");
     assert_eq!(r[0].data["end"], "10:00");
 }
+
+#[test]
+fn exam_pages_preserve_multiple_sittings_and_reject_incomplete_results() {
+    use serde_json::json;
+    let page = |number, room: &str| {
+        json!({
+            "page":number,"pages":2,"size":1,
+            "options":{"xnxq":["秋季"],"kssjd":["补考"]},
+            "list":[{"headers":["课程名称","课程代码","考试地点","座位号","考试具体时间","考试时间段"],
+                     "data":[["甲","A",room,"","待定","补考"]]}]
+        })
+    };
+    let first = page(1, "东楼");
+    let second = page(2, "西楼");
+    let records = exam_page_records(&[first.clone(), second.clone()], "秋季").unwrap();
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0].item, records[1].item);
+    assert_eq!(records[1].data["pending"], true);
+    assert!(exam_page_records(std::slice::from_ref(&first), "秋季").is_err());
+    assert!(exam_page_records(&[first.clone(), page(2, "东楼")], "秋季").is_err());
+    assert!(exam_page_records(&[second.clone(), first.clone()], "秋季").is_err());
+    let mut drift = second.clone();
+    drift["options"]["kssjd"][0] = json!("-全部-");
+    assert!(exam_page_records(&[first, drift], "秋季").is_err());
+}

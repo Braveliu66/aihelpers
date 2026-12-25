@@ -70,7 +70,6 @@ impl Market {
         Ok(service)
     }
 
-    #[cfg(test)]
     pub fn offline(db: PgPool) -> Self {
         Self {
             db,

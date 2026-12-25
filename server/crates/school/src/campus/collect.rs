@@ -87,6 +87,7 @@ impl Task<'_> {
         .fetch_optional(self.db)
         .await
         .map_err(|_| DB)?;
+        let mut gap = crate::RequestGap::new(Duration::from_secs(self.gap as u64));
         let mut last_page = 0;
         let mut seen = HashSet::new();
         let mut pages_seen = HashSet::new();
@@ -95,7 +96,9 @@ impl Task<'_> {
         let mut count = 0;
         let mut n = 1;
         loop {
+            gap.wait().await;
             self.check(self.db).await?;
+            gap.started();
             let raw = fetch(self.request(n)).await?;
             let page = if self.channel.directory().is_some() {
                 today(self.channel, &raw, &self.w, n)?
@@ -145,7 +148,7 @@ impl Task<'_> {
         }
         let total = expected.ok_or("pagination")?.1;
         println!("{} list_requests={n}", self.channel.key());
-        self.enrich(items, last_page, total, &mut fetch).await
+        self.enrich(items, last_page, total, &mut fetch, gap).await
     }
 
     async fn enrich<F, Fut>(
@@ -154,6 +157,7 @@ impl Task<'_> {
         last_page: usize,
         total: usize,
         fetch: &mut F,
+        mut gap: crate::RequestGap,
     ) -> Result<()>
     where
         F: FnMut(RequestBuilder) -> Fut,
@@ -189,6 +193,7 @@ impl Task<'_> {
                 reused.push(a.key);
                 continue;
             }
+            gap.wait().await;
             self.check(self.db).await?;
             let result = if self.channel == Channel::Notice && a.key == "224273" {
                 Ok(false)
@@ -207,6 +212,7 @@ impl Task<'_> {
                         .post(format!("{JOB}/{route}"))
                         .form(&[("info", json!({(id):a.key}).to_string())])
                 };
+                gap.started();
                 match fetch(req).await {
                     Ok(raw) if today => detail(&mut a, &raw),
                     Ok(raw) => employment_detail(self.channel, &mut a, &raw),
@@ -366,12 +372,6 @@ async fn cleanup(db: &PgPool) -> Result<()> {
     Ok(())
 }
 
-async fn throttled(request: RequestBuilder, gap: i32) -> Result<String> {
-    let result = fetch(request).await;
-    tokio::time::sleep(Duration::from_secs(gap as u64)).await;
-    result
-}
-
 pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
     cleanup(db).await?;
     let Some(task) = claim(db, channel).await? else {
@@ -380,7 +380,7 @@ pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
     let start = std::time::Instant::now();
     sqlx::query("INSERT INTO campus.feed_run(lease,channel,started) VALUES($1::text::uuid,$2,now())")
         .bind(&task.lease).bind(channel.key()).execute(db).await.map_err(|_|DB)?;
-    let outcome=task.collect(|request| throttled(request, task.gap)).await;
+    let outcome = task.collect(fetch).await;
     sqlx::query("UPDATE campus.feed_run SET finished=now(),error=$2 WHERE lease=$1::text::uuid")
         .bind(&task.lease).bind(outcome.as_ref().err()).execute(db).await.map_err(|_|DB)?;
     if let Err(e) = outcome {
@@ -429,6 +429,35 @@ pub async fn run(db: PgPool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn response_is_available_before_next_request_slot() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            assert!(conn.read(&mut buf).unwrap() > 0);
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let req = Client::builder().no_proxy().build().unwrap().get(url);
+        let mut gap = crate::RequestGap::new(Duration::from_secs(2));
+        gap.before_request().await;
+        let result = tokio::time::timeout(Duration::from_millis(800), fetch(req)).await;
+        server.join().unwrap();
+        assert_eq!(result.unwrap().unwrap(), "ok");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), gap.wait())
+                .await
+                .is_err()
+        );
+        gap.next = tokio::time::Instant::now() - Duration::from_secs(1);
+        tokio::time::timeout(Duration::from_millis(10), gap.wait())
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn dynamic_page_stays_on_original_article() {
         let from = Url::parse("https://today.hitwh.edu.cn/1024/list11.htm").unwrap();
@@ -650,7 +679,7 @@ mod tests {
                     }
                     Ok("<html>模板变化</html>".into())
                 }
-            })
+            }, crate::RequestGap::new(Duration::ZERO))
             .await;
         assert_eq!(failure, Err("detail_format"));
         assert!(sqlx::query_scalar::<_,bool>("SELECT title='公开列表标题' AND link LIKE 'https://today.hitwh.edu.cn/%' AND summary IS NULL AND detail_checked IS NULL AND expires=(published::date+interval '6 months') AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_visible WHERE external_id='3'").fetch_one(db).await.unwrap());

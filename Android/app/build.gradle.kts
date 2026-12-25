@@ -10,12 +10,21 @@ android {
         applicationId = "cn.youpu.campus"
         minSdk = 26
         targetSdk = 37
-        versionCode = 13
-        versionName = "0.13-dev"
+        buildConfigField("int", "API_PORT", "18765")
+        versionCode = 14
+        versionName = "0.14-dev"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
     }
     buildTypes { debug {
-        applicationIdSuffix = ".debug"
+        val schoolProbe = providers.gradleProperty("youpuSchoolProbe").orNull == "true"
+        val firstSync = schoolProbe && providers.gradleProperty("youpuFirstSync").orNull == "true"
+        val (suffix, port) = when {
+            firstSync -> ".firstsync" to "18771"
+            schoolProbe -> ".schoolprobe" to "18770"
+            else -> ".debug" to "18765"
+        }
+        applicationIdSuffix = suffix
+        buildConfigField("int", "API_PORT", port)
         buildConfigField("boolean", "HITWH_PREVIEW", (providers.gradleProperty("youpuPreview").orNull == "true").toString())
     } }
     val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"

@@ -137,6 +137,22 @@ pub async fn init(db: &PgPool) -> Result<()> {
         sqlx::raw_sql(include_str!("../../../migrations/018_student_verification.sql"))
             .execute(&mut *tx).await.map_err(|_| "enrollment_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('academic.school_lane') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/021_school_queue.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "school_queue_schema_failed")?;
+    }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app_session'::regclass AND attname='school_profile' AND NOT attisdropped)",
+    ).fetch_one(&mut *tx).await.map_err(|_| "schema_failed")? {
+        sqlx::raw_sql(include_str!("../../../migrations/022_school_logout.sql"))
+            .execute(&mut *tx).await.map_err(|_| "school_logout_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 

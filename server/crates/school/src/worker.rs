@@ -8,6 +8,8 @@ pub struct Worker<'a> {
     pub db: &'a PgPool,
     pub page: &'a Page,
     pub id: i64,
+    // 手机复用验证时读到的本周页面，后续任务由同一会话串行调度。
+    pub mobile_week: Option<&'a Value>,
 }
 impl Worker<'_> {
     pub async fn state(&self, job: i64, state: &str, reason: Option<&str>) -> Result<()> {
@@ -48,12 +50,20 @@ impl Worker<'_> {
         let data = match section {
             // 学籍补验由同一会话的 verification 适配器完成，不复制整份个人资料。
             "profile" if scope == "enrollment" => {
-                let complete:bool=sqlx::query_scalar(
+                let complete: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT FROM academic.verification_subject s
                      JOIN academic.enrollment_verification v USING(account,subject)
-                     WHERE s.owner=$1 AND requested_at IS NULL AND checked_at IS NOT NULL)")
-                     .bind(self.id).fetch_one(self.db).await.map_err(|_|"verification_check")?;
-                return if complete {Ok(())} else {Err("verification_incomplete")};
+                     WHERE s.owner=$1 AND requested_at IS NULL AND checked_at IS NOT NULL)",
+                )
+                .bind(self.id)
+                .fetch_one(self.db)
+                .await
+                .map_err(|_| "verification_check")?;
+                return if complete {
+                    Ok(())
+                } else {
+                    Err("verification_incomplete")
+                };
             }
             "profile" => vec![record("current", "profile", person.clone())],
             "schedule" => return self.schedule(job, scope).await,
@@ -84,22 +94,7 @@ impl Worker<'_> {
                         Err(e) => return Err(e),
                         Ok(_) => (),
                     }
-                    let v = table(
-                        p,
-                        &[
-                            "课程名称",
-                            "课程代码",
-                            "考试地点",
-                            "座位号",
-                            "考试具体时间",
-                            "考试时间段",
-                        ],
-                    )
-                    .await?;
-                    if selected(&v, "xnxq")? != t || selected(&v, "kssjd")? != "补考" {
-                        return Err("filter_changed");
-                    }
-                    let mut extra = exam_records(&v, t)?;
+                    let mut extra = makeup_exams(p, t).await?;
                     let today: String = sqlx::query_scalar(
                         "SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD')",
                     )
@@ -156,7 +151,7 @@ impl Worker<'_> {
             _ => return Err("invalid_section"),
         };
         let change = self.put(job, section, &data).await?;
-        if section == "scores" && change[0] + change[1] > 0 {
+        if self.mobile_week.is_none() && section == "scores" && change[0] + change[1] > 0 {
             enqueue(self.db, self.id, "progress", "all").await?;
         }
         Ok(())
@@ -173,7 +168,7 @@ impl Worker<'_> {
                 .await
                 .map_err(|_| "term_read")?;
         sqlx::query("INSERT INTO academic.academic_terms(owner,current_term,previous_term) VALUES($1,$2,$3) ON CONFLICT(owner) DO UPDATE SET current_term=$2,previous_term=$3,checked_at=now()").bind(self.id).bind(term).bind(terms.get(i+1).copied()).execute(self.db).await.map_err(|_|"term_write")?;
-        if old.is_some_and(|o| o != term) {
+        if self.mobile_week.is_none() && old.is_some_and(|o| o != term) {
             for s in ["profile", "schedule", "progress", "gpa"] {
                 enqueue(
                     self.db,
@@ -223,6 +218,7 @@ impl Worker<'_> {
         }
         let mut unavailable = false;
         for term in &terms {
+            crate::dispatch::checkpoint(3).await?;
             if (scope == "all" || (scope != "rollover" && term != &current))
                 && old
                     .iter()
@@ -240,6 +236,7 @@ impl Worker<'_> {
             }
         }
         for from in terms.iter().filter(|s| s.ends_with("秋季")) {
+            crate::dispatch::checkpoint(3).await?;
             let y = from
                 .trim_end_matches("秋季")
                 .parse::<u32>()
@@ -269,13 +266,17 @@ impl Worker<'_> {
         let p = self.page;
         let previous = results(self.db, self.id, "schedule").await?;
         let old = array(&previous)?;
-        let week = weekly(p).await?;
+        let week = match self.mobile_week {
+            Some(v) => v.clone(),
+            None => weekly(p).await?,
+        };
         let term = selected(&week, "xnxq")?;
         self.note_term(term, &options(&week, "xnxq")?).await?;
         let now = selected(&week, "zc")?;
         let weeks = options(&week, "zc")?;
         let pos = weeks.iter().position(|w| *w == now).ok_or("no_week")?;
         let current = schedule(&week)?;
+        guard_week(old, &current)?;
         if scope == "first" {
             self.put(job, "schedule", &[current]).await?;
             return Ok(());
@@ -286,6 +287,7 @@ impl Worker<'_> {
         if total.scope != term || total.item != "total" {
             return Err("term_changed");
         }
+        guard_week(old, &total)?;
         let mut need = BTreeSet::new();
         if let Some(prev) = old
             .iter()
@@ -330,61 +332,75 @@ impl Worker<'_> {
             batch.push(current);
         }
         call(p, "sub", json!("学生周课表"), &[]).await?;
+        let mut gap = crate::RequestGap::new(std::time::Duration::from_millis(400));
         for i in need {
             if i == pos || i >= weeks.len() {
                 continue;
             }
             if initial
-                && old
-                    .iter()
-                    .any(|r| r["scope"] == term && r["key"] == weeks[i])
+                && old.iter().any(|r| {
+                    r["scope"] == term && r["key"] == weeks[i] && r["data"]["dates"].is_array()
+                })
             {
                 continue;
             }
+            gap.wait().await;
+            crate::dispatch::checkpoint(3).await?;
             self.partial(job).await?;
+            gap.started();
             call(p, "filter", json!({"zc":weeks[i]}), &[]).await?;
             let v = grid(p).await?;
             if selected(&v, "zc")? != weeks[i] || selected(&v, "xnxq")? != term {
                 return Err("week_mismatch");
             }
             let r = schedule(&v)?;
-            if r.data["entries"] == json!([])
-                && old.iter().any(|prior| {
-                    prior["scope"] == term
-                        && prior["data"]["week"] == weeks[i]
-                        && prior["data"]["entries"] != json!([])
-                })
-            {
-                return Err("week_empty_unconfirmed");
-            }
+            guard_week(old, &r)?;
             if initial {
                 self.put(job, "schedule", &[r]).await?;
             } else {
                 batch.push(r);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         }
         self.put(job, "schedule", &batch).await?;
         Ok(())
     }
 }
-pub async fn first(db: &PgPool, id: i64) -> Result<()> {
-    // 调用方已持有浏览器独占锁，恢复本次身份上次意外中止的任务。
-    sqlx::query(
-        "UPDATE school_job SET state='queued' WHERE owner=$1 AND structured
-       AND state IN ('running','partial') AND reason IS NULL",
-    )
-    .bind(id)
-    .execute(db)
-    .await
-    .map_err(|_| "job_recovery")?;
+fn guard_week(old: &[Value], current: &Record) -> Result<()> {
+    if current.data["entries"] == json!([])
+        && old.iter().any(|r| {
+            r["scope"] == current.scope
+                && r["key"] == current.item
+                && r["data"]["entries"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+        })
+    {
+        return Err("week_empty_unconfirmed");
+    }
+    Ok(())
+}
+
+pub(crate) const FIRST: [(&str, &str); 10] = [
+    ("profile", "all"),
+    ("schedule", "first"),
+    ("exams", "all"),
+    ("gpa", "first"),
+    ("schedule", "all"),
+    ("scores", "all"),
+    ("gpa", "all"),
+    ("progress", "all"),
+    ("cet", "all"),
+    ("innovation", "all"),
+];
+
+pub(crate) async fn finished(db: &PgPool, id: i64) -> Result<BTreeSet<(String, String)>> {
     let finished:Vec<(String,String)>=sqlx::query_as(
-        "SELECT DISTINCT section,scope FROM school_job WHERE owner=$1 AND structured
+        "SELECT DISTINCT section,replace(scope,'mobile:','') FROM school_job WHERE owner=$1 AND structured
          AND (state='done' OR (section='exams' AND state='partial' AND reason='term_not_open'))
          AND CASE section
           WHEN 'profile' THEN EXISTS(SELECT FROM academic.students WHERE owner=$1)
           WHEN 'schedule' THEN EXISTS(SELECT FROM academic.schedules WHERE owner=$1 AND
-               (item='total' OR school_job.scope='first'))
+               (item='total' OR school_job.scope IN ('first','mobile:first')))
           WHEN 'scores' THEN EXISTS(SELECT FROM academic.grades WHERE owner=$1)
           WHEN 'gpa' THEN EXISTS(SELECT FROM academic.gpa_statistics WHERE owner=$1 AND scope='cumulative')
           WHEN 'exams' THEN EXISTS(SELECT FROM academic.exam_arrangements WHERE owner=$1)
@@ -393,19 +409,22 @@ pub async fn first(db: &PgPool, id: i64) -> Result<()> {
           WHEN 'innovation' THEN EXISTS(SELECT FROM academic.innovation_credits WHERE owner=$1)
           ELSE false END"
     ).bind(id).fetch_all(db).await.map_err(|_|"job_read")?;
-    for (section, scope) in [
-        ("profile", "all"),
-        ("schedule", "first"),
-        ("exams", "all"),
-        ("gpa", "first"),
-        ("schedule", "all"),
-        ("scores", "all"),
-        ("gpa", "all"),
-        ("progress", "all"),
-        ("cet", "all"),
-        ("innovation", "all"),
-    ] {
-        if !finished.iter().any(|(s, r)| s == section && r == scope) {
+    Ok(finished.into_iter().collect())
+}
+
+pub async fn first(db: &PgPool, id: i64) -> Result<()> {
+    // 调用方已持有浏览器独占锁，恢复本次身份上次意外中止的任务。
+    sqlx::query(
+        "UPDATE school_job SET state='queued' WHERE owner=$1 AND structured AND scope NOT LIKE 'mobile:%'
+       AND state IN ('running','partial') AND reason IS NULL",
+    )
+    .bind(id)
+    .execute(db)
+    .await
+    .map_err(|_| "job_recovery")?;
+    let completed = finished(db, id).await?;
+    for (section, scope) in FIRST {
+        if !completed.contains(&(section.into(), scope.into())) {
             enqueue(db, id, section, scope).await?;
         }
     }
@@ -413,7 +432,7 @@ pub async fn first(db: &PgPool, id: i64) -> Result<()> {
 }
 pub async fn drain(worker: &Worker<'_>, person: &Value) -> Result<()> {
     loop {
-        let next:Option<(i64,String,String)>=sqlx::query_as("SELECT j.id,section,scope FROM school_job j JOIN school_identity i ON i.id=owner WHERE owner=$1 AND structured AND state='queued' AND active AND (NOT periodic OR background_until>now()) ORDER BY j.id LIMIT 1")
+        let next:Option<(i64,String,String)>=sqlx::query_as("SELECT j.id,section,scope FROM school_job j JOIN school_identity i ON i.id=owner WHERE owner=$1 AND structured AND j.scope NOT LIKE 'mobile:%' AND state='queued' AND active AND (NOT periodic OR background_until>now()) ORDER BY j.id LIMIT 1")
  .bind(worker.id).fetch_optional(worker.db).await.map_err(|_|"job_read")?;
         let Some((job, section, scope)) = next else {
             break;

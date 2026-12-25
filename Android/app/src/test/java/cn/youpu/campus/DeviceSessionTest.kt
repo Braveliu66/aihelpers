@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeviceSessionTest {
+    @Test fun storedWeekUsesSchoolDatesAndSurvivesMissingWeek() {
+        val weeks = listOf(Week(9,"term","",emptyList(),listOf("12/30")),
+            Week(10,"term","",emptyList(),listOf("01/02")))
+        assertEquals(10, savedWeek(weeks,"01/02",9))
+        assertEquals(9, savedWeek(weeks,"02/10",9))
+        assertEquals(9, savedWeek(weeks,"02/10",11))
+    }
+
     private val account = Account("short", "c", "long", 200, false)
     private val student = Account("short", "s", "long", 200, true, readOwner("school", "1000"))
 
@@ -23,7 +31,8 @@ class DeviceSessionTest {
     }
 
     @Test fun onlyVerifiedIdentitiesCanOpenAppWithoutAClassSchedule() {
-        assertFalse(canExchange("portal", true))
+        assertFalse(canExchange("portal", false))
+        assertTrue(canExchange("portal", true))
         assertFalse(canExchange("schedule_failed", false))
         assertTrue(canExchange("schedule_failed", true))
         assertTrue(canExchange("ready", false))

@@ -17,7 +17,10 @@ use youpu_school::mobile::{Action, Stage};
 
 pub type Sessions = Arc<Mutex<HashMap<Vec<u8>, Flow>>>;
 pub struct Flow {
+    request: Option<(Vec<u8>, String)>,
     student: Option<String>,
+    device_digest: Vec<u8>,
+    profile: uuid::Uuid,
     status: watch::Receiver<Stage>,
     action: mpsc::Sender<Action>,
     expires: Instant,
@@ -48,21 +51,114 @@ fn access<T>(s: &Accounts, key: &[u8], f: impl FnOnce(&mut Flow) -> T) -> Option
 }
 pub fn schedule_owner(s: &Accounts, key: &[u8]) -> Option<i64> {
     access(s, key, |v| match &*v.status.borrow() {
-        Stage::Ready(id, _, _) => Some(*id),
+        Stage::Ready { owner, .. } => Some(*owner),
         _ => None,
     })
     .flatten()
 }
 
-pub fn take_verified(s: &Accounts, key: &[u8]) -> Option<String> {
+pub fn revoke_profile(state: &Accounts, profile: uuid::Uuid) -> Result<(), StatusCode> {
+    state
+        .mobile
+        .lock()
+        .map_err(|_| ERROR)?
+        .retain(|_, flow| flow.profile != profile);
+    youpu_school::mobile::logout_profile(profile).map_err(|_| ERROR)
+}
+
+pub fn take_verified(s: &Accounts, key: &[u8]) -> Option<(String, Vec<u8>, uuid::Uuid)> {
     access(s, key, |flow| match &*flow.status.borrow() {
-        Stage::Ready(..) | Stage::ScheduleFailed(_, true) => flow.student.take(),
+        Stage::Verified | Stage::Ready { .. } | Stage::ScheduleFailed(_, true) => flow
+            .student
+            .take()
+            .map(|user| (user, flow.device_digest.clone(), flow.profile)),
         _ => None,
     })
     .flatten()
 }
 
 pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>) -> Reply {
+    begin(state, input, false).await
+}
+
+pub(crate) async fn refresh(state: Accounts, key: &[u8], device_key: String) -> Reply {
+    let owner = access(&state, key, |v| match *v.status.borrow() {
+        Stage::Ready {
+            owner,
+            collecting: None,
+            ..
+        } if v.device_digest == digest(&device_key) => Some(owner),
+        _ => None,
+    })
+    .flatten();
+    let owner = match owner {
+        Some(owner) => owner,
+        None => {
+            crate::school::schedule_identity(
+                &mut *state.db.acquire().await.map_err(|_| ERROR)?,
+                key,
+                Some(&digest(&device_key)),
+            )
+            .await?
+        }
+    };
+    let student: String = sqlx::query_scalar(
+        "SELECT student FROM school_identity WHERE id=$1 AND active AND school='hitwh'",
+    )
+    .bind(owner)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| ERROR)?
+    .ok_or(DENIED)?;
+    // 只有最近一次手动核对已完成且覆盖今天时才直接复用，失败、跨周仍可重试。
+    let recent:Option<(String,String)>=sqlx::query_as(
+        "WITH latest AS (SELECT scope,state,updated_at FROM school_job WHERE owner=$1
+            AND section='schedule' ORDER BY id DESC LIMIT 1)
+         SELECT s.scope,s.item FROM academic.schedules s,latest j WHERE s.owner=$1 AND s.item<>'total'
+            AND j.scope='mobile:refresh' AND j.state='done' AND j.updated_at>now()-interval '10 minutes'
+            AND s.checked_at>now()-interval '10 minutes'
+            AND (s.data->'dates') ? to_char(now() AT TIME ZONE 'Asia/Shanghai','MM/DD')")
+        .bind(owner).fetch_optional(&state.db).await.map_err(|_|ERROR)?;
+    if let Some((term, week)) = recent {
+        state.limit(true)?;
+        let secret = token();
+        let (_, status) = watch::channel(Stage::Ready {
+            owner,
+            term,
+            week,
+            collecting: None,
+            warning: None,
+        });
+        let (action, _) = mpsc::channel(1);
+        let mut sessions = state.mobile.lock().map_err(|_| ERROR)?;
+        sessions.retain(|_, v| v.expires > Instant::now());
+        sessions.insert(
+            digest(&secret),
+            Flow {
+                request: None,
+                student: None,
+                device_digest: digest(&device_key),
+                profile: youpu_school::mobile::mobile_id(&student, &device_key),
+                status,
+                action,
+                expires: Instant::now() + Duration::from_secs(900),
+                sent: false,
+            },
+        );
+        return Ok(Json(json!({"token":secret})));
+    }
+    begin(
+        state,
+        Credentials {
+            student,
+            device_key,
+        },
+        true,
+    )
+    .await
+}
+
+async fn begin(state: Accounts, input: Credentials, refresh: bool) -> Reply {
     let student = input.student.trim().to_owned();
     if !(4..=32).contains(&student.len())
         || !student.bytes().all(|b| b.is_ascii_digit())
@@ -74,28 +170,51 @@ pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>
     if !state.usb {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    state.limit()?;
-    let secret = token();
-    let key = digest(&secret);
-    let (tx, status) = watch::channel(Stage::Login);
+    let request = digest(&format!("{student}:{refresh}:{}", input.device_key));
+    let ticket = |nonce: &str| hex::encode(digest(&format!("{nonce}:{}", input.device_key)));
+    let (tx, status) = watch::channel(Stage::Queued(1));
     let (action, rx) = mpsc::channel(1);
     let mut sessions = state.mobile.lock().map_err(|_| ERROR)?;
     sessions.retain(|_, f| f.expires > Instant::now());
-    if sessions.values().any(|v| {
-        !matches!(
-            *v.status.borrow(),
-            Stage::Ready(..) | Stage::Failed(_) | Stage::ScheduleFailed(..)
-        )
-    }) {
-        return Err(StatusCode::CONFLICT);
+    let mut waiting = 0;
+    for v in sessions.values() {
+        let stage = v.status.borrow();
+        if matches!(
+            *stage,
+            Stage::Ready {
+                collecting: None,
+                ..
+            } | Stage::Failed(_)
+                | Stage::ScheduleFailed(..)
+        ) {
+            continue;
+        }
+        if let Some((id, nonce)) = &v.request
+            && *id == request
+        {
+            return Ok(Json(json!({"token":ticket(nonce)})));
+        }
+        if matches!(*stage, Stage::Queued(_)) {
+            waiting += 1
+        }
     }
+    if waiting >= 128 {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    state.limit(true)?;
+    let nonce = token();
+    let secret = ticket(&nonce);
+    let key = digest(&secret);
     sessions.insert(
         key.clone(),
         Flow {
+            request: Some((request, nonce)),
             student: Some(student.clone()),
+            device_digest: digest(&input.device_key),
+            profile: youpu_school::mobile::mobile_id(&student, &input.device_key),
             status,
             action,
-            expires: Instant::now() + Duration::from_secs(310),
+            expires: Instant::now() + Duration::from_secs(910),
             sent: false,
         },
     );
@@ -103,16 +222,29 @@ pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>
     let db = state.db.clone();
     tokio::spawn(async move {
         let result =
-            youpu_school::mobile::login(db, student, input.device_key, tx.clone(), rx).await;
+            youpu_school::mobile::login(db, student, input.device_key, refresh, tx.clone(), rx)
+                .await;
         access(&state, &key, |v| match result {
-            Ok((owner, term, week)) => {
+            Ok(ready) => {
                 v.expires = Instant::now() + Duration::from_secs(900);
-                tx.send_replace(Stage::Ready(owner, term, week));
+                tx.send_replace(ready);
             }
             Err(reason) => {
                 eprintln!("MOBILE_LOGIN {reason}");
                 v.expires = Instant::now() + Duration::from_secs(60);
-                let failure = match *tx.borrow() {
+                let failure = match tx.borrow().clone() {
+                    Stage::Ready {
+                        owner, term, week, ..
+                    } => {
+                        v.expires = Instant::now() + Duration::from_secs(900);
+                        Stage::Ready {
+                            owner,
+                            term,
+                            week,
+                            collecting: None,
+                            warning: Some(reason),
+                        }
+                    }
                     Stage::Verified => Stage::ScheduleFailed(reason, true),
                     Stage::Portal => Stage::ScheduleFailed(reason, false),
                     _ => Stage::Failed(reason),
@@ -133,9 +265,11 @@ pub async fn status(State(state): State<Accounts>, headers: HeaderMap) -> Reply 
             json!({"state":"working"})
         } else {
             match &*status {
+                Stage::Queued(position) => json!({"state":"queued","position":position}),
                 Stage::Login => json!({"state":"login"}),
                 Stage::Password => json!({"state":"password"}),
-                Stage::Portal | Stage::Verified => json!({"state":"portal"}),
+                Stage::Portal => json!({"state":"portal"}),
+                Stage::Verified => json!({"state":"portal","identityVerified":true}),
                 Stage::ScheduleFailed(reason, verified) => {
                     json!({"state":"schedule_failed","reason":reason,"identityVerified":verified})
                 }
@@ -146,8 +280,8 @@ pub async fn status(State(state): State<Accounts>, headers: HeaderMap) -> Reply 
                     json!({"state":"code","hint":hint,"reason":"code_rejected"})
                 }
                 Stage::Opening => json!({"state":"opening"}),
-                Stage::Ready(_, term, week) => {
-                    json!({"state":"ready","term":term,"week":week,"identityVerified":true})
+                Stage::Ready{term,week,collecting,warning,..} => {
+                    json!({"state":"ready","term":term,"week":week,"identityVerified":true,"collecting":collecting,"warning":warning})
                 }
                 Stage::Failed(reason) => json!({"state":"failed","reason":reason}),
             }
@@ -203,7 +337,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires isolated aihelper_test"]
-    async fn school_session_tests_keep_app_separate_from_course_authority() {
+    async fn school_session_tests_limit_platform_reads_to_own_saved_schedule() {
         let db = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
             .await
             .unwrap();
@@ -217,6 +351,7 @@ mod tests {
         crate::init(&db).await.unwrap();
         let state = Accounts::new(db.clone());
         let student = token();
+        let device = token();
         let exchange = || {
             let secret = token();
             let (action, _) = mpsc::channel(1);
@@ -224,7 +359,10 @@ mod tests {
             state.mobile.lock().unwrap().insert(
                 digest(&secret),
                 Flow {
+                    request: None,
                     student: Some(student.clone()),
+                    device_digest: digest(&device),
+                    profile: youpu_school::mobile::mobile_id(&student, &device),
                     status,
                     action,
                     expires: Instant::now() + Duration::from_secs(30),
@@ -270,21 +408,92 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        let blocked = crate::school::read(
+        let saved = crate::school::read(
             State(state.clone()),
             headers.clone(),
             axum::extract::Path("schedule".to_string()),
             axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
         )
         .await;
-        assert!(matches!(blocked, Err(StatusCode::FORBIDDEN)));
+        assert!(saved.is_ok());
+        sqlx::query("INSERT INTO academic.schedules(owner,scope,item,data) VALUES($1,'term','3',$2),($1,'term','total',$3)")
+            .bind(identity).bind(json!({"term":"term","week":3})).bind(json!({"term":"term"}))
+            .execute(&db).await.unwrap();
+        let snapshot = |version: Option<&str>| {
+            crate::school::snapshot(
+                State(state.clone()),
+                headers.clone(),
+                axum::extract::Query(serde_json::from_value(json!({"version":version})).unwrap()),
+            )
+        };
+        let first = snapshot(None).await.unwrap().0;
+        assert_eq!(first["weeks"].as_array().unwrap().len(), 1);
+        let version = first["version"].as_str();
+        assert!(snapshot(version).await.unwrap().0["weeks"].is_null());
+        sqlx::query(
+            "UPDATE academic.schedules SET revision=revision+1 WHERE owner=$1 AND item='3'",
+        )
+        .bind(identity)
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            snapshot(version).await.unwrap().0["weeks"][0]["revision"],
+            2
+        );
+        let key = digest(linked["token"].as_str().unwrap());
+        assert_eq!(
+            refresh(state.clone(), &key, token()).await.unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            refresh(state.clone(), &digest(&token()), token())
+                .await
+                .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
+        sqlx::query("UPDATE academic.schedules SET data=data||jsonb_build_object('dates',jsonb_build_array(to_char(now() AT TIME ZONE 'Asia/Shanghai','MM/DD'))) WHERE owner=$1 AND item='3'")
+            .bind(identity).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO school_job(owner,section,scope,state) VALUES($1,'schedule','mobile:refresh','done')")
+            .bind(identity).execute(&db).await.unwrap();
+        let reused = refresh(state.clone(), &key, device.clone())
+            .await
+            .unwrap()
+            .0;
+        let ticket = digest(reused["token"].as_str().unwrap());
+        assert_eq!(schedule_owner(&state, &ticket), Some(identity));
+        assert!(take_verified(&state, &ticket).is_none());
+        let grades = crate::school::read(
+            State(state.clone()),
+            headers.clone(),
+            axum::extract::Path("scores".to_string()),
+            axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
+        )
+        .await;
+        assert!(matches!(grades, Err(StatusCode::FORBIDDEN)));
         sqlx::query("UPDATE school_identity SET active=false WHERE id=$1")
             .bind(identity)
             .execute(&db)
             .await
             .unwrap();
+        let revoked = crate::school::read(
+            State(state.clone()),
+            headers.clone(),
+            axum::extract::Path("schedule".to_string()),
+            axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
+        )
+        .await;
+        assert!(matches!(revoked, Err(StatusCode::FORBIDDEN)));
         assert!(matches!(exchange().await, Err(StatusCode::UNAUTHORIZED)));
-        assert!(crate::auth::me(State(state.clone()), headers).await.is_ok());
+        assert!(
+            crate::auth::me(State(state.clone()), headers.clone())
+                .await
+                .is_ok()
+        );
+        let _ = crate::auth::logout(State(state.clone()), headers, None)
+            .await
+            .unwrap();
+        assert_eq!(schedule_owner(&state, &ticket), None);
     }
 
     #[tokio::test]
@@ -301,7 +510,10 @@ mod tests {
         state.mobile.lock().unwrap().insert(
             key.clone(),
             Flow {
+                request: None,
                 student: Some("test-user".to_owned()),
+                device_digest: vec![],
+                profile: uuid::Uuid::new_v4(),
                 status,
                 action,
                 expires: Instant::now() + Duration::from_secs(5),
@@ -378,9 +590,25 @@ mod tests {
         assert_eq!(take_verified(&state, &key), None);
         tx.send_replace(Stage::ScheduleFailed("week_changed", true));
         assert_eq!(schedule_owner(&state, &key), None);
-        assert_eq!(take_verified(&state, &key).as_deref(), Some("test-user"));
+        assert_eq!(
+            take_verified(&state, &key).map(|v| v.0).as_deref(),
+            Some("test-user")
+        );
         assert_eq!(take_verified(&state, &key), None);
-        tx.send_replace(Stage::Ready(123, "T".into(), "第1周".into()));
+        tx.send_replace(Stage::Verified);
+        let verified = super::status(State(state.clone()), headers.clone())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(verified["identityVerified"], true);
+        assert_eq!(schedule_owner(&state, &key), None);
+        tx.send_replace(Stage::Ready {
+            owner: 123,
+            term: "T".into(),
+            week: "第1周".into(),
+            collecting: Some("scores"),
+            warning: None,
+        });
         assert_eq!(schedule_owner(&state, &key), Some(123));
         assert_eq!(schedule_owner(&state, &digest(&token())), None);
         access(&state, &key, |v| v.expires = Instant::now());

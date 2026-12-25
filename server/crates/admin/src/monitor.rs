@@ -344,7 +344,7 @@ async fn sync_alerts(s: &Service, pending: &mut HashMap<String, Value>) -> Resul
     .bind(key).bind(field(a,"level")?).bind(field(a,"started")?).execute(&mut *tx).await?;
     }
     sqlx::query(
-        "UPDATE management.alert SET resolved=now() WHERE resolved IS NULL AND NOT(key=ANY($1))",
+        "UPDATE management.alert SET resolved=now() WHERE resolved IS NULL AND key<>'school_access' AND NOT(key=ANY($1))",
     )
     .bind(keys)
     .execute(&mut *tx)

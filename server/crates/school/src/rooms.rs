@@ -4,6 +4,42 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub const PROFILE_ROOT: &str = ".local/school-rooms";
+
+// 只信任独立配置首次核实的主体。拒绝已有个人采集身份，不写学生档案。
+pub async fn verify_profile(
+    db: &PgPool,
+    id: uuid::Uuid,
+    student: &str,
+    register: bool,
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let personal: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM school_identity WHERE school='hitwh' AND student=$1)",
+    )
+    .bind(student)
+    .fetch_one(db)
+    .await
+    .map_err(|_| "room_identity")?;
+    if personal {
+        return Err("personal_profile_forbidden");
+    }
+    let file = std::path::Path::new(PROFILE_ROOT)
+        .join(id.to_string())
+        .join("room-owner");
+    let digest = Sha256::new()
+        .chain_update(id.as_bytes())
+        .chain_update(student)
+        .finalize();
+    if register {
+        std::fs::write(file, digest).map_err(|_| "room_identity")
+    } else if std::fs::read(file).map_err(|_| "room_identity")? == digest[..] {
+        Ok(())
+    } else {
+        Err("identity_mismatch")
+    }
+}
+
 // 每个教学周一次完整筛选，日内只发布整批。列表不含采集账号身份。
 pub async fn collect(db: &PgPool, page: &Page) -> Result<()> {
     open(page, "个人课表查询").await?;
@@ -31,15 +67,18 @@ pub async fn collect(db: &PgPool, page: &Page) -> Result<()> {
     let mut batch = vec![];
     let mut expected = None;
     let mut requests = 0;
+    let mut gap = crate::RequestGap::new(std::time::Duration::from_millis(500));
     for w in week..=last {
         let label = format!("{w}周");
         let mut names = BTreeMap::new();
         for building in buildings.iter().skip(1).filter(|b| **b != "线上网络授课") {
             let filters = json!({"pageXnxq":term,"pageZc1":label,"pageZc2":label,"pageXiaoqu":"威海校区","pageLhdm":building,"pageCddm":"-全部-"});
+            gap.before_request().await;
             call(page, "filter", filters.clone(), &[]).await?;
             requests += 1;
             let mut snap = call(page, "rooms", Value::Null, &[]).await?;
             if snap["size"] == 20 && snap["pages"].as_u64().unwrap_or(0) > 1 {
+                gap.before_request().await;
                 call(page, "size", Value::Null, &[]).await?;
                 requests += 1;
                 snap = call(page, "rooms", Value::Null, &[]).await?;
@@ -51,6 +90,7 @@ pub async fn collect(db: &PgPool, page: &Page) -> Result<()> {
             let mut signatures = BTreeSet::new();
             for i in 1..=pages {
                 if i > 1 {
+                    gap.before_request().await;
                     call(page, "next", json!(i), &[]).await?;
                     requests += 1;
                     snap = call(page, "rooms", Value::Null, &[]).await?;
@@ -119,7 +159,6 @@ pub async fn collect(db: &PgPool, page: &Page) -> Result<()> {
                         .collect::<Vec<_>>();
                     batch.push(json!({"campus":"威海","week":w,"building":building,"room":name,"availableMondayToSunday":days}));
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
         }
         // 同一楼内也有相同显示名。保留所有格子，标明不能靠名称唯一定位，不按行号假定对应关系。

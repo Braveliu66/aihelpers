@@ -50,3 +50,9 @@ fun parseWeeks(raw: String, term: String): List<Week> {
     require(weeks.isNotEmpty() && weeks.distinctBy { it.number }.size == weeks.size)
     return weeks.sortedBy { it.number }
 }
+
+// 学校周表提供 MM/dd。日期不匹配时沿用同学期最近确认的周次，不推算学期边界。
+internal fun savedWeek(weeks: List<Week>, today: String, previous: Int): Int =
+    weeks.singleOrNull { today in it.dates }?.number
+        ?: weeks.firstOrNull { it.number == previous }?.number
+        ?: weeks.first().number

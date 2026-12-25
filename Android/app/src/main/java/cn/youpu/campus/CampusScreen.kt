@@ -173,7 +173,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
         Spacer(Modifier.height(10.dp))
         Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
     }
-    if (school) Text("验证通过后，教务账号和密码将加密保存在本机，用于打开 App 时恢复教务登录。退出有谱即删除。",
+    if (school) Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。AI 读取需另行授权。账号和密码在手机加密保存，退出即删除。",
         Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     Spacer(Modifier.height(14.dp))
     Button(onClick = ::submit, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBAD65D), contentColor = Color(0xFF203317)), enabled = !model.busy, shape = shape,
