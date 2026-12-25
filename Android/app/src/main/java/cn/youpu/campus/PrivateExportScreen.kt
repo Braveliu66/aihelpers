@@ -1,0 +1,189 @@
+package cn.youpu.campus
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.*
+import java.time.LocalDate
+
+private suspend fun JournalSession.choices(context: Context, kind: ExportKind): List<ExportItem> =
+    withContext(Dispatchers.IO) {
+        check(canExport)
+        when (kind) {
+            ExportKind.REVIEW -> read { exportReviews() }
+            ExportKind.TASK -> read { exportTasks().map(ExportItem::Task) }
+            ExportKind.GOAL -> read { agentGoals().map(ExportItem::Goal) }
+            ExportKind.MEMORY -> EncryptedFile(context,"agent-library-$owner").load()?.let(::decodeLibrary)
+                .orEmpty().filter { it.memory }.map(ExportItem::Memory)
+            ExportKind.CHAT -> EncryptedFile(context,"chats-$owner").load()?.let(::decodeChats)
+                .orEmpty().filter { it.turns.isNotEmpty() }.map(ExportItem::Chat)
+        }
+    }
+
+@Composable
+internal fun PrivateExportScreen(session: JournalSession, close: () -> Unit) {
+    val context = LocalContext.current
+    var kind by remember { mutableStateOf(ExportKind.REVIEW) }
+    var selected by remember { mutableStateOf(listOf<ExportItem>()) }
+    var confirming by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    BackHandler { close() }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            TextButton(close) { Text("返回") }
+            Text("个人资料明文导出",style=MaterialTheme.typography.titleLarge)
+        }
+        Text("逐条选择本机已保存的资料，跨分类保留选择。复盘包含已存入其中的快照，对话包含全部问答。")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            ExportKind.entries.forEach { type ->
+                val n = selected.count { it.kind == type }
+                FilterChip(kind == type, { kind = type }, { Text(type.label + if (n > 0) " ($n)" else "") })
+            }
+        }
+        key(kind) {
+            var rows by remember { mutableStateOf<List<ExportItem>?>(null) }
+            var failed by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                try { rows = session.choices(context,kind) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failed = true }
+            }
+            val list = rows
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    failed -> item { Text("${kind.label}读取或解密失败，该分类未载入。请切换分类重试。") }
+                    list == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    list.isEmpty() -> item { Text("暂无可导出的${kind.label}") }
+                    else -> items(list) { row ->
+                        val checked = row in selected
+                        Row(Modifier.fillMaxWidth().toggleable(checked,role=Role.Checkbox) {
+                            selected = if (it) selected + row else selected - row
+                            message = ""
+                        }.padding(vertical=12.dp), verticalAlignment=Alignment.CenterVertically) {
+                            Checkbox(checked,null)
+                            Text(row.label,Modifier.padding(start=12.dp))
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+        if (message.isNotEmpty()) Text(message)
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            TextButton({ selected = emptyList(); message = "" },enabled=selected.isNotEmpty()) { Text("清空选择") }
+            Spacer(Modifier.weight(1f))
+            Button({ confirming = true },enabled=selected.isNotEmpty()) { Text("核对 ${selected.size} 条 · TXT") }
+        }
+    }
+    if (confirming) ConfirmPrivateExport(session,selected) { result ->
+        confirming = false
+        message = result
+    }
+}
+
+// 使用一次性系统锁屏验证和系统“另存为”。选择、验证结果和文件地址不进入可恢复状态。
+@Composable
+internal fun ConfirmPrivateExport(session: JournalSession, selected: List<ExportItem>, finish: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var verifying by remember { mutableStateOf(false) }
+    var verifiedAt by remember { mutableStateOf<Long?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val busy = verifying || verifiedAt != null || saving
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val start = verifiedAt ?: return@rememberLauncherForActivityResult
+        verifiedAt = null
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri?.scheme != "content") {
+            finish("已取消，未写入资料。")
+            return@rememberLauncherForActivityResult
+        }
+        saving = true
+        scope.launch {
+            var failure = "验证已过期或账号已切换，未写入资料。"
+            try {
+                fun valid() = scope.isActive && session.canExport && SystemClock.elapsedRealtime() - start in 0..120_000L
+                check(valid())
+                for ((kind, records) in selected.groupBy { it.kind }) {
+                    failure = "${kind.label}已变化或无法解密，本次全部未写入。请重新选择。"
+                    val current = session.choices(context,kind).associateBy { it.id }
+                    check(records.all { current[it.id] == it })
+                }
+                session.read {
+                    failure = "所选复盘无法完整读取，本次全部未写入。"
+                    val text = privateText(selected) { day -> entry(day) }
+                    failure = "验证已过期或账号已切换，未写入资料。"
+                    check(valid())
+                    failure = "所选 ${selected.size} 条资料未能完整保存。请删除可能残留的文件后重试。"
+                    savePrivateText(text,::valid) {
+                        requireNotNull(context.contentResolver.openOutputStream(uri,"wt"))
+                    }
+                }
+                finish("已保存 ${selected.size} 条资料。请妥善保管未加密的 TXT 文件。")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { finish(failure) }
+        }
+    }
+    val unlock = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (!verifying) return@rememberLauncherForActivityResult
+        verifying = false
+        if (result.resultCode != Activity.RESULT_OK || !session.canExport) {
+            finish("未通过锁屏验证，未导出。")
+        } else {
+            verifiedAt = SystemClock.elapsedRealtime()
+            try {
+                picker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+                    putExtra(Intent.EXTRA_TITLE,"有谱个人资料-${LocalDate.now()}.txt")
+                })
+            } catch (_: Exception) { finish("无法打开系统文件选择器，未导出。") }
+        }
+    }
+    fun cancel() { if (!busy) finish("已取消，未导出。") }
+    AlertDialog(onDismissRequest=::cancel,properties=DialogProperties(securePolicy=SecureFlagPolicy.SecureOn),
+        title={ Text("确认明文导出 · ${selected.size} 条") },
+        text={
+            LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                item { Text("导出的文件未加密，任何拿到文件的人都能阅读。请妥善保管。",color=MaterialTheme.colorScheme.error) }
+                item { Text("验证后在系统文件选择器中确认本机保存位置。合并为一个 UTF-8 TXT，删除应用内原件不会删除副本。") }
+                items(selected) { Text("${it.kind.label} · ${it.label}") }
+            }
+        },
+        confirmButton={
+            Button({
+                try {
+                    val lock = context.getSystemService(KeyguardManager::class.java)
+                    @Suppress("DEPRECATION")
+                    val intent = lock?.createConfirmDeviceCredentialIntent("验证身份","导出所选个人资料")
+                    if (intent == null || !lock.isDeviceSecure) finish("请先设置安全锁屏，未导出。")
+                    else {
+                        verifying = true
+                        unlock.launch(intent)
+                    }
+                } catch (_: Exception) { finish("无法启动锁屏验证，未导出。") }
+            },enabled=!busy) { Text(if (saving) "保存中…" else "验证并选择位置") }
+        },
+        dismissButton={ TextButton(::cancel,enabled=!busy) { Text("取消") } })
+}
