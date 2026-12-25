@@ -51,9 +51,10 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
     }
 
     // 每个 data 帧只是增量提示。正文与游标统一走已鉴权的补查接口。
-    internal fun friendEvents(after: Long, token: String) =
-        transport.open("friendship/events?after=$after").apply {
-            readTimeout = 45000
+    internal fun liveEvents(token: String) =
+        transport.open("live").apply {
+            // 服务端每 45 秒发一次空闲心跳，允许丢一次心跳。
+            readTimeout = 105_000
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("Authorization", "Bearer $token")
         }

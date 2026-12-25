@@ -1,11 +1,6 @@
 package cn.youpu.campus
 
 import android.app.Application
-import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -28,26 +23,6 @@ internal class FriendshipRepository(private val app: Application, val owner: Str
 
     suspend fun request(path: String, method: String = "GET", data: JSONObject? = null) =
         session.request(owner, "friendship/$path", method, data)
-
-    fun events(after: Long) = callbackFlow {
-        val conn = session.friendEvents(owner, after)
-        val job = launch(Dispatchers.IO) {
-            try {
-                if (conn.responseCode != 200) throw ApiError(conn.responseCode)
-                conn.inputStream.bufferedReader().use { input ->
-                    while (isActive) {
-                        val line = input.readLine() ?: break
-                        if (line.startsWith("data:")) send(Unit)
-                    }
-                }
-                close()
-            } catch (e: Exception) { close(e) }
-        }
-        awaitClose {
-            job.cancel()
-            conn.disconnect()
-        }
-    }.flowOn(Dispatchers.IO).conflate()
 
     private fun threadStore(thread: String) = file("messages-" + UUID.fromString(thread))
     private suspend fun load(thread: String) =

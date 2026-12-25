@@ -79,6 +79,9 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     val academic get() = account?.schoolLogin == true
     internal val reader: String?
         get() = if (preview) previewOwner else account?.owner
+    internal val live by derivedStateOf {
+        reader?.takeUnless { preview }?.let { LiveUpdates(it) }
+    }
     internal val readStore = ReadStore(app)
 
     internal var campusDenied by mutableStateOf(false)

@@ -49,6 +49,13 @@ private fun schoolError(e: Exception) = when (e) {
 }
 
 @Composable
+internal fun ObserveAcademicUpdates(model: CampusModel, owner: String) {
+    OnLiveUpdate(model.live, "academic") {
+        if (model.reader == owner && model.academic) model.academics.changes.invalidate(owner)
+    }
+}
+
+@Composable
 internal fun AcademicScreen(model: CampusModel, owner: String, first: String, exit: () -> Unit, schedule: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(first) }
     val app = model.getApplication<android.app.Application>()
@@ -74,17 +81,20 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
         var jobs by remember { mutableStateOf(JSONArray()) }
         val store = model.academics
         var handled by remember { mutableIntStateOf(0) }
-        LaunchedEffect(owner, path, retry, model.academicRevision) {
+        val revision = if (page == "rooms") 0 else store.changes.revision
+        LaunchedEffect(owner, path, retry, model.academicRevision, revision) {
             loading = true
             error = null
             try {
                 data = store.cached(owner, path)
                 if (page != "hub" && page != "rooms") jobs = store.cached(owner, "jobs")?.optJSONArray("items") ?: JSONArray()
                 val force = retry != handled
-                if (force || data == null) {
+                if (force || data == null || store.changes.pending(owner, path)) {
                     data = store.fetch(owner, path, force)
                     handled = retry
                 }
+                if (page != "hub" && page != "rooms" && store.changes.pending(owner, "jobs"))
+                    jobs = store.fetch(owner, "jobs").optJSONArray("items") ?: JSONArray()
                 if (page == "hub") jobs = data?.optJSONArray("items") ?: JSONArray()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {

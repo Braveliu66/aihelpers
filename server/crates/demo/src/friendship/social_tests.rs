@@ -32,13 +32,16 @@ async fn chat_requires_student_session() {
         .unwrap();
     assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
     crate::init(&db).await.unwrap();
-    let api = social::routes().with_state(Market::offline(db));
+    let api = social::routes()
+        .merge(events::live_routes())
+        .with_state(Market::offline(db));
     for path in [
         "/relationships",
         "/conversations",
         "/messages/pending",
         "/sync",
         "/events",
+        "/api/v1/live",
     ] {
         call(&api, "", "GET", path, Value::Null, 401).await;
     }
@@ -301,12 +304,32 @@ async fn live_stream_wakes_on_commit_and_revalidates_session() {
     let (owner, token) = student(&db).await;
     let service = Market::offline(db.clone());
     events::start(&service);
-    let api = social::routes().with_state(service);
+    let api = social::routes()
+        .merge(events::live_routes())
+        .with_state(service);
     let req = Request::builder()
         .uri("/events")
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
         .unwrap();
+    let live = api
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/live")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(live.status(), 200);
+    let mut updates = live.into_body().into_data_stream();
+    assert!(
+        String::from_utf8(updates.next().await.unwrap().unwrap().to_vec())
+            .unwrap()
+            .contains("ready")
+    );
     let events = api.oneshot(req).await.unwrap();
     assert_eq!(events.status(), 200);
     let mut stream = events.into_body().into_data_stream();
@@ -340,6 +363,79 @@ async fn live_stream_wakes_on_commit_and_revalidates_session() {
             .unwrap()
             .contains("expiry")
     );
+    // 同一隔离库中的公共资讯更新、监听器初次握手可能穿插进来。
+    let mut private = updates
+        .filter_map(|item| async move {
+            let text = String::from_utf8(item.unwrap().to_vec()).unwrap();
+            match text.trim() {
+                "data: ready" | "data: daily" | "data: campus" => None,
+                topic => Some(topic.to_owned()),
+            }
+        })
+        .boxed();
+    assert_eq!(
+        timeout(window, private.next()).await.unwrap().as_deref(),
+        Some("data: friendship")
+    );
+    // 其他账号的个人事件不能广播，同一账号不同主题不能互相覆盖。
+    for payload in [
+        format!("{}:market", owner + 1),
+        "0:market".to_owned(),
+        format!("{owner}:academic"),
+        format!("{owner}:experience"),
+    ] {
+        sqlx::query("SELECT pg_notify('youpu_live',$1)")
+            .bind(payload)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    let mut topics = timeout(window, private.by_ref().take(2).collect::<Vec<_>>())
+        .await
+        .unwrap();
+    topics.sort();
+    assert_eq!(topics, ["data: academic", "data: experience"]);
+
+    // 用真实触发器验证联系申请、静默投递、批量新消息。只写目录，不连接中转库。
+    let (buyer, _) = student(&db).await;
+    sqlx::query("INSERT INTO market.profile(account_id) VALUES($1),($2)")
+        .bind(owner)
+        .bind(buyer)
+        .execute(&db)
+        .await
+        .unwrap();
+    let thread: Uuid = sqlx::query_scalar(
+        "WITH g AS (INSERT INTO market.grp(seller,school) VALUES ($1,'hitwh') RETURNING id)
+        INSERT INTO market.thread(group_id,buyer,state) SELECT id,$2,'accepted' FROM g RETURNING id"
+    ).bind(owner).bind(buyer).fetch_one(&db).await.unwrap();
+    assert_eq!(
+        timeout(window, private.next()).await.unwrap().as_deref(),
+        Some("data: market")
+    );
+    let delivery = "INSERT INTO market.delivery(thread,sender,recipient,client_id,silent)
+        SELECT $1,$2,$3,uuidv7(),$4 FROM generate_series(1,3)";
+    for silent in [true, false] {
+        sqlx::query(delivery)
+            .bind(thread)
+            .bind(buyer)
+            .bind(owner)
+            .bind(silent)
+            .execute(&db)
+            .await
+            .unwrap();
+        if silent {
+            assert!(
+                timeout(Duration::from_millis(150), private.next())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    assert_eq!(
+        timeout(window, private.next()).await.unwrap().as_deref(),
+        Some("data: market_message")
+    );
+
     sqlx::query("DELETE FROM app_session WHERE account_id=$1")
         .bind(owner)
         .execute(&db)
@@ -351,4 +447,5 @@ async fn live_stream_wakes_on_commit_and_revalidates_session() {
         .await
         .unwrap();
     assert!(timeout(window, stream.next()).await.unwrap().is_none());
+    assert!(timeout(window, private.next()).await.unwrap().is_none());
 }

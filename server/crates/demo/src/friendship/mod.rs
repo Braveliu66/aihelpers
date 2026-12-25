@@ -112,8 +112,10 @@ pub fn routes(s: Market) -> Router {
         .route("/feedback", post(moderation::feedback))
         .merge(social::routes())
         .layer(DefaultBodyLimit::max(65536))
-        .with_state(s);
-    Router::new().nest("/api/v1/friendship", api)
+        .with_state(s.clone());
+    Router::new()
+        .nest("/api/v1/friendship", api)
+        .merge(events::live_routes().with_state(s))
 }
 
 async fn account(db: &PgPool, h: &HeaderMap) -> Api<i64> {

@@ -31,17 +31,30 @@ pub(super) fn routes() -> Router<Market> {
 
 // 全进程共享一个 PostgreSQL LISTEN，订阅不单独占用连接池。
 // 仅唤醒收件人的在线设备。批量揭晓时不向每个连接广播所有学生的事件。
-static CLIENTS: LazyLock<Mutex<HashMap<i64, watch::Sender<()>>>> =
+const TOPICS: [&str; 8] = [
+    "ready",
+    "friendship",
+    "market",
+    "market_message",
+    "academic",
+    "experience",
+    "campus",
+    "daily",
+];
+type Versions = [u64; TOPICS.len()];
+static CLIENTS: LazyLock<Mutex<HashMap<i64, watch::Sender<Versions>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-struct Subscription(i64, watch::Receiver<()>);
+struct Subscription(i64, watch::Receiver<Versions>);
 
 impl Subscription {
     fn open(owner: i64) -> Result<Self, StatusCode> {
         let mut clients = CLIENTS
             .lock()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let sender = clients.entry(owner).or_insert_with(|| watch::channel(()).0);
+        let sender = clients
+            .entry(owner)
+            .or_insert_with(|| watch::channel(Versions::default()).0);
         Ok(Self(owner, sender.subscribe()))
     }
 }
@@ -57,25 +70,94 @@ impl Drop for Subscription {
     }
 }
 
+// 只传主题。按主题合并积压的提示，慢设备不持有消息队列。
+fn publish(owner: i64, topic: &str) {
+    let Some(index) = TOPICS.iter().position(|name| *name == topic) else {
+        return;
+    };
+    let Ok(clients) = CLIENTS.lock() else { return };
+    let bump =
+        |tx: &watch::Sender<Versions>| tx.send_modify(|v| v[index] = v[index].wrapping_add(1));
+    if owner == 0 && matches!(topic, "ready" | "daily" | "campus") {
+        clients.values().for_each(bump);
+    } else if let Some(tx) = clients.get(&owner) {
+        bump(tx);
+    }
+}
+
 pub(crate) fn start(service: &Market) {
     let db = service.db.clone();
     tokio::spawn(async move {
         while !db.is_closed() {
             if let Ok(mut listener) = PgListener::connect_with(&db).await
-                && listener.listen("friendship_changed").await.is_ok()
+                && listener
+                    .listen_all(["friendship_changed", "youpu_live"])
+                    .await
+                    .is_ok()
             {
-                while let Ok(event) = listener.recv().await {
-                    if let Ok(id) = event.payload().parse::<i64>()
-                        && let Ok(clients) = CLIENTS.lock()
-                        && let Some(sender) = clients.get(&id)
+                // 监听恢复后补查中断期间可能遗漏的提交。
+                publish(0, "ready");
+                while let Ok(Some(event)) = listener.try_recv().await {
+                    if event.channel() == "friendship_changed" {
+                        if let Ok(id) = event.payload().parse::<i64>()
+                            && id > 0
+                        {
+                            publish(id, "friendship");
+                        }
+                    } else if let Some((owner, topic)) = event.payload().split_once(':')
+                        && let Ok(id) = owner.parse::<i64>()
+                        && topic != "ready"
                     {
-                        let _ = sender.send(());
+                        publish(id, topic);
                     }
                 }
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
     });
+}
+
+pub(super) fn live_routes() -> Router<Market> {
+    Router::new().route("/api/v1/live", get(live))
+}
+
+async fn live(State(s): State<Market>, h: HeaderMap) -> Result<impl IntoResponse, StatusCode> {
+    let owner = super::account(&s.db, &h).await?;
+    let mut subscription = Subscription::open(owner)?;
+    let seen = *subscription.1.borrow_and_update();
+    let stream = stream::unfold(
+        (subscription, seen, vec!["ready"]),
+        move |(mut rx, mut seen, mut pending)| {
+            let db = s.db.clone();
+            let h = h.clone();
+            async move {
+                while pending.is_empty() {
+                    let change =
+                        tokio::time::timeout(Duration::from_secs(90), rx.1.changed()).await;
+                    if matches!(change, Ok(Err(_))) || super::account(&db, &h).await.ok()? != owner
+                    {
+                        return None;
+                    }
+                    let current = *rx.1.borrow_and_update();
+                    if current[0] != seen[0] {
+                        pending.push("ready");
+                    }
+                    for (i, topic) in TOPICS.iter().enumerate().skip(1) {
+                        if current[i] != seen[i] {
+                            pending.push(*topic);
+                        }
+                    }
+                    seen = current;
+                }
+                let event = Event::default().data(pending.pop()?);
+                Some((Ok::<_, Infallible>(event), (rx, seen, pending)))
+            }
+        },
+    );
+    Ok((
+        [("x-accel-buffering", "no")],
+        Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(45))),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -123,16 +205,27 @@ async fn events(
         .unwrap_or(q.after);
     let db = s.db;
     let updates = stream::unfold(
-        (Subscription::open(owner)?, after, Vec::new(), false),
-        move |(mut rx, mut cursor, mut rows, mut idle)| {
+        (
+            Subscription::open(owner)?,
+            after,
+            Vec::new(),
+            false,
+            Versions::default(),
+        ),
+        move |(mut rx, mut cursor, mut rows, mut idle, mut previous)| {
             let db = db.clone();
             let h = h.clone();
             async move {
                 while rows.is_empty() {
                     if idle {
                         // 通知延迟、接收端积压或数据库重连时定时补查，同时复核登录有效期。
-                        let _ = tokio::time::timeout(Duration::from_secs(20), rx.1.changed()).await;
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(20),
+                            rx.1.wait_for(|v| v[..2] != previous[..2]),
+                        )
+                        .await;
                     }
+                    previous = *rx.1.borrow_and_update();
                     if session(&db, &h).await.ok() != Some(owner) {
                         return None;
                     }
@@ -145,7 +238,10 @@ async fn events(
                 let event = Event::default()
                     .id(cursor.to_string())
                     .data(payload(row).to_string());
-                Some((Ok::<_, Infallible>(event), (rx, cursor, rows, idle)))
+                Some((
+                    Ok::<_, Infallible>(event),
+                    (rx, cursor, rows, idle, previous),
+                ))
             }
         },
     );

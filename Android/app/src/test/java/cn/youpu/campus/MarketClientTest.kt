@@ -6,6 +6,51 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarketClientTest {
+    @Test fun marketHealthControlsFallbackAndRetriesAreBounded() {
+        assertEquals(60_000L, marketCheckDelay(true, 0))
+        assertEquals(15_000L, marketCheckDelay(false, 0))
+        assertEquals(5_000L, marketCheckDelay(true, 1))
+        assertEquals(10_000L, marketCheckDelay(false, 2))
+        assertEquals(120_000L, marketCheckDelay(false, 100))
+        assertEquals(60_000L, marketCheckDelay(true, 1, relayUnavailable = true))
+        assertEquals(60_000L, marketCheckDelay(false, 0, relayUnavailable = true))
+        assertEquals(120_000L, marketCheckDelay(false, 10, relayUnavailable = true))
+    }
+
+    @Test fun statusUpdatesAndReconnectsDoNotWakeMessageNotices() {
+        val live = LiveUpdates("account")
+        fun notices() = live.revision("market_message", includeReady = false)
+        val initial = notices()
+        live.accept("ready")
+        live.accept("market")
+        assertEquals(initial, notices())
+        val inbox = live.revision("market")
+        live.accept("market_message")
+        assertEquals(initial + 1, notices())
+        assertEquals(inbox + 1, live.revision("market"))
+    }
+
+    @Test fun onlyNewVisibleUnreadMessagesAndRequestsAreAnnounced() {
+        val thread = MarketThread(lastId = "1", unread = 1)
+        val request = thread.copy(lastId = "2", state = "pending")
+        val ignored = listOf(thread.copy(mode = "mute"), thread.copy(mode = "block"),
+            thread.copy(blocked = true), thread.copy(state = "closed"), thread.copy(unread = 0))
+        val notices = MarketNoticesSeen()
+        assertFalse(notices.update(ignored))
+        assertTrue(notices.update(listOf(thread, request)))
+        assertFalse(notices.update(listOf(request, thread)))
+        assertTrue(notices.update(listOf(thread.copy(lastId = "3", ended = "sold"))))
+    }
+
+    @Test fun chatTrafficDoesNotReloadListingsButEndReservationAndBlockDo() {
+        val thread = MarketThread(id = "1")
+        fun changed(next: MarketThread) = marketListingChanged(listOf(thread), listOf(next))
+        assertFalse(changed(thread.copy(unread = 1, lastId = "2")))
+        assertTrue(changed(thread.copy(ended = "withdraw")))
+        assertTrue(changed(thread.copy(reserved = true)))
+        assertTrue(changed(thread.copy(blocked = true)))
+    }
+
     @Test fun recoveredSendBelongsOnlyToOriginalAccount() {
         val pending = MarketSend("alice", "send", "thread", "hi")
         val recovered = pending.copy()

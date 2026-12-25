@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.youpu.campus.R.drawable as Art
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -97,6 +98,13 @@ internal fun FeedScreen(model: CampusModel, site: String, close: () -> Unit) {
     val notices = mapOf("disabled" to "未启用", "pending" to "待采集", "refreshing" to "更新中",
         "failed" to "部分更新失败", "expired" to "数据已过期")
     fun reload() { next = null; refresh++ }
+    OnLiveUpdate(model.live, "campus") {
+        // 不打断详情阅读、分页或批量标记。回到列表顶部再重新核对筛选结果。
+        snapshotFlow {
+            selected == null && !loading && !marking && !list.isScrollInProgress && !list.canScrollBackward
+        }.first { it }
+        reload()
+    }
     fun back() { if (selected != null) selected = null else close() }
     BackHandler { back() }
     LaunchedEffect(filter) {
@@ -291,6 +299,7 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
     var failure by remember(id) { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    OnLiveUpdate(model.live, "campus") { retry++ }
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure {
             Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
@@ -299,7 +308,10 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
     LaunchedEffect(id, retry) {
         failure = null
         try { data = Article(model.feed("articles/$id")) }
-        catch (e: Exception) { failure = message(e) }
+        catch (e: Exception) {
+            if (e is ApiError && e.status in listOf(401,403,404)) data = null
+            failure = message(e)
+        }
     }
     val a = data
     LaunchedEffect(a, model.reader, term) {

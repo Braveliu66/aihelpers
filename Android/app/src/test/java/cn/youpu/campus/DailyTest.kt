@@ -29,6 +29,13 @@ class DailyTest {
     private val now = Instant.parse("2026-12-24T00:30:00Z")
     private val issue = DailyStatus(true, "", date, true)
 
+    @Test fun liveHomeChecksLessOftenButStillCatchesPublicationTime() {
+        val beijingNow = now.atZone(beijing)
+        assertEquals(900_000L, dailyCheckDelay(beijingNow, true))
+        assertEquals(300_000L, dailyCheckDelay(beijingNow, false))
+        assertEquals(60_000L, dailyCheckDelay(beijingNow.minusMinutes(1), true))
+    }
+
     @Test fun onlyFinishedHidesTheCardAndOnlyForItsIssue() {
         assertTrue(issue.showCard(""))
         assertTrue(issue.showCard("2026-12-23"))

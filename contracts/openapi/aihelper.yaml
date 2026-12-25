@@ -410,6 +410,23 @@ paths:
           description: "确认、拒绝或改约，改约需重新确认"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendOk"}}}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/live:
+    get:
+      operationId: liveUpdates
+      summary: 当前账号共享变化提示，读取业务内容时仍逐项验证权限
+      security: [{session: []}]
+      description: |
+        SSE 的 data 为单个主题名。握手及监听恢复时发送 ready，客户端按需核对当前版本和交友游标。
+        friendship、market、market_message（非静默新消息）、academic、experience 仅唤醒相关账号，daily、campus 为公共数据更新提示。
+        不含正文、账号、消息标识或凭据。提示可合并，不作为送达或已读回执。空闲每 45 秒发注释心跳。
+      responses:
+        '200':
+          description: 已连接
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '401': {description: 登录无效或已过期}
+        '503': {description: 暂时无法订阅}
   /api/v1/friendship/events:
     get:
       operationId: "friendEvents"
