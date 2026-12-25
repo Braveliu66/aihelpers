@@ -238,6 +238,7 @@ pub async fn scores(page: &Page, kind: &str, terms: &[String]) -> Result<Vec<Rec
                 complete_pages(&seen, pages, batch.len(), total)?;
                 break;
             }
+            crate::dispatch::checkpoint(3).await?;
             call(page, "next", json!(current + 1), &[]).await?;
         }
         let mut occurrences = std::collections::BTreeMap::new();
@@ -553,48 +554,107 @@ pub async fn weekly(page: &Page) -> Result<Value> {
     selected(&v, "zc")?;
     Ok(v)
 }
+const EXAM_FIELDS: [&str; 6] = [
+    "课程名称",
+    "课程代码",
+    "考试地点",
+    "座位号",
+    "考试具体时间",
+    "考试时间段",
+];
+
 pub async fn exams(page: &Page) -> Result<(Vec<Record>, String, Vec<String>)> {
     open(page, "考试详细查询").await?;
-    let fields = [
-        "课程名称",
-        "课程代码",
-        "考试地点",
-        "座位号",
-        "考试具体时间",
-        "考试时间段",
-    ];
-    let v = table(page, &fields).await?;
-    let term = selected(&v, "xnxq")?.to_owned();
-    let terms = options(&v, "xnxq")?
+    let first = table(page, &EXAM_FIELDS).await?;
+    let term = selected(&first, "xnxq")?.to_owned();
+    let terms = options(&first, "xnxq")?
         .into_iter()
         .filter(|s| s.starts_with("20"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    if !terms.contains(&term) || selected(&v, "kssjd")? != "-全部-" {
+    if !terms.contains(&term) {
         return Err("exam_filter");
     }
-    Ok((exam_records(&v, &term)?, term, terms))
+    let records = exam_pages(page, first, &term, "-全部-").await?;
+    Ok((records, term, terms))
 }
+
+pub(crate) async fn makeup_exams(page: &Page, term: &str) -> Result<Vec<Record>> {
+    let first = table(page, &EXAM_FIELDS).await?;
+    exam_pages(page, first, term, "补考").await
+}
+
+async fn exam_pages(page: &Page, first: Value, term: &str, kind: &str) -> Result<Vec<Record>> {
+    let mut pages = vec![first];
+    let count = n(&pages[0]["pages"])?;
+    if !(1..=500).contains(&count) {
+        return Err("exam_paging");
+    }
+    for i in 1..=count {
+        if i > 1 {
+            crate::dispatch::checkpoint(2).await?;
+            call(page, "next", json!(i), &[]).await?;
+            pages.push(table(page, &EXAM_FIELDS).await?);
+        }
+        let v = &pages[i - 1];
+        verify_exam_page(v, term, kind, i, count)?;
+    }
+    exam_page_records(&pages, term)
+}
+
+fn verify_exam_page(v: &Value, term: &str, kind: &str, index: usize, count: usize) -> Result<()> {
+    if selected(v, "xnxq")? != term || selected(v, "kssjd")? != kind {
+        return Err("filter_changed");
+    }
+    if n(&v["page"])? != index || n(&v["pages"])? != count {
+        return Err("page_drift");
+    }
+    Ok(())
+}
+
+fn exam_rows(v: &Value) -> Result<Vec<Value>> {
+    let [t] = array(&v["list"])?.as_slice() else {
+        return Err("exam_structure");
+    };
+    rows(t, &EXAM_FIELDS)
+}
+
 pub fn exam_records(v: &Value, term: &str) -> Result<Vec<Record>> {
     if n(&v["pages"])? != 1 {
         return Err("exam_paging");
     }
-    let [t] = array(&v["list"])?.as_slice() else {
-        return Err("exam_structure");
-    };
+    encode_exams(exam_rows(v)?, term)
+}
+
+// 全部页面核实后统一编号，同课的多场考试可跨页。
+pub fn exam_page_records(pages: &[Value], term: &str) -> Result<Vec<Record>> {
+    let first = pages.first().ok_or("exam_paging")?;
+    if pages.len() == 1 {
+        return exam_records(first, term);
+    }
+    let size = n(&first["size"])?;
+    let kind = selected(first, "kssjd")?;
+    let mut batch = vec![];
+    let mut signatures = BTreeSet::new();
+    for (index, v) in pages.iter().enumerate() {
+        verify_exam_page(v, term, kind, index + 1, pages.len())?;
+        let list = exam_rows(v)?;
+        if n(&v["size"])? != size
+            || list.is_empty()
+            || list.len() > size
+            || (index + 1 < pages.len() && list.len() != size)
+            || !signatures.insert(json!(&list).to_string())
+        {
+            return Err("exam_paging");
+        }
+        batch.extend(list);
+    }
+    encode_exams(batch, term)
+}
+fn encode_exams(batch: Vec<Value>, term: &str) -> Result<Vec<Record>> {
     let mut out = vec![];
     let mut counts = std::collections::BTreeMap::new();
-    for mut row in rows(
-        t,
-        &[
-            "课程名称",
-            "课程代码",
-            "考试地点",
-            "座位号",
-            "考试具体时间",
-            "考试时间段",
-        ],
-    )? {
+    for mut row in batch {
         let key = json!([
             term,
             string(&row["课程代码"])?,

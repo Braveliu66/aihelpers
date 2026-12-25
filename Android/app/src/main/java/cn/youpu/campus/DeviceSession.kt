@@ -33,7 +33,7 @@ class Account(
 }
 
 internal fun canExchange(stage: String, verified: Boolean) =
-    stage == "ready" || (stage == "schedule_failed" && verified)
+    stage == "ready" || (verified && (stage == "schedule_failed" || stage == "portal"))
 
 internal val previewOwner = readOwner("preview", "hitwh")
 

@@ -46,8 +46,8 @@ async fn device_renewal_rotates_without_extending_deadline() {
     let access = first["token"].as_str().unwrap();
     let refresh = first["refreshToken"].as_str().unwrap();
     let deadline = first["expiresAt"].as_i64().unwrap();
-    let valid: bool = sqlx::query_scalar("SELECT refresh_digest=$1 AND expires_at < now()+interval '16 min'
-        AND device_until BETWEEN now()+interval '12 months'-interval '1 min' AND now()+interval '12 months'
+    let valid: bool = sqlx::query_scalar("SELECT refresh_digest=$1 AND expires_at BETWEEN (((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months'-interval '1 min') AT TIME ZONE 'Asia/Shanghai') AND (((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months') AT TIME ZONE 'Asia/Shanghai')
+        AND device_until BETWEEN (((now() AT TIME ZONE 'Asia/Shanghai')+interval '12 months'-interval '1 min') AT TIME ZONE 'Asia/Shanghai') AND (((now() AT TIME ZONE 'Asia/Shanghai')+interval '12 months') AT TIME ZONE 'Asia/Shanghai')
         FROM app_session WHERE digest=$2")
         .bind(digest(refresh)).bind(digest(access)).fetch_one(&db).await.unwrap();
     assert!(valid);
@@ -62,18 +62,41 @@ async fn device_renewal_rotates_without_extending_deadline() {
     let next = request(&db, "auth/refresh", "", body.clone(), 200).await;
     request(&db, "auth/refresh", "", body, 401).await;
     assert_eq!(next["expiresAt"], deadline);
+    let renewed:bool=sqlx::query_scalar("SELECT expires_at <= device_until AND expires_at BETWEEN
+        (((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months'-interval '1 min') AT TIME ZONE 'Asia/Shanghai')
+        AND (((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months') AT TIME ZONE 'Asia/Shanghai') FROM app_session WHERE digest=$1")
+        .bind(digest(next["token"].as_str().unwrap())).fetch_one(&db).await.unwrap();
+    assert!(renewed);
     assert_ne!(first["refreshToken"], next["refreshToken"]);
     let token2 = next["token"].as_str().unwrap();
     assert_eq!(
         request(&db, "me", token2, None, 200).await["username"],
         name
     );
-    request(&db, "auth/logout", token2, Some(json!({})), 200).await;
-    request(
+    sqlx::query("UPDATE app_session SET device_until=now()+interval '1 minute',expires_at=now() WHERE digest=$1")
+        .bind(digest(token2)).execute(&db).await.unwrap();
+    let final_session = request(
         &db,
         "auth/refresh",
         "",
         Some(json!({"refreshToken":next["refreshToken"]})),
+        200,
+    )
+    .await;
+    let final_token = final_session["token"].as_str().unwrap();
+    let capped: bool =
+        sqlx::query_scalar("SELECT expires_at=device_until FROM app_session WHERE digest=$1")
+            .bind(digest(final_token))
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(capped);
+    request(&db, "auth/logout", final_token, Some(json!({})), 200).await;
+    request(
+        &db,
+        "auth/refresh",
+        "",
+        Some(json!({"refreshToken":final_session["refreshToken"]})),
         401,
     )
     .await;

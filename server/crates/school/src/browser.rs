@@ -38,13 +38,13 @@ impl Profile {
         }
     }
 
-    // 单人联调只允许一次，避免下一台手机接手默认配置的登录态。
-    pub(crate) fn chrome_testing(local: &Path, executable: PathBuf) -> Result<Self> {
+    // 单人联调仅替换可执行文件，仍独占本账号、本设备的应用配置。
+    pub(crate) fn chrome_testing(root: &Path, id: Uuid, executable: PathBuf) -> Result<Self> {
         static USED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         USED.set(()).map_err(|_| "profile_already_used")?;
         Ok(Self {
-            root: local.join("Google/Chrome for Testing/User Data"),
             testing_chrome: Some(executable),
+            ..Self::for_identity(root, id)
         })
     }
 
@@ -54,7 +54,7 @@ impl Profile {
 
     // 仅在独占的 Chromium 进程退出后调用。本人关窗后无法再用 CDP 清理。
     pub fn finish_walk(&self, academic_login_complete: bool) -> Result<()> {
-        if academic_login_complete || self.testing_chrome.is_some() {
+        if academic_login_complete {
             return Ok(());
         }
         let default = self.root.join("Default");
@@ -68,6 +68,54 @@ impl Profile {
             }
         }
         Ok(())
+    }
+
+    // 进程被强制结束时来不及清理，下一次打开前必须先处理未完成的登录。
+    pub(crate) fn login_pending(&self) -> Result<bool> {
+        self.root
+            .join("login.pending")
+            .try_exists()
+            .map_err(|_| "profile_unavailable")
+    }
+
+    pub(crate) fn finish_logout(&self) -> Result<()> {
+        let marker = self.root.join("logout.pending");
+        if marker.try_exists().map_err(|_| "profile_unavailable")? {
+            self.finish_walk(false)?;
+            match std::fs::remove_file(marker) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err("cookie_clear_failed"),
+            }
+        }
+        Ok(())
+    }
+
+    // 退出可能与浏览器关闭交错。若进程仍在运行，等它释放 Cookie 文件后再清理。
+    pub(crate) fn logout(&self) -> Result<()> {
+        if self.root.try_exists().map_err(|_| "profile_unavailable")? {
+            std::fs::write(self.root.join("logout.pending"), [])
+                .map_err(|_| "cookie_clear_failed")?;
+            if !self.login_pending()? {
+                self.finish_logout()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn begin_login(&self) -> Result<()> {
+        self.finish_logout()?;
+        if self.login_pending()? {
+            self.finish_walk(false)?;
+        }
+        std::fs::create_dir_all(&self.root).map_err(|_| "profile_unavailable")?;
+        std::fs::write(self.root.join("login.pending"), []).map_err(|_| "profile_unavailable")
+    }
+
+    pub(crate) fn finish_login(&self, keep: bool) -> Result<()> {
+        self.finish_walk(keep)?;
+        std::fs::remove_file(self.root.join("login.pending")).map_err(|_| "profile_unavailable")?;
+        self.finish_logout()
     }
 
     pub async fn launch(&self, visible: bool) -> Result<Session> {
@@ -87,20 +135,19 @@ impl Profile {
         let mut config = BrowserConfig::builder()
             .user_data_dir(std::path::absolute(&self.root).map_err(|_| "profile_unavailable")?)
             .disable_default_args()
-            .request_timeout(Duration::from_secs(15));
-        if self.testing_chrome.is_some() {
-            config = config
-                .arg(("profile-directory", "Default"))
-                .disable_https_first();
-        } else {
-            config = config.args([
+            .args([
                 "no-first-run",
                 "no-default-browser-check",
                 "disable-background-networking",
                 "disable-sync",
                 "disable-save-password-bubble",
                 "enable-automation",
-            ]);
+            ])
+            .request_timeout(Duration::from_secs(15));
+        if self.testing_chrome.is_some() {
+            config = config
+                .arg(("profile-directory", "Default"))
+                .disable_https_first();
         }
         config = match mode {
             // 手机登录沿用浏览器的系统代理、证书校验和跳转行为。
@@ -132,7 +179,7 @@ impl Profile {
             }
             config = config.chrome_executable(exe);
         }
-        if visible && self.testing_chrome.is_none() {
+        if visible {
             config = config.arg("start-maximized");
         }
         // 可见窗口和弹出的新标签跟随系统 DPI，避免默认 800×600 视口裁切正文。
@@ -185,6 +232,13 @@ pub struct Session {
 impl Session {
     pub fn browser(&self) -> &Browser {
         &self.browser
+    }
+
+    // 等手机验证码时没有页面操作，也需要响应本人手动关窗。
+    pub(crate) async fn disconnected(&self) {
+        while !self.pump.is_finished() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 
     async fn stop(&mut self) -> Result<()> {
@@ -241,18 +295,127 @@ impl Drop for Session {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires local Chromium"]
+    async fn closing_browser_during_verification_removes_persistent_cookie() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let profile = Profile::fresh(&root);
+        profile.begin_login().unwrap();
+        let mut session = profile.open().await.unwrap();
+        use chromiumoxide::cdp::browser_protocol::network::{CookieParam, TimeSinceEpoch};
+        let cookie = CookieParam::builder()
+            .name("probe")
+            .value("offline")
+            .domain("fixture.invalid")
+            .expires(TimeSinceEpoch::new(2_000_000_000.0))
+            .build()
+            .unwrap();
+        session.browser().set_cookies(vec![cookie]).await.unwrap();
+        assert!(
+            session
+                .browser()
+                .get_cookies()
+                .await
+                .unwrap()
+                .iter()
+                .any(|c| c.name == "probe")
+        );
+        let _ = session.browser.close().await;
+        timeout(Duration::from_secs(8), session.disconnected())
+            .await
+            .unwrap();
+        session.close().await.unwrap();
+        profile.finish_login(false).unwrap();
+        let reopened = profile.open().await.unwrap();
+        assert!(
+            !reopened
+                .browser()
+                .get_cookies()
+                .await
+                .unwrap()
+                .iter()
+                .any(|c| c.name == "probe")
+        );
+        reopened.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
-    fn chrome_testing_uses_default_profile_and_preserves_cookies_on_failure() {
+    fn logout_clears_only_the_selected_profile_even_during_shutdown() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let a = Profile::fresh(&root);
+        let other = Profile::fresh(&root);
+        for profile in [&a, &other] {
+            profile.begin_login().unwrap();
+            let network = profile.root.join("Default/Network");
+            std::fs::create_dir_all(&network).unwrap();
+            std::fs::write(network.join("Cookies"), b"fixture").unwrap();
+            profile.finish_login(true).unwrap();
+        }
+        a.logout().unwrap();
+        assert!(!a.root.join("Default/Network/Cookies").exists());
+        assert!(other.root.join("Default/Network/Cookies").exists());
+        other.begin_login().unwrap();
+        other.logout().unwrap();
+        other.finish_login(true).unwrap();
+        assert!(!other.root.join("Default/Network/Cookies").exists());
+        other.logout().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unfinished_login_cannot_reuse_cookies_after_restart() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let id = Uuid::new_v4();
+        let a = Profile::for_identity(&root, id);
+        let b = Profile::fresh(&root);
+        for profile in [&a, &b] {
+            profile.begin_login().unwrap();
+            let network = profile.root.join("Default/Network");
+            std::fs::create_dir_all(&network).unwrap();
+            for name in ["Cookies", "Cookies-wal", "Cookies-shm", "Cookies-journal"] {
+                std::fs::write(network.join(name), b"fixture").unwrap();
+            }
+            profile.finish_login(true).unwrap();
+        }
+        a.begin_login().unwrap();
+        assert!(a.root.join("Default/Network/Cookies").exists());
+        let reopened = Profile::for_identity(&root, id);
+        assert!(reopened.login_pending().unwrap());
+        reopened.begin_login().unwrap();
+        assert_eq!(
+            std::fs::read_dir(a.root.join("Default/Network"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(b.root.join("Default/Network/Cookies").exists());
+        reopened.finish_login(false).unwrap();
+        assert!(!reopened.login_pending().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn chrome_testing_uses_isolated_profile_and_clears_cookies_on_failure() {
         let local = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let root = local.join("Google/Chrome for Testing/User Data");
         let network = root.join("Default/Network");
         std::fs::create_dir_all(&network).unwrap();
         let cookies = network.join("Cookies");
         std::fs::write(&cookies, b"fixture").unwrap();
-        let profile = Profile::chrome_testing(&local, local.join("chrome.exe")).unwrap();
-        assert_eq!(profile.root, root);
-        assert!(Profile::chrome_testing(&local, local.join("chrome.exe")).is_err());
-        profile.finish_walk(false).unwrap();
+        let id = Uuid::new_v4();
+        let profile = Profile::chrome_testing(&local, id, local.join("chrome.exe")).unwrap();
+        assert_ne!(profile.root, root, "不能复用 Chrome 默认配置");
+        assert!(Profile::chrome_testing(&local, id, local.join("chrome.exe")).is_err());
+        let owned = profile.root.join("Default/Network");
+        std::fs::create_dir_all(&owned).unwrap();
+        std::fs::write(owned.join("Cookies"), b"private").unwrap();
+        profile.begin_login().unwrap();
+        profile.finish_login(false).unwrap();
+        assert!(!owned.join("Cookies").exists());
         assert_eq!(std::fs::read(&cookies).unwrap(), b"fixture");
         std::fs::remove_dir_all(local).unwrap();
     }

@@ -8,16 +8,22 @@
     const a=links[0],f=document.querySelector('iframe');
     if(!a.target||a.target!==f.name||a.origin!==location.origin||a.onclick) return 'check_target';
     const section='__SECTION__';
+    // 只读取本次点击后的同源子页面。超时直接停止，不重放操作。
+    const navigate=target=>new Promise(resolve=>{
+        const previous=f.contentDocument;
+        const finish=ok=>{
+            clearTimeout(timer);
+            f.removeEventListener('load',onLoad);
+            resolve(ok);
+        };
+        const onLoad=()=>finish(!!f.contentDocument && f.contentDocument!==previous);
+        const timer=setTimeout(()=>finish(false),8000);
+        f.addEventListener('load',onLoad,{once:true});
+        target.click();
+    });
     if(!section||section==='期末成绩查询'){
         // 期中结果会替换整个成绩导航，访问期末前需重新打开父页。
-        const loaded=await new Promise(resolve=>{
-            const onLoad=()=>{clearTimeout(timer);resolve(true)};
-            const timer=setTimeout(()=>{f.removeEventListener('load',onLoad);resolve(false)},8000);
-            f.addEventListener('load',onLoad,{once:true});
-            a.click();
-        });
-        if(!loaded)return 'timeout';
-        await new Promise(resolve=>setTimeout(resolve,350));
+        if(!await navigate(a))return 'timeout';
     }
     if(section){
         const doc=f.contentDocument;
@@ -25,8 +31,7 @@
         const matches=[...doc.links].filter(e=>e.textContent.replace(/\s/g,'')===section &&
             e.getClientRects().length && e.protocol==='javascript:' && e.onclick);
         if(matches.length!==1)return 'check_section';
-        matches[0].click();
-        await new Promise(resolve=>setTimeout(resolve,1400));
+        if(!await navigate(matches[0]))return 'timeout';
     }
     const d=f.contentDocument;
     if(!d||d.location.origin!==location.origin)return 'unknown_origin';

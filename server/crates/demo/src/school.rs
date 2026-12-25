@@ -52,7 +52,7 @@ pub async fn authorize_verification(
     .ok_or(StatusCode::UNAUTHORIZED)?;
     let mut existing = None;
     if input.authorized {
-        state.limit()?;
+        state.limit(true)?;
         let (subject, owner): (Vec<u8>, Option<i64>) = sqlx::query_as(
             "SELECT subject,owner FROM academic.verification_subject WHERE account=$1",
         )
@@ -136,6 +136,52 @@ async fn owner(db: &mut sqlx::PgConnection, headers: &HeaderMap) -> Result<i64, 
         .0
         .ok_or(StatusCode::FORBIDDEN)
 }
+// 普通绑定路径不变。教务直登仅开放该次已核验身份的课表。
+pub(crate) async fn schedule_identity(
+    db: &mut sqlx::PgConnection,
+    key: &[u8],
+    device: Option<&[u8]>,
+) -> Result<i64, StatusCode> {
+    let row:Option<(Option<i64>,)>=sqlx::query_as(
+        "SELECT i.id FROM app_session s JOIN app_account a ON a.id=s.account_id AND NOT a.disabled
+         LEFT JOIN school_identity i ON i.active AND i.school='hitwh' AND
+         ($2::bytea IS NULL OR (s.school_login AND s.school_device=$2)) AND
+         (CASE WHEN s.school_login THEN s.school_owner=i.id AND
+             (i.account_id=a.id OR (i.account_id IS NULL AND a.school_subject=sha256(convert_to('hitwh:'||i.student,'UTF8'))))
+          ELSE i.account_id=a.id END)
+         WHERE s.digest=$1 AND s.expires_at>now()")
+        .bind(key).bind(device).fetch_optional(db).await.map_err(|_|SERVER)?;
+    row.ok_or(StatusCode::UNAUTHORIZED)?
+        .0
+        .ok_or(StatusCode::FORBIDDEN)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    version: Option<String>,
+}
+
+// 仅从有谱读当前学期，未变化时省去课程正文。
+pub async fn snapshot(
+    State(state): State<Accounts>,
+    headers: HeaderMap,
+    Query(q): Query<Snapshot>,
+) -> Result<Json<Value>, StatusCode> {
+    let mut conn = state.db.acquire().await.map_err(|_| SERVER)?;
+    let id = schedule_identity(&mut conn, &bearer(&headers)?, None).await?;
+    let (version, body):(String,Option<String>)=sqlx::query_as(
+        "WITH rows AS (SELECT scope,item,revision,checked_at,data FROM academic.schedules WHERE owner=$1 AND item<>'total'),
+         stamp AS (SELECT encode(sha256(convert_to(coalesce(string_agg(jsonb_build_array(scope,item,revision,checked_at)::text,',' ORDER BY scope,item),''),'UTF8')),'hex') AS v FROM rows)
+         SELECT v, CASE WHEN v IS DISTINCT FROM $2 THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('key',item,'scope',scope,'revision',revision,'checkedAt',checked_at,'data',data) ORDER BY scope,item),'[]')::text FROM rows) END FROM stamp")
+        .bind(id).bind(q.version).fetch_one(&mut *conn).await.map_err(|_|SERVER)?;
+    let weeks: Option<Value> = body
+        .map(|s| serde_json::from_str(&s))
+        .transpose()
+        .map_err(|_| SERVER)?;
+    Ok(Json(json!({"version":version,"weeks":weeks})))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
@@ -164,6 +210,8 @@ pub async fn read(
         .await
         .map_err(|_| SERVER)?
         .ok_or(StatusCode::FORBIDDEN)?
+    } else if section == "schedule" {
+        schedule_identity(&mut db, &bearer(&headers)?, None).await?
     } else {
         owner(&mut db, &headers).await?
     };
@@ -200,6 +248,8 @@ pub async fn read(
 #[serde(deny_unknown_fields)]
 pub struct Refresh {
     term: Option<String>,
+    #[serde(rename = "deviceKey")]
+    device_key: Option<String>,
 }
 pub async fn refresh(
     State(state): State<Accounts>,
@@ -207,6 +257,15 @@ pub async fn refresh(
     Path(section): Path<String>,
     Json(input): Json<Refresh>,
 ) -> Result<(StatusCode, Json<Value>), StatusCode> {
+    if let Some(device_key) = input.device_key {
+        if section != "schedule" || input.term.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let key = bearer(&headers)?;
+        let token = crate::mobile::refresh(state.clone(), &key, device_key).await?;
+        state.mobile.lock().map_err(|_| SERVER)?.remove(&key);
+        return Ok((StatusCode::ACCEPTED, token));
+    }
     let id = owner(
         &mut *state.db.acquire().await.map_err(|_| SERVER)?,
         &headers,

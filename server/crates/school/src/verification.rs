@@ -23,7 +23,7 @@ const ENROLLMENT: &str = r#"(() => {
 })()"#;
 
 async fn read_report(page: &Page) -> Result<Value> {
-    let pause = Duration::from_millis(250);
+    let pause = Duration::from_millis(100);
     let url = loop {
         if let Ok(value) = page.evaluate(ICON).await
             && let Ok(url) = value.into_value::<String>()
@@ -42,8 +42,9 @@ async fn read_report(page: &Page) -> Result<Value> {
         }
         sleep(pause).await;
     }
+    let mut ticks = crate::entry::page_checks();
     loop {
-        sleep(pause).await;
+        ticks.tick().await;
         if !page
             .url()
             .await

@@ -1,13 +1,13 @@
 mod auth;
-mod metrics;
 mod campus;
 mod daily;
-mod mobile;
-mod school;
-mod shares;
 mod experience;
 mod friendship;
 mod market;
+mod metrics;
+mod mobile;
+mod school;
+mod shares;
 use sqlx::PgPool;
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -35,7 +35,7 @@ async fn monitor(request: Request, next: Next) -> Response {
         axum::http::HeaderValue::from_static("no-store"),
     );
     if let Some(route) = route {
-        metrics::record(route.as_str(),response.status(),start.elapsed());
+        metrics::record(route.as_str(), response.status(), start.elapsed());
         println!(
             "{method} {} {} {}ms",
             route.as_str(),
@@ -89,7 +89,11 @@ fn api_with_market(db: PgPool, market: market::Market) -> Router {
             get(mobile::status).post(mobile::start),
         )
         .route("/api/v1/school/login/verify", post(mobile::verify))
-        .route("/api/v1/school/profile/verification",get(school::verification).put(school::authorize_verification))
+        .route(
+            "/api/v1/school/profile/verification",
+            get(school::verification).put(school::authorize_verification),
+        )
+        .route("/api/v1/school/schedule/snapshot", get(school::snapshot))
         .route("/api/v1/school/{section}", get(school::read))
         .route("/api/v1/school/{section}/refresh", post(school::refresh))
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
@@ -106,15 +110,24 @@ fn api_with_market(db: PgPool, market: market::Market) -> Router {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     init(&db).await?;
-    let market = market::Market::start(db.clone()).await?;
-    friendship::start(market.clone());
-    friendship::worker(db.clone());
-    metrics::start(db.clone()).await?;
-    // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
-    tokio::spawn(youpu_school::campus::run(db.clone()));
-    if std::env::var("YOUPU_ACADEMIC_WORKER").as_deref() == Ok("1") {
-        tokio::spawn(youpu_school::scheduler::run(db.clone()));
-    }
+    let probe = cfg!(debug_assertions)
+        && std::env::var("YOUPU_USB").as_deref() == Ok("1")
+        && std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some()
+        && std::env::var("YOUPU_SCHOOL_PROBE").as_deref() == Ok("1");
+    let market = if probe {
+        market::Market::offline(db.clone())
+    } else {
+        let market = market::Market::start(db.clone()).await?;
+        friendship::start(market.clone());
+        friendship::worker(db.clone());
+        metrics::start(db.clone()).await?;
+        // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
+        tokio::spawn(youpu_school::campus::run(db.clone()));
+        if std::env::var("YOUPU_ACADEMIC_WORKER").as_deref() == Ok("1") {
+            tokio::spawn(youpu_school::scheduler::run(db.clone()));
+        }
+        market
+    };
     let usb = std::env::var("YOUPU_USB").as_deref() == Ok("1");
     let dir = std::path::Path::new(if usb {
         ".local/demo-usb"
@@ -134,7 +147,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config =
         RustlsConfig::from_pem_file(dir.join("public/server.pem"), dir.join("key.pem")).await?;
     // 与本机已运行的手机服务并存，隔离验收固定使用回环地址。
-    let port = if usb && db.connect_options().get_database() == Some("aihelper_test") {
+    let port = if probe && db.connect_options().get_database() == Some("youpu_campus_first_sync") {
+        18771
+    } else if probe {
+        18770
+    } else if usb && db.connect_options().get_database() == Some("aihelper_test") {
         18769
     } else {
         18765

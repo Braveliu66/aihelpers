@@ -165,6 +165,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 }
             }
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (academic) SyncStatus(model)
             if (!guest && model.error != null) Panel {
                 Text(model.error.orEmpty(), color = colors.error)
                 if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }

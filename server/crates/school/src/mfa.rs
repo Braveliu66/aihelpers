@@ -1,6 +1,6 @@
 //! 走查和手机登录共用校方验证控件，信任设备仅在统一认证来源操作。
 use chromiumoxide::Page;
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::{Duration, timeout};
 
 async fn native_trust(page: &Page) -> bool {
     let Ok(buttons) = page.find_elements("button").await else {
@@ -40,10 +40,9 @@ async fn confirm_trust(page: &Page) -> Result<bool, &'static str> {
         return Err("check_mfa_origin");
     }
     // 页面可能先画出提示，随后才绑定按钮事件。应等待按钮启用、遮罩撤去。
-    sleep(Duration::from_millis(350)).await;
     for attempt in 0..2 {
         let ready = page.evaluate(r#"(() => {
-            if(location.origin!=='https://ids.hit.edu.cn')return false;
+            if(location.origin!=='https://ids.hit.edu.cn'||document.readyState==='loading')return false;
             const visible=[...document.querySelectorAll('button')].filter(b=>{
                 if(!b.innerText.replace(/\s/g,'').startsWith('信任此设备')||b.disabled)return false;
                 const r=b.getBoundingClientRect();
@@ -55,8 +54,9 @@ async fn confirm_trust(page: &Page) -> Result<bool, &'static str> {
             return Ok(false);
         }
         println!("TRUST_DISPATCHED {}", attempt + 1);
-        for _ in 0..12 {
-            sleep(Duration::from_millis(200)).await;
+        let mut ticks = crate::entry::page_checks();
+        for _ in 0..24 {
+            ticks.tick().await;
             if let Ok(state) = crate::entry::observe(page).await
                 && state != "WAITING_DEVICE_TRUST"
             {

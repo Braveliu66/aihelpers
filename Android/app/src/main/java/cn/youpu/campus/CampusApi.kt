@@ -30,7 +30,7 @@ class CampusApi(private val assets: AssetManager) {
 
     private suspend fun raw(path: String, body: JSONObject? = null, token: String? = null,
                             method: String = if (body == null) "GET" else "POST") = withContext(Dispatchers.IO) {
-        val connection = URL("https://$host:18765/api/v1/$path").openConnection() as HttpsURLConnection
+        val connection = URL("https://$host:${BuildConfig.API_PORT}/api/v1/$path").openConnection() as HttpsURLConnection
         try {
             connection.sslSocketFactory = tls
             connection.connectTimeout = 5000
@@ -58,7 +58,7 @@ class CampusApi(private val assets: AssetManager) {
 
     // 每个 data 帧只是增量提示。正文与游标统一走已鉴权的补查接口。
     internal fun friendEvents(after: Long, token: String) =
-        (URL("https://$host:18765/api/v1/friendship/events?after=$after").openConnection() as HttpsURLConnection).apply {
+        (URL("https://$host:${BuildConfig.API_PORT}/api/v1/friendship/events?after=$after").openConnection() as HttpsURLConnection).apply {
             sslSocketFactory = tls
             instanceFollowRedirects = false
             useCaches = false
@@ -70,6 +70,9 @@ class CampusApi(private val assets: AssetManager) {
 
     suspend fun startSchool(login: SchoolLogin): String =
         request("school/login", JSONObject().put("student", login.student).put("deviceKey", login.deviceKey)).getString("token")
+
+    suspend fun refreshSchedule(token: String, login: SchoolLogin): String =
+        request("school/schedule/refresh", JSONObject().put("deviceKey", login.deviceKey), token).getString("token")
 
     suspend fun password(token: String, password: String) {
         request("school/login/verify", JSONObject().put("action","password").put("password",password), token)
@@ -101,7 +104,10 @@ class CampusApi(private val assets: AssetManager) {
     suspend fun exchange(token: String, owner: String) =
         Account.parse(request("auth/school-session", JSONObject(), token), owner)
 
-    suspend fun logout(account: Account) {
-        request("auth/logout", JSONObject(), account.refreshToken)
+    suspend fun logout(account: Account, deviceKey: String? = null) {
+        // 升级前签发的会话没有保存浏览器配置编号，仅向原服务提供设备证明。
+        val body = JSONObject()
+        if (account.schoolLogin && deviceKey != null) body.put("deviceKey", deviceKey)
+        request("auth/logout", body, account.refreshToken)
     }
 }

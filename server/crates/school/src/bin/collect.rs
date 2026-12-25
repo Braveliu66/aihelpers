@@ -12,13 +12,13 @@ async fn main() -> Result<()> {
         [school, alias, mode] if school == "hitwh" => (alias, mode),
         _ => {
             return Err(
-                "collect [hitwh] <profile alias> <login|login-link|link|first|first-rooms|pending|refresh|rooms|section>",
+                "collect [hitwh] <profile alias> <login|login-link|link|first|pending|refresh|rooms|section>",
             );
         }
     };
     if !matches!(
         mode.as_str(),
-        "login" | "login-link" | "link" | "first" | "first-rooms" | "pending" | "refresh" | "rooms"
+        "login" | "login-link" | "link" | "first" | "pending" | "refresh" | "rooms"
     ) && !SECTIONS.contains(&mode.as_str())
     {
         return Err("unknown_section");
@@ -37,17 +37,21 @@ async fn main() -> Result<()> {
         return Err("dev_only");
     }
     init(&db).await?;
-    let mut lock = db.begin().await.map_err(|_| "lock")?;
-    if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(710013)")
-        .fetch_one(&mut *lock)
-        .await
-        .map_err(|_| "lock")?
-    {
-        return Err("school_busy");
+    youpu_school::dispatch::exclusive(&db, collect(db.clone(), alias, mode)).await
+}
+
+async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
+    let rooms = mode == "rooms";
+    if rooms && std::env::var("YOUPU_ROOM_PROFILE").as_deref().ok() != Some(alias) {
+        return Err("room_profile_not_configured");
     }
-    let root = Path::new(".local/school-walk");
+    let root = Path::new(if rooms {
+        youpu_school::rooms::PROFILE_ROOT
+    } else {
+        ".local/school-walk"
+    });
     let path = root.join(format!("{alias}.profile"));
-    let fresh = matches!(mode.as_str(), "login" | "login-link") && !path.exists();
+    let fresh = matches!(mode, "login" | "login-link" | "rooms") && !path.exists();
     let id = if fresh {
         uuid::Uuid::new_v4()
     } else {
@@ -58,7 +62,7 @@ async fn main() -> Result<()> {
             .map_err(|_| "profile_bad")?
     };
     let profile = Profile::for_identity(root, id);
-    let school_account = if matches!(mode.as_str(), "link" | "login-link") {
+    let school_account = if matches!(mode, "link" | "login-link") {
         // 本人将短期有谱会话由管道送入，禁止交互回显、命令行和环境变量。
         let mut token = String::new();
         if std::io::stdin().is_terminal() {
@@ -123,9 +127,16 @@ async fn main() -> Result<()> {
             }
             Err(e) => return Err(e),
         };
-        logged_in = true;
         println!("STUDENT_READY");
         let user = youpu_school::academic::profile(&tab).await?;
+        if rooms {
+            youpu_school::rooms::verify_profile(&db, id, string(&user["学号"])?, fresh).await?;
+            if fresh {
+                std::fs::write(&path, id.to_string()).map_err(|_| "alias_save")?;
+            }
+            logged_in = true;
+            return youpu_school::rooms::collect(&db, &tab).await;
+        }
         let account = if let Some(digest) = school_account {
             Some(
                 sqlx::query_scalar::<_, i64>(
@@ -143,22 +154,23 @@ async fn main() -> Result<()> {
         if fresh {
             std::fs::write(&path, id.to_string()).map_err(|_| "alias_save")?;
         }
+        logged_in = true;
         let worker = Worker {
             db: &db,
             page: &tab,
             id: owner,
+            mobile_week: None,
         };
-        match mode.as_str() {
-            "login" | "login-link" | "first" | "first-rooms" => {
+        match mode {
+            "login" | "login-link" | "first" => {
                 first(&db, owner).await?;
                 println!("HOME_READY");
             }
             "link" => return Ok(()),
-            "rooms" => return youpu_school::rooms::collect(&db, &tab).await,
             "pending" => {
                 // 仅由本人重新验证后恢复尚未被同范围新任务替代的查询。
                 sqlx::query("UPDATE school_job j SET state='queued',reason=NULL,updated_at=now()
-                  WHERE owner=$1 AND structured AND state='verification' AND NOT EXISTS(
+                  WHERE owner=$1 AND structured AND scope NOT LIKE 'mobile:%' AND state='verification' AND NOT EXISTS(
                     SELECT 1 FROM school_job newer WHERE newer.owner=j.owner AND newer.section=j.section
                     AND newer.scope=j.scope AND newer.id>j.id)")
                   .bind(owner).execute(&db).await.map_err(|_|"resume_jobs")?;
@@ -183,18 +195,25 @@ async fn main() -> Result<()> {
             }
             _ => return Err("unknown_section"),
         }
-        youpu_school::verification::refresh_requested(&db,session.browser(),string(&user["学号"])?).await;
+        youpu_school::verification::refresh_requested(
+            &db,
+            session.browser(),
+            string(&user["学号"])?,
+        )
+        .await;
         drain(&worker, &user).await?;
-        // 仅本机维护者明确请求两批复核时共用本次会话。常规登录不会启动公共采集。
-        if mode == "first-rooms" {
-            println!("ROOMS_START");
-            youpu_school::rooms::collect(&db, &tab).await?;
-        }
         Ok(())
     };
     let outcome = tokio::select! {r=run=>r,_=tokio::signal::ctrl_c()=>Err("cancelled")};
     let closed = session.close().await;
-    profile.finish_walk(logged_in)?;
+    profile.finish_walk(
+        logged_in
+            && closed.is_ok()
+            && !matches!(
+                outcome,
+                Err("cancelled" | "browser_closed" | "verification")
+            ),
+    )?;
     closed?;
     outcome
 }

@@ -7,6 +7,16 @@ use youpu_school::{browser::Profile, entry};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
     let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if matches!(args.as_slice(), [flag] if flag=="--http-home") {
+        return entry::check_http_homepage().await;
+    }
+    if matches!(args.as_slice(), [flag] if flag=="--home") {
+        let profile = Profile::fresh(Path::new(".local/school-walk"));
+        let session = profile.launch_mobile(false).await?;
+        let result = entry::check_homepage(session.browser()).await;
+        session.close().await?;
+        return result;
+    }
     let login_mode = args.first().is_some_and(|s| s == "--login");
     let grades = login_mode && args.last().is_some_and(|s| s == "--grades");
     let inventory = login_mode && args.last().is_some_and(|s| s == "--inventory");
@@ -22,7 +32,7 @@ async fn main() -> Result<(), &'static str> {
         [flag] if flag == "--inspect-jwts" => return entry::inspect_jwts().await.map(|_| ()),
         _ => {
             return Err(
-                "usage: walk [--visible|--login [sms|app] [--grades|--inventory]|--inspect-jwts]",
+                "usage: walk [--http-home|--home|--visible|--login [sms|app] [--grades|--inventory]|--inspect-jwts]",
             );
         }
     };
@@ -127,8 +137,14 @@ async fn main() -> Result<(), &'static str> {
     };
     // 查询是否成功和是否登录成功分开。登录后即便取消查询也保留该配置。
     let closed = session.close().await;
-    profile.finish_walk(logged_in)?;
-    if logged_in {
+    let keep = logged_in
+        && closed.is_ok()
+        && !matches!(
+            outcome,
+            Err("walk_cancelled" | "browser_closed" | "login_tab_closed")
+        );
+    profile.finish_walk(keep)?;
+    if keep {
         println!("PROFILE_RETAINED")
     } else {
         println!("COOKIES_CLEARED")
