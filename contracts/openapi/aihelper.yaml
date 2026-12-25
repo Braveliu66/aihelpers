@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
   title: 有谱账号、教务、校园信息、AI 日报、好物分享、闲置集市、经验分享与同频交友
-  version: 0.13.0
-  description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份，USB 教务直登仅可读取本人课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
+  version: 0.15.0
+  description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份或已核验的本人教务直登平台会话。短期课表票据只读课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
 externalDocs:
   description: 独立本机管理端契约
   url: ./admin.yaml
@@ -1176,6 +1176,7 @@ paths:
                   hint: {type: string, description: 校方验证页的用户名回显}
                   identityVerified: {type: boolean, description: 本人身份已核实，可换取平台会话，独立于课表加载结果}
                   collecting: {type: string, nullable: true, description: ready 后仍在采集的栏目，结束后为空。使用本流程令牌调用 auth/logout 停止本次采集}
+                  section: {type: string, enum: [profile, exams, gpa, scores, progress, cet, innovation], description: 单栏刷新完成时返回，客户端重新读该栏目，无需 week 或 term。}
                   warning: {type: string, nullable: true, description: 其余栏目部分未完成的原因，已核实课表可读}
                   term: {type: string}
                   week: {type: string}
@@ -1230,7 +1231,7 @@ paths:
   /api/v1/school/{section}:
     get:
       operationId: schoolSnapshot
-      description: 只读数据库。教务直登会话仅可读本人 schedule。jobs 返回最近 100 个任务，rooms 返回校区共享批次或 null，其余栏目返回本人记录数组。schedule 周表的 data.dates 是周一至周日的七个月日字符串（MM/DD）。总表和未核实日期的旧记录不含此字段。
+      description: 只读数据库。已绑定账号或教务直登平台会话仅查询本人及所属校区，短期流程票据仅可读 schedule。jobs 返回最近 100 个任务，rooms 返回校区共享批次或 null，其余栏目返回本人记录数组。profile 在 data 中与学院一起返回性别（男或女），缺失时为 null 或省略，无需另行授权。schedule 周表的 data.dates 是周一至周日的七个月日字符串（MM/DD）。总表和未核实日期的旧记录不含此字段。
       security: [{session: []}]
       parameters:
         - name: section
@@ -1294,7 +1295,7 @@ paths:
   /api/v1/school/{section}/refresh:
     post:
       operationId: refreshSchoolSection
-      description: 已绑定账号提交任务。手机用教务直登的平台会话或就绪的个人课表票据，配合原设备密钥仅刷新 schedule。10 分钟内成功核对且覆盖今天时复用结果。接受后旧流程票据失效，用返回的新票据继续轮询。
+      description: 已绑定账号提交任务。教务直登平台会话配合原设备密钥刷新指定个人栏目。就绪的个人课表票据仅刷新 schedule，课表在 10 分钟内成功核对且覆盖今天时复用结果。接受后旧流程票据失效，用返回的新票据继续轮询。
       security: [{session: []}]
       parameters:
         - name: section
@@ -1310,7 +1311,7 @@ paths:
               additionalProperties: false
               properties:
                 term: {type: string, pattern: '^20[0-9]{2}[春夏秋]季$', description: 仅查指定学期的个人成绩时填写}
-                deviceKey: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true, description: 仅手机课表刷新，不与 term 同用}
+                deviceKey: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true, description: 仅手机分项刷新，不与 term 同用}
       responses:
         '202':
           description: 后台任务编号或手机刷新流程令牌

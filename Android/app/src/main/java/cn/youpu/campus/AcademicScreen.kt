@@ -1,0 +1,171 @@
+package cn.youpu.campus
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import java.time.*
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val zone = ZoneId.of("Asia/Shanghai")
+private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(zone)
+private fun String.instant() = runCatching { OffsetDateTime.parse(this).toInstant() }.getOrNull()
+
+internal fun schoolJobStatus(job: JSONObject): String = when {
+    job.optString("reason") == "term_not_open" -> if (job.optString("section") == "exams")
+        "相邻学期补考未开放，已保留本学期考试" else "部分学期尚未开放"
+    else -> when (job.optString("state")) {
+        "done" -> "已完成"
+        "partial" -> "部分完成"
+        "queued" -> "等待同步"
+        "running" -> "同步中"
+        "verification" -> "需重新验证"
+        "cancelled" -> "已取消"
+        else -> "未能更新，保留上次核实结果"
+    }
+}
+
+private fun schoolError(e: Exception) = when (e) {
+    is ApiError -> when (e.status) {
+        401 -> "登录已过期，请重新登录。"
+        403 -> "请使用已核验的本人教务账号登录。"
+        429 -> "操作频繁，请稍后重试。"
+        else -> "教务服务暂时不可用。"
+    }
+    is java.net.SocketTimeoutException -> "连接超时，请重试。"
+    is java.io.IOException -> "无法连接有谱，请检查网络。"
+    else -> "资料格式异常，暂时无法更新。"
+}
+
+@Composable
+internal fun AcademicScreen(model: CampusModel, owner: String, first: String, exit: () -> Unit, schedule: () -> Unit) {
+    var page by rememberSaveable { mutableStateOf(first) }
+    val app = model.getApplication<android.app.Application>()
+    val prefs = remember { app.getSharedPreferences("school-display", 0) }
+    var hidden by remember { mutableStateOf(prefs.getBoolean(owner, false)) }
+    val current = model.weeks.find { it.number == model.currentWeek }
+    val stack = remember { mutableStateListOf<String>() }
+    fun back() { if (stack.isEmpty()) exit() else page = stack.removeAt(stack.lastIndex) }
+    fun open(next: String) {
+        if (next == "schedule") schedule()
+        else if (next != page && next in schoolTitles) {
+            stack.add(page)
+            page = next
+        }
+    }
+    BackHandler { back() }
+    key(page) {
+        val path = if (page == "hub") "jobs" else page
+        var retry by remember { mutableIntStateOf(0) }
+        var loading by remember { mutableStateOf(true) }
+        var error by remember { mutableStateOf<String?>(null) }
+        var data by remember(path) { mutableStateOf<JSONObject?>(null) }
+        var jobs by remember { mutableStateOf(JSONArray()) }
+        val store = model.academics
+        var handled by remember { mutableIntStateOf(0) }
+        LaunchedEffect(owner, path, retry, model.academicRevision) {
+            loading = true
+            error = null
+            try {
+                data = store.cached(owner, path)
+                if (page != "hub" && page != "rooms") jobs = store.cached(owner, "jobs")?.optJSONArray("items") ?: JSONArray()
+                val force = retry != handled
+                if (force || data == null) {
+                    data = store.fetch(owner, path, force)
+                    handled = retry
+                }
+                if (page == "hub") jobs = data?.optJSONArray("items") ?: JSONArray()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e is ApiError && e.status in setOf(401, 403)) {
+                    data = null
+                    jobs = JSONArray()
+                }
+                error = schoolError(e)
+            } finally { loading = false }
+        }
+        val rows = data?.optJSONArray("items") ?: JSONArray()
+        val rooms = data?.optJSONObject("batch")
+        val states = jobs.objects().distinctBy { it.optString("section") }
+        val job = states.find { it.optString("section") == page }
+        val colors = MaterialTheme.colorScheme
+        Column(Modifier.fillMaxSize().background(colors.surfaceContainerLow).safeDrawingPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ back() }) { Text("返回") }
+                Text(schoolTitles.getValue(page), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
+                if (page !in listOf("hub", "rooms") && model.academic) {
+                    TextButton({ model.refreshSection(page) }, enabled = !model.busy) { Text("同步教务") }
+                } else if (page == "rooms") {
+                    TextButton({ retry++ }, enabled = !loading) { Text("更新缓存") }
+                }
+            }
+            if (loading || model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = if (page == "rooms") 10.dp else 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (page == "rooms") 9.dp else 12.dp)) {
+                if (model.busy) Text(model.collecting ?: "正在同步…")
+                model.error?.let { Text(it, color = colors.error) }
+                error?.let {
+                    Text(if (data != null) "$it 显示已保存资料。" else it, color = colors.error)
+                    OutlinedButton({ retry++ }) { Text("重新读取") }
+                }
+                if (data?.optBoolean("cacheFailed") == true) Text("本机保存失败，当前仍可查看。")
+                if (page == "rooms") {
+                    if (rooms == null && !loading && error == null) Text("尚未获取空教室数据，请等待管理员核验采集账号。")
+                } else if (page != "hub") {
+                    val time = rows.objects().mapNotNull { it.optString("checkedAt").instant() }.maxOrNull()
+                    val info = listOfNotNull(time?.let { "最近核实 ${stamp.format(it)}" }, job?.let(::schoolJobStatus))
+                    if (info.isNotEmpty()) Text(info.joinToString(" · "), color = colors.onSurfaceVariant)
+                    if (!loading && error == null && rows.length() == 0)
+                        Text(if (job?.optString("state") == "done") "校方暂无记录" else "暂未获取到完整记录")
+                }
+                val termMismatch = current != null && rooms != null && rooms.optString("term") != current.term
+                if (termMismatch) Text("空教室快照属于其他学期，请等待本学期更新。")
+                else if (page == "rooms") Rooms(rooms, current, model.weeks)
+                else if (page == "hub" || data != null) {
+                    AcademicPage(page, rows, hidden, {
+                        hidden = it
+                        prefs.edit().putBoolean(owner, it).apply()
+                    }, ::open)
+                }
+                if (page == "rooms" && rooms != null && !termMismatch) {
+                    val time = rooms.optString("checked_at").instant()
+                    val stale = time == null || time.atZone(zone).toLocalDate() < LocalDate.now(zone)
+                    val checked = time?.let { stamp.format(it) } ?: "待核实"
+                    Text("教务系统 · $checked 更新" + if (stale) " · 今日尚未更新" else "",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                if (page == "hub") {
+                    Text("同步管理", style = MaterialTheme.typography.titleMedium)
+                    for ((section, title) in schoolTitles.filterKeys { it != "hub" && it != "rooms" }) {
+                        val task = states.find { it.optString("section") == section }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(title)
+                                val time = task?.optString("updatedAt")?.instant()
+                                Text(listOfNotNull(task?.let(::schoolJobStatus) ?: "暂无任务", time?.let { stamp.format(it) }).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (model.academic) TextButton({ model.refreshSection(section) }, enabled = !model.busy) { Text("同步") }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+}

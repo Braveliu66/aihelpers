@@ -110,13 +110,19 @@ internal class DeviceSession(private val app: Application) {
         }
     }
 
-    suspend fun request(owner: String, path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
+    suspend fun request(owner: String, path: String, method: String = "GET", body: JSONObject? = null) =
+        authorized(owner) { api.authenticated(path, method, body, it) }
+
+    suspend fun schoolData(owner: String, section: String) =
+        authorized(owner) { api.schoolData(section, it) }
+
+    private suspend fun authorized(owner: String, send: suspend (String) -> JSONObject): JSONObject {
         val before = session(owner)
         val response = try {
-            api.authenticated(path, method, body, before.token)
+            send(before.token)
         } catch (e: ApiError) {
             if (e.status != 401) throw e
-            api.authenticated(path, method, body, session(owner, before.token).token)
+            send(session(owner, before.token).token)
         }
         assertActive(owner)
         return response

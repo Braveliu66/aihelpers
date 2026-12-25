@@ -12,13 +12,16 @@ async fn main() -> Result<()> {
         [school, alias, mode] if school == "hitwh" => (alias, mode),
         _ => {
             return Err(
-                "collect [hitwh] <profile alias> <login|login-link|link|first|pending|refresh|rooms|section>",
+                "collect [hitwh] <profile alias> <login|login-link|link|first|pending|refresh|section>",
             );
         }
     };
+    if mode == "rooms" {
+        return Err("use_admin_public_collectors");
+    }
     if !matches!(
         mode.as_str(),
-        "login" | "login-link" | "link" | "first" | "pending" | "refresh" | "rooms"
+        "login" | "login-link" | "link" | "first" | "pending" | "refresh"
     ) && !SECTIONS.contains(&mode.as_str())
     {
         return Err("unknown_section");
@@ -41,17 +44,9 @@ async fn main() -> Result<()> {
 }
 
 async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
-    let rooms = mode == "rooms";
-    if rooms && std::env::var("YOUPU_ROOM_PROFILE").as_deref().ok() != Some(alias) {
-        return Err("room_profile_not_configured");
-    }
-    let root = Path::new(if rooms {
-        youpu_school::rooms::PROFILE_ROOT
-    } else {
-        ".local/school-walk"
-    });
+    let root = Path::new(".local/school-walk");
     let path = root.join(format!("{alias}.profile"));
-    let fresh = matches!(mode, "login" | "login-link" | "rooms") && !path.exists();
+    let fresh = matches!(mode, "login" | "login-link") && !path.exists();
     let id = if fresh {
         uuid::Uuid::new_v4()
     } else {
@@ -129,14 +124,6 @@ async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
         };
         println!("STUDENT_READY");
         let user = youpu_school::academic::profile(&tab).await?;
-        if rooms {
-            youpu_school::rooms::verify_profile(&db, id, string(&user["学号"])?, fresh).await?;
-            if fresh {
-                std::fs::write(&path, id.to_string()).map_err(|_| "alias_save")?;
-            }
-            logged_in = true;
-            return youpu_school::rooms::collect(&db, &tab).await;
-        }
         let account = if let Some(digest) = school_account {
             Some(
                 sqlx::query_scalar::<_, i64>(
@@ -157,6 +144,7 @@ async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
         logged_in = true;
         let worker = Worker {
             db: &db,
+            browser: session.browser(),
             page: &tab,
             id: owner,
             mobile_week: None,

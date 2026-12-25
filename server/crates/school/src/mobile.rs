@@ -38,7 +38,17 @@ pub enum Stage {
         collecting: Option<&'static str>,
         warning: Option<&'static str>,
     },
+    SectionReady {
+        section: &'static str,
+        warning: Option<&'static str>,
+    },
     Failed(&'static str),
+}
+
+#[derive(Clone, Copy)]
+pub struct Refresh {
+    pub owner: i64,
+    pub section: &'static str,
 }
 pub enum Action {
     Password(String),
@@ -453,6 +463,35 @@ async fn collect(
     Ok(snapshot(None, warning))
 }
 
+async fn collect_section(
+    worker: &worker::Worker<'_>,
+    person: &serde_json::Value,
+    section: &'static str,
+) -> Result<Stage> {
+    if section == "schedule" || !sync::SECTIONS.contains(&section) {
+        return Err("invalid_section");
+    }
+    // 从未完成历史成绩首采时先查全量，后续仅查当前、上学期及未结项。
+    let scope = match section {
+        "gpa" => "mobile:refresh",
+        "scores"
+            if worker::finished(worker.db, worker.id)
+                .await?
+                .contains(&(section.into(), "all".into())) =>
+        {
+            "mobile:refresh"
+        }
+        _ => "mobile:all",
+    };
+    let job = sync::enqueue(worker.db, worker.id, section, scope).await?;
+    let warning = match worker.run(job, section, scope, person).await {
+        Ok(()) => None,
+        Err("term_not_open") => Some("term_not_open"),
+        Err(e) => return Err(e),
+    };
+    Ok(Stage::SectionReady { section, warning })
+}
+
 // 学期未开放是正常业务结果，其他采集错误不能留到下次复用。
 fn keep_login(verified: bool, error: Option<&str>) -> bool {
     verified && matches!(error, None | Some("term_not_open"))
@@ -460,7 +499,7 @@ fn keep_login(verified: bool, error: Option<&str>) -> bool {
 
 fn failure(result: &Result<Stage>) -> Option<&'static str> {
     match result {
-        Ok(Stage::Ready { warning, .. }) => *warning,
+        Ok(Stage::Ready { warning, .. } | Stage::SectionReady { warning, .. }) => *warning,
         Err(e) => Some(*e),
         _ => None,
     }
@@ -470,7 +509,7 @@ pub async fn login(
     db: sqlx::PgPool,
     student: String,
     device_key: String,
-    refresh: bool,
+    refresh: Option<Refresh>,
     tx: watch::Sender<Stage>,
     mut rx: mpsc::Receiver<Action>,
 ) -> Result<Stage> {
@@ -517,18 +556,40 @@ pub async fn login(
             if person["学号"] != student {
                 return Err("identity_mismatch");
             }
-            let id = identity(&db, &student).await?;
+            let id = if let Some(target) = refresh {
+                // 排队期间身份可能停用。刷新不能创建新身份或切换已有身份。
+                sqlx::query_scalar("SELECT id FROM school_identity WHERE id=$1 AND school='hitwh' AND active AND student=$2")
+                    .bind(target.owner).bind(&student).fetch_optional(&db).await
+                    .map_err(|_| "database")?.ok_or("identity_mismatch")?
+            } else {
+                identity(&db, &student).await?
+            };
             tx.send_replace(Stage::Verified);
-            enrollment_ok = crate::verification::refresh_requested(&db, browser, &student).await;
             active_owner = Some(id);
+            if let Some(target) = refresh
+                && target.section != "schedule"
+            {
+                // 单项核对不打开课表，不顺带执行其他栏目或交友核验。
+                enrollment_ok = true;
+                let worker = worker::Worker {
+                    browser,
+                    db: &db,
+                    page: &tab,
+                    id,
+                    mobile_week: None,
+                };
+                return collect_section(&worker, &person, target.section).await;
+            }
+            enrollment_ok = crate::verification::refresh_requested(&db, browser, &student).await;
             let week = academic::weekly(&tab).await?;
             let worker = worker::Worker {
+                browser,
                 db: &db,
                 page: &tab,
                 id,
                 mobile_week: Some(&week),
             };
-            collect(&worker, &person, refresh, &tx).await
+            collect(&worker, &person, refresh.is_some(), &tx).await
         };
         let result = tokio::select! {
             biased;
@@ -553,7 +614,7 @@ pub async fn login(
         closed?;
         result
     };
-    let result = crate::dispatch::mobile(&db, &student, refresh, &tx, work).await;
+    let result = crate::dispatch::mobile(&db, &student, refresh.is_some(), &tx, work).await;
     let reason = failure(&result);
     if crate::dispatch::report(&db, reason).await.is_err() {
         eprintln!("SCHOOL_HEALTH_WRITE_FAILED");
@@ -672,6 +733,7 @@ mod tests {
                 json!(format!("{lesson}\n教师[1]周\nA-1"))
             };
             let worker = worker::Worker {
+                browser: browser.browser(),
                 db: &db,
                 page: &tab,
                 id,
@@ -703,12 +765,78 @@ mod tests {
             .unwrap(),
             0
         );
+        // 单项资料刷新不依赖课表。重复执行仍仅触发指定栏目。
+        let other = uuid::Uuid::new_v4().to_string();
+        let other_id = identity(&db, &other).await.unwrap();
+        let profile = json!({"学号":other,"学校":"测试学校","校区":"A","姓名":"甲","性别":"女","学院":"X","专业":"Y","年级":"Z","班级":"B"});
+        let single = worker::Worker {
+            browser: browser.browser(),
+            db: &db,
+            page: &tab,
+            id: other_id,
+            mobile_week: None,
+        };
+        assert!(matches!(
+            collect_section(&single, &profile, "rooms").await,
+            Err("invalid_section")
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                collect_section(&single, &profile, "profile").await,
+                Ok(Stage::SectionReady {
+                    section: "profile",
+                    warning: None
+                })
+            ));
+        }
+        let jobs: Vec<String> = sqlx::query_scalar("SELECT section FROM school_job WHERE owner=$1")
+            .bind(other_id)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(jobs, ["profile", "profile"]);
+        let key = ("profile".to_string(), "all".to_string());
+        assert!(
+            worker::finished(&db, other_id)
+                .await
+                .unwrap()
+                .contains(&key)
+        );
+        sqlx::query("UPDATE academic.students SET data=data-'性别' WHERE owner=$1")
+            .bind(other_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(
+            !worker::finished(&db, other_id)
+                .await
+                .unwrap()
+                .contains(&key)
+        );
+        collect_section(&single, &profile, "profile").await.unwrap();
+        let stored = sync::results(&db, other_id, "profile").await.unwrap();
+        assert_eq!(stored[0]["data"]["性别"], "女");
+        assert_eq!(stored[0]["data"]["学院"], "X");
+        let job = sync::enqueue(&db, other_id, "exams", "mobile:all")
+            .await
+            .unwrap();
+        let term = "2026秋季";
+        let mut page = json!({"pages":1,"list":[{"headers":["课程名称","课程代码","考试地点","座位号","考试具体时间","考试时间段"],"data":[]}]});
+        let empty = academic::exam_records(&page, term).unwrap();
+        assert!(!single.save_current_exams(job, term, &empty).await.unwrap());
+        page["list"][0]["data"] = json!([["示例", "A", "楼", "1", "待定", "期末"]]);
+        let exam = academic::exam_records(&page, term).unwrap();
+        assert!(!single.save_current_exams(job, term, &exam).await.unwrap());
+        let prior = sync::results(&db, other_id, "exams").await.unwrap();
+        assert!(single.save_current_exams(job, term, &empty).await.unwrap());
+        assert_eq!(sync::results(&db, other_id, "exams").await.unwrap(), prior);
         // 从空库走默认登录。用离线空白页代替后续考试查询，不访问学校。
         let other = uuid::Uuid::new_v4().to_string();
         let other_id = identity(&db, &other).await.unwrap();
-        let profile = json!({"学号":other,"学校":"测试学校","校区":"A","姓名":"甲","学院":"X","专业":"Y","年级":"Z","班级":"B"});
+        let profile = json!({"学号":other,"学校":"测试学校","校区":"A","姓名":"甲","性别":"女","学院":"X","专业":"Y","年级":"Z","班级":"B"});
         week["grid"][1][2] = json!("丙\n教师[1]周\nA-1");
         let first = worker::Worker {
+            browser: browser.browser(),
             db: &db,
             page: &tab,
             id: other_id,
@@ -745,6 +873,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(identity(&db, &student).await, Err("no_schedule"));
+        // 同一套个人信息解析在离线样页上覆盖有、无性别两种布局。
+        let script = include_str!("read.js")
+            .replace("https://jwts.hitwh.edu.cn", "null")
+            .replace("__OP__", "'profile'")
+            .replace("__ARG__", "null")
+            .replace("__FIELDS__", "['学院','性别']");
+        for sex in ["", "<tr><th>性别：</th><td>女</td></tr>"] {
+            tab.set_content(format!(r#"<a href="about:blank" target="form">学分绩查询</a>
+                <iframe name="form" srcdoc="<table><tr><th>学院：</th><td>X</td></tr>{sex}</table>"></iframe>"#))
+                .await.unwrap();
+            let data = tab
+                .evaluate(script.as_str())
+                .await
+                .unwrap()
+                .into_value::<serde_json::Value>()
+                .unwrap();
+            assert_eq!(data["学院"], "X");
+            assert_eq!(data["性别"].as_str(), (!sex.is_empty()).then_some("女"));
+        }
         browser.close().await.unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }

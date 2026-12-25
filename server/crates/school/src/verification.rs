@@ -1,4 +1,4 @@
-//! 校园门户学籍报表。只在本人申请后，复用核实过学号的浏览器会话。
+//! 校园门户学籍报表。本人资料和交友核验复用已核实学号的浏览器会话，按用途限制字段。
 use crate::academic::Result;
 use chromiumoxide::{Browser, Page, cdp::js_protocol::runtime::EvaluateParams};
 use serde_json::Value;
@@ -22,7 +22,7 @@ const ENROLLMENT: &str = r#"(() => {
   return true;
 })()"#;
 
-async fn read_report(page: &Page) -> Result<Value> {
+async fn read_report(page: &Page, script: &str) -> Result<Value> {
     let pause = Duration::from_millis(100);
     let url = loop {
         if let Ok(value) = page.evaluate(ICON).await
@@ -73,7 +73,7 @@ async fn read_report(page: &Page) -> Result<Value> {
         let Some(context) = page.frame_execution_context(id).await.ok().flatten() else {
             continue;
         };
-        let mut request = EvaluateParams::new(include_str!("enrollment.js"));
+        let mut request = EvaluateParams::new(script);
         request.context_id = Some(context);
         if let Ok(v) = page.evaluate_expression(request).await
             && let Ok(data) = v.into_value::<Value>()
@@ -81,6 +81,17 @@ async fn read_report(page: &Page) -> Result<Value> {
         {
             return Ok(data);
         }
+    }
+}
+
+fn gender_of(data: &Value, student: &str) -> Option<&'static str> {
+    if data["学号"] != student {
+        return None;
+    }
+    match data["性别"].as_str() {
+        Some("男") => Some("男"),
+        Some("女") => Some("女"),
+        _ => None,
     }
 }
 
@@ -96,12 +107,24 @@ fn fields<'a>(
     {
         return (false, None, None, None);
     }
-    let gender = match data["性别"].as_str() {
-        Some("男") => Some("male"),
-        Some("女") => Some("female"),
-        _ => None,
-    };
-    (true, gender, data["年级"].as_str(), data["学院"].as_str())
+    (
+        true,
+        gender_of(data, student).map(|gender| if gender == "男" { "male" } else { "female" }),
+        data["年级"].as_str(),
+        data["学院"].as_str(),
+    )
+}
+
+const REPORT: &str = include_str!("enrollment.js");
+
+async fn report(browser: &Browser, script: &str) -> Result<Value> {
+    let page = browser
+        .new_page(HOME)
+        .await
+        .map_err(|_| "profile_unavailable")?;
+    let data = timeout(Duration::from_secs(15), read_report(&page, script)).await;
+    let _ = page.close().await;
+    data.map_err(|_| "report_timeout")?
 }
 
 async fn collect(db: &PgPool, browser: &Browser, student: &str) -> Result<()> {
@@ -113,13 +136,7 @@ async fn collect(db: &PgPool, browser: &Browser, student: &str) -> Result<()> {
     let Some((account, id)) = request else {
         return Ok(());
     };
-    let page = browser
-        .new_page(HOME)
-        .await
-        .map_err(|_| "profile_unavailable")?;
-    let report = timeout(Duration::from_secs(15), read_report(&page)).await;
-    let _ = page.close().await;
-    let data = report.map_err(|_| "report_timeout")??;
+    let data = report(browser, REPORT).await?;
     let (enrolled, gender, grade, college) = fields(&data, student);
     // 写入前重新核对授权版本、时限和绑定。未连接上校方时不得延长既有核验的有效期。
     sqlx::query("UPDATE academic.enrollment_verification v SET requested_at=NULL,checked_at=now(),
@@ -140,9 +157,23 @@ pub async fn refresh_requested(db: &PgPool, browser: &Browser, student: &str) ->
     true
 }
 
+// 仅在个人信息页未提供性别时补读，交友核验的授权、状态和结果均不参与。
+pub async fn profile_gender(browser: &Browser, student: &str) -> Option<&'static str> {
+    let script = REPORT.replace("/*profile*/false", "true");
+    let data = report(browser, &script).await.ok()?;
+    gender_of(&data, student)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_gender_only_needs_matching_student_and_gender() {
+        let row = serde_json::json!({"学号":"fixture","性别":"女"});
+        assert_eq!(gender_of(&row, "fixture"), Some("女"));
+        assert_eq!(gender_of(&row, "other"), None);
+        assert!(REPORT.contains("/*profile*/false"));
+    }
     #[test]
     fn exact_student_active_and_gender_only() {
         let mut row = serde_json::json!({"学号":"fixture","学籍状态":"在读","性别":"女","学院":"示例学院","年级":"2026"});

@@ -104,11 +104,11 @@ pub async fn open(page: &Page, name: &str) -> Result<()> {
 }
 pub async fn profile(page: &Page) -> Result<Value> {
     open(page, "个人信息").await?;
-    let fields = ["学号", "姓名", "学院", "专业", "年级", "班级"];
+    let fields = ["学号", "姓名", "学院", "专业", "年级", "班级", "性别"];
     let mut obj = call(page, "profile", Value::Null, &fields).await?;
     if fields
         .iter()
-        .any(|k| obj[k].as_str().is_none_or(|s| s.is_empty()))
+        .any(|k| *k != "性别" && obj[k].as_str().is_none_or(|s| s.is_empty()))
     {
         return Err("profile_incomplete");
     }

@@ -92,7 +92,10 @@
         const row={};
         for(const key of fields){
             const node=unique([...d.querySelectorAll('th')].filter(th=>label(th)===key+'：'));
-            if(!node?.nextElementSibling?.matches('td'))return 'profile_changed';
+            if(!node?.nextElementSibling?.matches('td')){
+                if(key==='性别')continue;
+                return 'profile_changed';
+            }
             row[key]=text(node.nextElementSibling);
         }
         return row;
