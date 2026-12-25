@@ -221,7 +221,7 @@ pub async fn mobile<T>(
     let admitted = tokio::select! {_=tx.closed()=>Err("cancelled"), r=timeout(Duration::from_secs(600),wait)=>r.unwrap_or(Err("queue_timeout"))};
     let result = match admitted {
         Ok(()) => {
-            tx.send_replace(crate::mobile::Stage::Login);
+            tx.send_replace(crate::mobile::Stage::Login("browser"));
             let active = lane.clone();
             let work = ACTIVE.scope(active, async {
                 tokio::select! {_=tx.closed()=>return Err("cancelled"),r=checkpoint(priority)=>r?}

@@ -8,7 +8,11 @@ import java.net.URI
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
-internal data class Answer(val text: String, val sources: List<String> = emptyList(), val tokens: Int = 0)
+internal data class Answer(val text: String, val sources: List<String> = emptyList(), val tokens: Int = 0,
+    val inputTokens: Int = 0, val outputTokens: Int = 0) {
+    val metered get() = inputTokens in 1..10_000_000 && outputTokens in 1..10_000_000 &&
+        inputTokens + outputTokens == tokens
+}
 internal class ModelError(val hint: String) : Exception(hint)
 internal data class Exchange(
     val question: String, val answer: Answer, val service: String, val mode: Thinking,
@@ -71,7 +75,9 @@ internal fun parseAnswer(body: JSONObject, search: Boolean): Answer {
             if (item.optString("type") == "url_citation" && publicLink(url)) sources.add(url)
         }
     }
-    return Answer(text,sources.distinct().take(12),body.optJSONObject("usage")?.optInt("total_tokens") ?: 0)
+    val usage = body.optJSONObject("usage")
+    return Answer(text,sources.distinct().take(12),usage?.optInt("total_tokens") ?: 0,
+        usage?.optInt("prompt_tokens") ?: 0,usage?.optInt("completion_tokens") ?: 0)
 }
 
 internal fun publicLink(value: String) = runCatching {

@@ -39,7 +39,7 @@ internal val previewOwner = readOwner("preview", "hitwh")
 
 // WorkManager 与界面共用同一把锁。只有刷新请求串行，普通读取不持锁。
 internal class DeviceSession(private val app: Application) {
-    private val api = CampusApi(app.assets)
+    private val api = CampusApi(app)
     private val active = app.getSharedPreferences("active-session", Application.MODE_PRIVATE)
     private fun vault(owner: String) = EncryptedFile(app, if (owner == previewOwner) "preview-session" else "app-session")
 

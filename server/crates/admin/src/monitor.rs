@@ -1,8 +1,51 @@
 use super::*;
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::net::Ipv4Addr;
 use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 use tokio::time::{interval, timeout};
+
+// Compose 只在容器网络内提供监控服务。宿主机的管理入口仍为回环 HTTPS。
+pub struct Endpoints {
+    pub bind: Ipv4Addr,
+    container: bool,
+    admin: &'static str,
+    api: &'static str,
+    prometheus: &'static str,
+    alertmanager: &'static str,
+}
+
+impl Endpoints {
+    pub fn new(container: bool) -> Self {
+        if container {
+            Self {
+                bind: Ipv4Addr::UNSPECIFIED,
+                container,
+                admin: "admin:18767",
+                api: "api:18768",
+                prometheus: "prometheus:9090",
+                alertmanager: "alertmanager:9093",
+            }
+        } else {
+            Self {
+                bind: Ipv4Addr::LOCALHOST,
+                container,
+                admin: "127.0.0.1:18767",
+                api: "127.0.0.1:18768",
+                prometheus: "127.0.0.1:18790",
+                alertmanager: "127.0.0.1:18793",
+            }
+        }
+    }
+
+    fn targets(&self, seconds: u64) -> Value {
+        let period = format!("{seconds}s");
+        json!([
+            {"targets":[self.admin],"labels":{"job":"host","__scrape_interval__":period}},
+            {"targets":[self.api],"labels":{"job":"api","__scrape_interval__":period}}
+        ])
+    }
+}
 
 async fn docker(args: &[&str]) -> Option<String> {
     let mut cmd = tokio::process::Command::new("docker");
@@ -22,7 +65,16 @@ async fn docker(args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
-async fn containers() -> Option<Vec<Value>> {
+async fn containers(container: bool) -> Option<Vec<Value>> {
+    if container {
+        // Docker 套接字不挂载进容器，仅展示宿主机近期写入的只读快照。
+        let path = ".local/admin/containers.json";
+        let meta = tokio::fs::metadata(path).await.ok()?;
+        if meta.modified().ok()?.elapsed().ok()? > Duration::from_secs(120) {
+            return None;
+        }
+        return serde_json::from_slice(&tokio::fs::read(path).await.ok()?).ok();
+    }
     let names = docker(&["ps", "-a", "--format", "{{.Names}}"]).await?;
     let names: Vec<_> = names
         .lines()
@@ -79,7 +131,7 @@ async fn database(db: &PgPool) -> Result<Value> {
 fn n(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
 }
-fn export(v: &Value) -> String {
+fn export(v: &Value, container: bool) -> String {
     let mut out = String::new();
     for name in [
         "cpu",
@@ -98,6 +150,10 @@ fn export(v: &Value) -> String {
         "api_cpu",
         "api_memory",
     ] {
+        // 容器模式下这些值由业务服务自身直接导出，避免重复时间序列。
+        if container && matches!(name, "api_cpu" | "api_memory") {
+            continue;
+        }
         if let Some(x) = v[name].as_f64() {
             let _ = writeln!(out, "youpu_{name} {x}");
         }
@@ -112,7 +168,7 @@ fn export(v: &Value) -> String {
 async fn api(s: &Service, secret: &str) -> Option<Value> {
     let raw = s
         .http
-        .get("http://127.0.0.1:18768/metrics")
+        .get(format!("http://{}/metrics", s.endpoints.api))
         .bearer_auth(secret)
         .send()
         .await
@@ -122,16 +178,20 @@ async fn api(s: &Service, secret: &str) -> Option<Value> {
         .text()
         .await
         .ok()?;
+    parse_api(&raw)
+}
+
+fn parse_api(raw: &str) -> Option<Value> {
     let mut v = json!({});
     for line in raw.lines() {
-        if let Some((k, x)) = line.split_once(' ')
-            && let Ok(value) = x.parse::<u64>()
-            && matches!(
-                k,
-                "youpu_api_pid" | "youpu_pool_idle" | "youpu_pool_size" | "youpu_inflight_now"
-            )
-        {
-            v[k] = json!(value);
+        let Some((k, x)) = line.split_once(' ') else {
+            continue;
+        };
+        match k {
+            "youpu_api_cpu" => v[k] = json!(x.parse::<f64>().ok()),
+            "youpu_api_pid" | "youpu_pool_idle" | "youpu_pool_size" | "youpu_inflight_now"
+            | "youpu_api_memory" | "youpu_api_uptime" => v[k] = json!(x.parse::<u64>().ok()),
+            _ => {}
         }
     }
     v["youpu_api_pid"].as_u64().map(|_| v)
@@ -160,6 +220,39 @@ fn live_sampling_expires_without_heartbeats() {
     assert_eq!(sampling_seconds(None), 30);
     assert_eq!(sampling_seconds(Some(Duration::from_secs(5))), 5);
     assert_eq!(sampling_seconds(Some(Duration::from_secs(12))), 30);
+}
+
+#[test]
+fn container_targets_stay_on_the_compose_network() {
+    let local = Endpoints::new(false);
+    assert_eq!(local.bind, std::net::Ipv4Addr::LOCALHOST);
+    assert_eq!(local.targets(30)[0]["targets"][0], "127.0.0.1:18767");
+    assert_eq!(local.targets(30)[1]["targets"][0], "127.0.0.1:18768");
+    assert_eq!(local.prometheus, "127.0.0.1:18790");
+    assert_eq!(local.alertmanager, "127.0.0.1:18793");
+    let network = Endpoints::new(true);
+    assert_eq!(network.bind, std::net::Ipv4Addr::UNSPECIFIED);
+    let targets = network.targets(5);
+    assert_eq!(targets[0]["targets"][0], "admin:18767");
+    assert_eq!(targets[1]["targets"][0], "api:18768");
+    assert_eq!(targets[1]["labels"]["__scrape_interval__"], "5s");
+    assert_eq!(network.prometheus, "prometheus:9090");
+    assert_eq!(network.alertmanager, "alertmanager:9093");
+}
+
+#[test]
+fn api_stats_are_parsed_from_the_other_pid_namespace() {
+    let raw = "youpu_api_pid 1\nyoupu_pool_size 4\nyoupu_api_cpu 0.75\nyoupu_api_memory 512\nyoupu_api_uptime 19\nunknown 1\n";
+    let v = parse_api(raw).unwrap();
+    assert_eq!(v["youpu_pool_size"], 4);
+    assert_eq!(v["youpu_api_cpu"], 0.75);
+    assert_eq!(v["youpu_api_memory"], 512);
+    assert_eq!(v["youpu_api_uptime"], 19);
+    assert!(v.get("unknown").is_none());
+    assert!(parse_api("youpu_api_memory 32").is_none());
+    let sample = json!({"api_cpu":0.75,"api_memory":512,"sample_time":10});
+    assert!(export(&sample, false).contains("youpu_api_cpu 0.75"));
+    assert_eq!(export(&sample, true), "youpu_sample_time 10\n");
 }
 
 #[tokio::test]
@@ -225,7 +318,11 @@ async fn collect(s: App, secret: String) {
             continue;
         }
         last_tick = Some(scheduled);
-        let (db, api, docker) = tokio::join!(database(&s.db), api(&s, &secret), containers());
+        let (db, api, docker) = tokio::join!(
+            database(&s.db),
+            api(&s, &secret),
+            containers(s.endpoints.container)
+        );
         let now = chrono::Utc::now().timestamp();
         let elapsed = prev.elapsed().as_secs_f64();
         prev = Instant::now();
@@ -264,14 +361,21 @@ async fn collect(s: App, secret: String) {
         }
         if let Some(pid) = v["api"]["youpu_api_pid"].as_u64() {
             api_ok = now;
-            let pid = sysinfo::Pid::from_u32(pid as u32);
-            sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-            if let Some(p) = sys.process(pid) {
-                if !cores.is_empty() {
-                    v["api_cpu"] = json!(p.cpu_usage() / cores.len() as f32);
+            if s.endpoints.container {
+                // 容器之间不共享 PID 命名空间，使用 API 自身上报的进程数据。
+                for name in ["api_cpu", "api_memory", "api_uptime"] {
+                    v[name] = v["api"][format!("youpu_{name}")].take();
                 }
-                v["api_memory"] = json!(p.memory());
-                v["api_uptime"] = json!(p.run_time());
+            } else {
+                let pid = sysinfo::Pid::from_u32(pid as u32);
+                sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+                if let Some(p) = sys.process(pid) {
+                    if !cores.is_empty() {
+                        v["api_cpu"] = json!(p.cpu_usage() / cores.len() as f32);
+                    }
+                    v["api_memory"] = json!(p.memory());
+                    v["api_uptime"] = json!(p.run_time());
+                }
             }
         }
         if let Some(obj) = v["api"].as_object_mut() {
@@ -320,15 +424,17 @@ pub async fn history(s: &Service, range: &str) -> Result<Value> {
     };
     let end = chrono::Utc::now().timestamp();
     let step = (span / 360).max(5);
-    let series=query(s,"http://127.0.0.1:18790/api/v1/query_range",&[
+    let url = format!("http://{}/api/v1/query", s.endpoints.prometheus);
+    let series=query(s,&format!("{url}_range"),&[
  ("query",r#"{__name__=~"youpu_(cpu|memory|disk|rx|tx|read|write|failed|wait|connections|api_cpu|api_memory|inflight_now)|youpu:(qps|p50|p95|p99|avg|error_percent)"}"#.into()),
  ("start",(end-span).to_string()),("end",end.to_string()),("step",step.to_string())]).await?;
-    let stats=query(s,"http://127.0.0.1:18790/api/v1/query",&[("query",format!(r#"sum by(status)(increase(youpu_http_total[{span}s])) or topk(10,sum by(route)(increase(youpu_http_seconds_sum[{span}s])) / sum by(route)(increase(youpu_http_seconds_count[{span}s])))"#))]).await?;
+    let stats=query(s,&url,&[("query",format!(r#"sum by(status)(increase(youpu_http_total[{span}s])) or topk(10,sum by(route)(increase(youpu_http_seconds_sum[{span}s])) / sum by(route)(increase(youpu_http_seconds_count[{span}s])))"#))]).await?;
     Ok(json!({"series":series["data"]["result"],"stats":stats["data"]["result"]}))
 }
 // 数据库短时中断期间，保持只读告警并暂存新事件，重连后补写。
 async fn sync_alerts(s: &Service, pending: &mut HashMap<String, Value>) -> Result<()> {
-    let list = query(s, "http://127.0.0.1:18793/api/v2/alerts", &[]).await?;
+    let url = format!("http://{}/api/v2/alerts", s.endpoints.alertmanager);
+    let list = query(s, &url, &[]).await?;
     let mut active = vec![];
     for item in list.as_array().ok_or(UNAVAILABLE)? {
         let k = field(&item["labels"], "alertname")?;
@@ -354,7 +460,10 @@ async fn sync_alerts(s: &Service, pending: &mut HashMap<String, Value>) -> Resul
     Ok(())
 }
 pub async fn start(s: App, secret: String) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:18767").await?;
+    if s.endpoints.container && secret.len() < 32 {
+        return Err(std::io::Error::other("missing metrics token"));
+    }
+    let listener = tokio::net::TcpListener::bind((s.endpoints.bind, 18767)).await?;
     tokio::spawn(collect(s.clone(), secret.clone()));
     let db = s.db.clone();
     tokio::spawn(async move {
@@ -378,25 +487,79 @@ pub async fn start(s: App, secret: String) -> std::io::Result<()> {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
-    let discovery = s.clone();
-    let server = Router::new()
-        .route("/metrics", get(move || async move { export(&*s.samples.read().await) }))
-        .route("/targets", get(move || async move {
-            let period = format!("{}s", cadence(&discovery).await);
-            Json(json!([
-                {"targets":["127.0.0.1:18767"],"labels":{"job":"host","__scrape_interval__":period}},
-                {"targets":["127.0.0.1:18768"],"labels":{"job":"api","__scrape_interval__":period}}
-            ]))
-        }))
-        .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
-            let allowed = req.headers().get("authorization").and_then(|x| x.to_str().ok()) == Some(&format!("Bearer {secret}"));
-            async move {
-                if !allowed { return Err(Code::FORBIDDEN); }
-                Ok(next.run(req).await)
-            }
-        }));
+    let server = monitoring_routes(s, secret);
     tokio::spawn(async move {
         let _ = axum::serve(listener, server).await;
     });
     Ok(())
+}
+
+fn monitoring_routes(s: App, secret: String) -> Router {
+    let discovery = s.clone();
+    Router::new()
+        .route(
+            "/metrics",
+            get(move || async move { export(&*s.samples.read().await, s.endpoints.container) }),
+        )
+        .route(
+            "/targets",
+            get(
+                move || async move { Json(discovery.endpoints.targets(cadence(&discovery).await)) },
+            ),
+        )
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let allowed = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|x| x.to_str().ok())
+                    == Some(&format!("Bearer {secret}"));
+                async move {
+                    if !allowed {
+                        return Err(Code::FORBIDDEN);
+                    }
+                    Ok(next.run(req).await)
+                }
+            },
+        ))
+}
+
+#[tokio::test]
+async fn compose_discovery_and_metrics_require_the_scrape_token() {
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let app = Arc::new(Service {
+        endpoints: Endpoints::new(true),
+        db: PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1/aihelper_test")
+            .unwrap(),
+        auth: Mutex::new(auth::Auth::default()),
+        key: [0; 32],
+        samples: RwLock::new(json!({"sample_time":42})),
+        last_view: RwLock::new(None),
+        alerts: RwLock::new(Value::Null),
+        http: http.clone(),
+        metrics_password: String::new(),
+    });
+    assert!(start(app.clone(), String::new()).await.is_err());
+    let secret = hex::encode(rand::random::<[u8; 32]>());
+    let routes = monitoring_routes(app, secret.clone());
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    for (path, expected) in [
+        ("metrics", "youpu_sample_time 42"),
+        ("targets", "api:18768"),
+    ] {
+        let url = format!("http://{addr}/{path}");
+        assert_eq!(
+            http.get(&url).send().await.unwrap().status(),
+            Code::FORBIDDEN
+        );
+        let response = http.get(&url).bearer_auth(&secret).send().await.unwrap();
+        assert_eq!(response.status(), Code::OK);
+        assert!(response.text().await.unwrap().contains(expected));
+    }
+    task.abort();
 }

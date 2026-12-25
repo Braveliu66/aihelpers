@@ -6,6 +6,7 @@ mod friendship;
 mod market;
 mod metrics;
 mod mobile;
+mod paired;
 mod school;
 mod shares;
 use sqlx::PgPool;
@@ -56,13 +57,20 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
 
 #[cfg(test)]
 fn api(db: PgPool) -> Router {
-    api_with_market(db.clone(), market::Market::offline(db))
+    api_with_market(
+        auth::Accounts::new(db.clone(), false),
+        market::Market::offline(db),
+        false,
+    )
 }
 
-fn api_with_market(db: PgPool, market: market::Market) -> Router {
-    let accounts = auth::Accounts::new(db);
-    Router::new()
-        .route("/api/v1/auth/register", post(auth::register))
+fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: bool) -> Router {
+    let routes = if paired {
+        Router::new().route("/api/v1/health", get(paired::health))
+    } else {
+        Router::new().route("/api/v1/auth/register", post(auth::register))
+    };
+    routes
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/refresh", post(auth::refresh))
         .route("/api/v1/auth/school-session", post(auth::school_session))
@@ -108,26 +116,51 @@ fn api_with_market(db: PgPool, market: market::Market) -> Router {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
-    init(&db).await?;
+    let usb = std::env::var("YOUPU_USB").as_deref() == Ok("1");
+    let container = std::env::var("YOUPU_CONTAINER").as_deref() == Ok("1");
     let probe = cfg!(debug_assertions)
-        && std::env::var("YOUPU_USB").as_deref() == Ok("1")
+        && usb
         && std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some()
         && std::env::var("YOUPU_SCHOOL_PROBE").as_deref() == Ok("1");
+    let public = paired::load(container, usb, probe, std::env::var_os("YOUPU_PUBLIC_DIR"))?;
+    let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+    init(&db).await?;
     let market = if probe {
         market::Market::offline(db.clone())
     } else {
         let market = market::Market::start(db.clone()).await?;
         friendship::start(market.clone());
         friendship::worker(db.clone());
-        metrics::start(db.clone()).await?;
+        metrics::start(db.clone(), container).await?;
         // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
         tokio::spawn(youpu_school::campus::run(db.clone()));
         // 管理端空教室账号和个人任务分别授权，调度器本身不授予任何采集权限。
         tokio::spawn(youpu_school::scheduler::run(db.clone()));
         market
     };
-    let usb = std::env::var("YOUPU_USB").as_deref() == Ok("1");
+    // 两个入口共享账号限流、会话、连接池和所有后台任务。
+    let accounts = auth::Accounts::new(db.clone(), usb || public.is_some());
+    if let Some((addr, tls)) = public {
+        let app = api_with_market(accounts.clone(), market.clone(), true);
+        let serve = axum_server::tls_rustls::bind_rustls(addr, tls).serve(app.into_make_service());
+        println!("Youpu mTLS https://{addr}");
+        if container {
+            return Ok(serve.await?);
+        }
+        tokio::try_join!(serve, serve_local(db, accounts, market, usb, probe))?;
+    } else {
+        serve_local(db, accounts, market, usb, probe).await?;
+    }
+    Ok(())
+}
+
+async fn serve_local(
+    db: PgPool,
+    accounts: auth::Accounts,
+    market: market::Market,
+    usb: bool,
+    probe: bool,
+) -> std::io::Result<()> {
     let dir = std::path::Path::new(if usb {
         ".local/demo-usb"
     } else {
@@ -135,13 +168,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let host: Ipv4Addr = std::fs::read_to_string(dir.join("public/host.txt"))?
         .trim()
-        .parse()?;
+        .parse()
+        .map_err(std::io::Error::other)?;
     if if usb {
         host != Ipv4Addr::LOCALHOST
     } else {
         !host.is_private()
     } {
-        return Err("Expected a private LAN IPv4 address".into());
+        return Err(std::io::Error::other("Expected a private LAN IPv4 address"));
     }
     let config =
         RustlsConfig::from_pem_file(dir.join("public/server.pem"), dir.join("key.pem")).await?;
@@ -158,7 +192,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = std::net::SocketAddr::from((host, port));
     println!("Youpu https://{addr}");
     axum_server::tls_rustls::bind_rustls(addr, config)
-        .serve(api_with_market(db, market).into_make_service())
-        .await?;
-    Ok(())
+        .serve(api_with_market(accounts, market, false).into_make_service())
+        .await
 }

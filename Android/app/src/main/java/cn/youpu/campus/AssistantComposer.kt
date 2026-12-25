@@ -25,6 +25,7 @@ internal fun ChatHeader(s: AssistantSession, busy: Boolean, back: () -> Unit, pa
         IconButton(back,Modifier.rotate(180f)) { Glyph(R.drawable.ic_chevron_right,"返回",colors.onSurface,23) }
         Text(if (s.current.isolated) "独立对话" else "奶蛙",Modifier.weight(1f),
             color = colors.onSurface,fontWeight = FontWeight.SemiBold,fontSize = 19.sp)
+        if (!s.current.isolated) TextButton({ page("hub") },enabled = !busy) { Text("助手") }
         IconButton({ page("history") },enabled = !busy) { Glyph(R.drawable.ic_messages_square,"历史对话",colors.onSurface,21) }
         TextButton({ s.select(ChatThread(false)) },enabled = !busy) {
             Glyph(R.drawable.ic_plus,null,colors.onSurface,18)
