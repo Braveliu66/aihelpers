@@ -41,6 +41,11 @@ internal class ExperienceStore(private val app: Application, private val owner: 
     suspend fun post(body: JSONObject) = session.request(owner, "experiences", "POST", body)
     suspend fun detail(id: String, draft: Boolean = false) =
         get("?id=$id" + if (draft) "&mine=draft" else "").getJSONArray("items").getJSONObject(0)
+    suspend fun picture(id: String) = session.picture(owner, "experiences/photos/$id", false) {
+        val jpeg = image(id, false)
+        withContext(Dispatchers.Default) { decodeSharePhoto(jpeg, false) }
+    }
+
     suspend fun image(id: String, local: Boolean) =
         (if (local) requireNotNull(photo(id).load()) else get("/photos/$id")).getString("jpeg")
 

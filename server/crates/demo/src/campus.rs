@@ -14,19 +14,27 @@ use youpu_school::campus::Channel;
 const INVALID: StatusCode = StatusCode::BAD_REQUEST;
 const DB: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 
-const AUTH: &str = "EXISTS(SELECT FROM app_session WHERE digest=$1 AND expires_at>now())
-        OR EXISTS(SELECT FROM school_identity WHERE id=$2 AND active AND school='hitwh')";
-
+// Direct accounts can precede the first schedule sync. A later revocation or
+// reassignment overrides that verification. Marketplace trial grants never apply.
 async fn authorize(state: &Accounts, h: &HeaderMap) -> Result<(), StatusCode> {
     let key = bearer(h)?;
     let school = mobile::schedule_owner(state, &key);
-    let allowed: bool = sqlx::query_scalar(&format!("SELECT {AUTH}"))
-        .bind(key)
-        .bind(school)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|_| DB)?;
-    allowed.then_some(()).ok_or(StatusCode::UNAUTHORIZED)
+    let allowed: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM academic.verification_subject v WHERE v.account=a.id)
+         FROM app_session s JOIN app_account a ON a.id=s.account_id
+         WHERE s.digest=$1 AND s.expires_at>now() AND NOT a.disabled
+         UNION ALL SELECT active AND school='hitwh' FROM school_identity WHERE id=$2",
+    )
+    .bind(key)
+    .bind(school)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| DB)?;
+    match allowed {
+        Some(true) => Ok(()),
+        Some(false) => Err(StatusCode::FORBIDDEN),
+        None => Err(StatusCode::UNAUTHORIZED),
+    }
 }
 
 pub async fn sources(State(s): State<Accounts>, h: HeaderMap) -> Reply {
@@ -141,8 +149,7 @@ async fn list(
     f: Filter,
     versions: bool,
 ) -> Result<Response, StatusCode> {
-    let key = bearer(&h)?;
-    let school = mobile::schedule_owner(&s, &key);
+    authorize(&s, &h).await?;
     let limit = f.limit.unwrap_or(20);
     let from = f.from.as_deref().map(day).transpose()?;
     let to = f.to.as_deref().map(day).transpose()?;
@@ -175,31 +182,28 @@ async fn list(
     // 两项独立判定。没有可判断的值时 bool_or 返回 NULL，按匹配处理。
     let sql=format!("WITH page AS MATERIALIZED (
         SELECT * FROM campus.feed_visible WHERE school='hitwh'
-        AND ($3::text IS NULL OR channel=$3)
-        AND ($4::text IS NULL OR strpos(lower(concat_ws(' ',title,publisher,facts->>'positions',facts->>'jobCategories',facts->>'majors')),lower($4))>0)
-        AND ($5::text IS NULL OR strpos(lower(publisher),lower($5))>0)
-        AND ($6::text IS NULL OR published::date >= $6::text::date)
-        AND ($7::text IS NULL OR published::date <= $7::text::date)
-        AND ($8::text IS NULL OR (published,id)<(SELECT published,id FROM campus.feed_visible WHERE id=$8::text::uuid))
-        AND ($10::text IS NULL OR site=$10)
-        AND (NOT $11 OR site<>'employment' OR active_until IS NULL OR active_until>now() AT TIME ZONE 'Asia/Shanghai')
-        AND ($12::text IS NULL OR site<>'employment' OR COALESCE((
-            SELECT bool_or(btrim(d)=$12 OR d ~ '不限|不限制|无要求')
+        AND ($1::text IS NULL OR channel=$1)
+        AND ($2::text IS NULL OR strpos(lower(concat_ws(' ',title,publisher,facts->>'positions',facts->>'jobCategories',facts->>'majors')),lower($2))>0)
+        AND ($3::text IS NULL OR strpos(lower(publisher),lower($3))>0)
+        AND ($4::text IS NULL OR published::date >= $4::text::date)
+        AND ($5::text IS NULL OR published::date <= $5::text::date)
+        AND ($6::text IS NULL OR (published,id)<(SELECT published,id FROM campus.feed_visible WHERE id=$6::text::uuid))
+        AND ($8::text IS NULL OR site=$8)
+        AND (NOT $9 OR site<>'employment' OR active_until IS NULL OR active_until>now() AT TIME ZONE 'Asia/Shanghai')
+        AND ($10::text IS NULL OR site<>'employment' OR COALESCE((
+            SELECT bool_or(btrim(d)=$10 OR d ~ '不限|不限制|无要求')
             FROM jsonb_array_elements_text(jsonb_path_query_array(facts,'$.degrees[*]')) AS t(d)
             WHERE btrim(d) NOT IN ('','-','未知','未注明','暂无')),true))
-        AND ($13::text IS NULL OR site<>'employment' OR COALESCE((
-            SELECT bool_or(strpos(lower(m),lower($13))>0 OR m ~ '不限|不限制|无要求')
+        AND ($11::text IS NULL OR site<>'employment' OR COALESCE((
+            SELECT bool_or(strpos(lower(m),lower($11))>0 OR m ~ '不限|不限制|无要求')
             FROM jsonb_array_elements_text(jsonb_path_query_array(facts,'$.majors[*]')) AS t(m)
             WHERE btrim(m) NOT IN ('','-','未知','未注明','暂无')),true))
-        ORDER BY published DESC,id DESC LIMIT ($9::bigint+1))
+        ORDER BY published DESC,id DESC LIMIT ($7::bigint+1))
         SELECT json_build_object('items',coalesce(json_agg({fields} ORDER BY published DESC,id DESC),'[]'),
-        'nextCursor',CASE WHEN (SELECT count(*) FROM page)>$9 THEN
-        (SELECT id FROM page ORDER BY published DESC,id DESC OFFSET ($9-1) LIMIT 1) END)::text
-        FROM (SELECT * FROM page ORDER BY published DESC,id DESC LIMIT $9) selected
-        HAVING {AUTH}");
-    let raw: Option<String> = sqlx::query_scalar(&sql)
-        .bind(key)
-        .bind(school)
+        'nextCursor',CASE WHEN (SELECT count(*) FROM page)>$7 THEN
+        (SELECT id FROM page ORDER BY published DESC,id DESC OFFSET ($7-1) LIMIT 1) END)::text
+        FROM (SELECT * FROM page ORDER BY published DESC,id DESC LIMIT $7) selected");
+    let raw: String = sqlx::query_scalar(&sql)
         .bind(f.channel)
         .bind(f.q)
         .bind(f.publisher)
@@ -211,10 +215,10 @@ async fn list(
         .bind(f.active_only)
         .bind(f.degree.as_deref().map(str::trim))
         .bind(f.major.as_deref().map(str::trim))
-        .fetch_optional(&s.db)
+        .fetch_one(&s.db)
         .await
         .map_err(|_| DB)?;
-    Ok(response(raw.ok_or(StatusCode::UNAUTHORIZED)?))
+    Ok(response(raw))
 }
 
 pub async fn article(
@@ -222,22 +226,16 @@ pub async fn article(
     h: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, StatusCode> {
-    let key = bearer(&h)?;
-    let school = mobile::schedule_owner(&s, &key);
+    authorize(&s, &h).await?;
     let id = uuid::Uuid::parse_str(&id).map_err(|_| INVALID)?;
-    let (allowed, row): (bool, Option<String>) = sqlx::query_as(&format!(
-        "SELECT ({AUTH}), (SELECT ({ARTICLE}::jsonb || jsonb_build_object('body',
+    let row: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT (SELECT ({ARTICLE}::jsonb || jsonb_build_object('body',
          (SELECT a.body FROM campus.feed_article a WHERE a.id=v.id)))::text
-         FROM campus.feed_visible v WHERE v.id=$3::text::uuid)"
+         FROM campus.feed_visible v WHERE v.school='hitwh' AND v.id=$1::text::uuid)"
     ))
-    .bind(key)
-    .bind(school)
     .bind(id.to_string())
     .fetch_one(&s.db)
     .await
     .map_err(|_| DB)?;
-    if !allowed {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
     Ok(response(row.ok_or(StatusCode::NOT_FOUND)?))
 }

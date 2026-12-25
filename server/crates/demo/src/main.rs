@@ -25,15 +25,74 @@ use axum::{
 use axum_server::tls_rustls::RustlsConfig;
 use std::{net::Ipv4Addr, time::Instant};
 
+// Only finite JSON reads participate. Always run the handler (including its
+// visibility checks) before comparing the exact representation for this viewer.
+async fn conditional_content(request: Request, next: Next) -> Response {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Method, StatusCode, header},
+        response::IntoResponse,
+    };
+    use sha2::{Digest, Sha256};
+    let path = request.uri().path();
+    if request.method() != Method::GET
+        || !(path.starts_with("/api/v1/campus/")
+            || matches!(
+                path,
+                "/api/v1/market/items"
+                    | "/api/v1/shares"
+                    | "/api/v1/experiences"
+                    | "/api/v1/experiences/me"
+            )
+            || (path.starts_with("/api/v1/shares/") && path.matches('/').count() == 4))
+    {
+        return next.run(request).await;
+    }
+    let previous = request.headers().get(header::IF_NONE_MATCH).cloned();
+    let response = next.run(request).await;
+    if response.status() != StatusCode::OK {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, usize::MAX).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let tag = format!(r#""{:x}""#, Sha256::digest(&bytes));
+    parts.headers.insert(header::ETAG, tag.parse().unwrap());
+    if previous
+        .as_ref()
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|s| {
+            s.split(',')
+                .map(str::trim)
+                .any(|t| t == "*" || t.trim_start_matches("W/") == tag)
+        })
+    {
+        parts.status = StatusCode::NOT_MODIFIED;
+        parts.headers.remove(header::CONTENT_LENGTH);
+        return Response::from_parts(parts, Body::empty());
+    }
+    Response::from_parts(parts, Body::from(bytes))
+}
+
 async fn monitor(request: Request, next: Next) -> Response {
     let start = Instant::now();
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().cloned();
     let _guard = metrics::inflight();
     let mut response = next.run(request).await;
+    let policy = if response.headers().contains_key("etag") {
+        response.headers_mut().append(
+            "vary",
+            axum::http::HeaderValue::from_static("Authorization"),
+        );
+        "private, no-cache, must-revalidate"
+    } else {
+        "no-store"
+    };
     response.headers_mut().insert(
         "cache-control",
-        axum::http::HeaderValue::from_static("no-store"),
+        axum::http::HeaderValue::from_static(policy),
     );
     if let Some(route) = route {
         metrics::record(route.as_str(), response.status(), start.elapsed());
@@ -111,6 +170,7 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
         .with_state(accounts)
         .merge(friendship::routes(market.clone()))
         .merge(market.routes())
+        .layer(middleware::from_fn(conditional_content))
         .layer(middleware::from_fn(monitor))
 }
 

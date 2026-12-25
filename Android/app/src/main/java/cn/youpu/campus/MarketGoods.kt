@@ -62,11 +62,11 @@ internal fun MarketPhoto(market: MarketState, id: String, present: Boolean, modi
     val image by produceState<Bitmap?>(null, id, present, draft, retry) {
         value = null
         if (present) try {
-            val data = draft ?: market.photo(id)
-            value = withContext(Dispatchers.Default) {
+            suspend fun decode(data: ByteArray) = withContext(Dispatchers.Default) {
                 val opts = BitmapFactory.Options().apply { inSampleSize = if (full) 1 else 2 }
                 requireNotNull(BitmapFactory.decodeByteArray(data, 0, data.size, opts))
             }
+            value = if (draft != null) decode(draft) else market.picture(id, full, ::decode)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

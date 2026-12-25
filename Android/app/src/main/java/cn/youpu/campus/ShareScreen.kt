@@ -39,7 +39,7 @@ internal fun ShareScreen(model: CampusModel, reader: String, close: () -> Unit) 
             denied != null -> close()
             editing -> board.draft = null
             selected != null -> { board.selected = null; board.post = null }
-            mine -> board.mine = ""
+            mine -> { board.mine = ""; board.page.reset() }
             else -> close()
         }
     }
@@ -58,7 +58,7 @@ internal fun ShareScreen(model: CampusModel, reader: String, close: () -> Unit) 
             Text(title, Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             if (denied == null && selected == null && !editing && !mine) {
                 TextButton({ search = true }) { Text("搜索") }
-                TextButton({ board.mine = "posts" }) { Text("我的") }
+                TextButton({ board.mine = "posts"; board.page.reset() }) { Text("我的") }
             }
         }
         if (board.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -73,6 +73,7 @@ internal fun ShareScreen(model: CampusModel, reader: String, close: () -> Unit) 
                     val p = board.page
                     ShareTabs(if (mine) shareMine else shareTabs, if (mine) board.mine else board.tab) {
                         if (mine) board.mine = it else board.tab = it
+                        if (board.page !== p) board.page.reset()
                     }
                     key(p) {
                         if (!mine) ShareFilters(p)

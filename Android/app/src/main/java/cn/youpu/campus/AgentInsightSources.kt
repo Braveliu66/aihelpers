@@ -192,7 +192,7 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
     }
     // 待办更改或教务缓存到达时，复用同一页面已核对的公共信息。
     val stamp = Instant.now()
-    if (cache.revision == state.revision && stamp < cache.until) {
+    if (cache.revision == state.revision && stamp < cache.until && publicFeeds.keys.none { state.include(it) }) {
         facts += cache.articles.values.flatten().filter { it.expires == null || it.expires > stamp }
         warnings += cache.warnings
     } else {

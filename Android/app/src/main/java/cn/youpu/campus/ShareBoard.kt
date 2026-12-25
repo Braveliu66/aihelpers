@@ -2,7 +2,6 @@ package cn.youpu.campus
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.util.LruCache
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
@@ -48,9 +47,6 @@ private fun message(e: Exception): String {
 
 internal class ShareBoard(app: Application, private val owner: String, private val scope: CoroutineScope) {
     private val session = DeviceSession(app)
-    private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
-    }
     private val pages = shareTabs.keys.associateWith { SharePage(tab = it) } +
         shareMine.keys.associateWith { SharePage(mine = it) }
     var tab by mutableStateOf("goods")
@@ -69,7 +65,6 @@ internal class ShareBoard(app: Application, private val owner: String, private v
         } catch (e: ApiError) {
             if (e.status == 401 || e.status == 403) {
                 denied = if (e.status == 403) "好物分享仅限本校同学，请先关联学校身份。" else "请重新登录有谱。"
-                thumbnails.evictAll()
                 pages.values.forEach { it.reset() }
                 post = null
                 draft = null
@@ -81,12 +76,11 @@ internal class ShareBoard(app: Application, private val owner: String, private v
     }
 
     suspend fun photo(id: String, thumb: Boolean): Bitmap {
-        val upload = id.length > 36
-        if (!upload && thumb) thumbnails.get(id)?.let { return it }
-        val jpeg = if (upload) id else request("shares/photos/$id").getString("jpeg")
-        val bitmap = withContext(Dispatchers.Default) { decodeSharePhoto(jpeg, thumb) }
-        if (!upload && thumb) thumbnails.put(id, bitmap)
-        return bitmap
+        suspend fun decode(): Bitmap {
+            val jpeg = if (id.length > 36) id else request("shares/photos/$id").getString("jpeg")
+            return withContext(Dispatchers.Default) { decodeSharePhoto(jpeg, thumb) }
+        }
+        return if (id.length > 36) decode() else session.picture(owner, "shares/photos/$id", thumb) { decode() }
     }
 
     fun fetch(p: SharePage) {

@@ -81,8 +81,17 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         get() = if (preview) previewOwner else account?.owner
     internal val readStore = ReadStore(app)
 
-    internal suspend fun feed(path: String) =
-        sessions.request(reader ?: throw ApiError(401), "campus/$path")
+    internal var campusDenied by mutableStateOf(false)
+
+    internal suspend fun feed(path: String): org.json.JSONObject {
+        val owner = reader ?: throw ApiError(401)
+        try {
+            return sessions.request(owner, "campus/$path")
+        } catch (e: ApiError) {
+            if (e.status == 403 && reader == owner) campusDenied = true
+            throw e
+        }
+    }
 
     override fun onCleared() {
         closeJournal()
@@ -295,6 +304,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 if (e.status == 403) {
                     file.forget()
                     academics.clear(owner)
+                    ContentCache.clear(getApplication(), owner)
                     needsSchoolExchange = true
                     stage = "schedule_failed"
                     error = "当前课表访问已失效，请重新验证教务身份。"

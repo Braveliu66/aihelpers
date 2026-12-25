@@ -75,20 +75,15 @@ async fn login_is_scoped_revocable_and_expires() {
     let first = call(&db, "auth/register", creds.clone(), "", 200).await;
     let token = first["token"].as_str().unwrap();
     call(&db, "campus/articles", None, "", 401).await;
-    let sources = call(&db, "campus/sources", None, token, 200).await;
-    assert_eq!(sources["items"].as_array().unwrap().len(), 8);
-    assert!(
-        sources["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|v| v["state"] == "disabled")
-    );
-    call(&db, "campus/articles?channel=unknown", None, token, 400).await;
-    call(&db, "campus/articles?from=2026-02-30", None, token, 400).await;
-    call(&db, "campus/articles?limit=101", None, token, 400).await;
-    call(&db, "campus/articles?cursor=bad", None, token, 400).await;
-    check_feed(&db, token).await;
+    for path in [
+        "sources",
+        "job-options",
+        "articles",
+        "article-versions",
+        "articles/31000000-0000-4000-8000-000000000000",
+    ] {
+        call(&db, &format!("campus/{path}"), None, token, 403).await;
+    }
     call(&db, "auth/register", creds.clone(), "", 409).await;
     call(
         &db,
@@ -134,6 +129,14 @@ async fn login_is_scoped_revocable_and_expires() {
         .fetch_one(&db)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO sharing.temporary_access(account_id,school,expires_at) VALUES($1,'hitwh',now()+interval '1 hour')")
+        .bind(owner).execute(&db).await.unwrap();
+    call(&db, "campus/sources", None, token, 403).await;
+    // A verified direct account can read before the first schedule sync.
+    let direct = second["token"].as_str().unwrap();
+    sqlx::query("UPDATE app_account SET school_subject=sha256(convert_to('hitwh:isolated','UTF8')) WHERE username='two'")
+        .execute(&db).await.unwrap();
+    call(&db, "campus/sources", None, direct, 200).await;
     let id = youpu_school::sync::bind(
         &db,
         "31000000-0000-4000-8000-000000000000",
@@ -142,6 +145,24 @@ async fn login_is_scoped_revocable_and_expires() {
     )
     .await
     .unwrap();
+    call(&db, "campus/sources", None, direct, 403).await;
+    let sources = call(&db, "campus/sources", None, token, 200).await;
+    assert_eq!(sources["items"].as_array().unwrap().len(), 8);
+    assert!(
+        sources["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["state"] == "disabled")
+    );
+    call(&db, "campus/articles?channel=unknown", None, token, 400).await;
+    call(&db, "campus/articles?from=2026-02-30", None, token, 400).await;
+    call(&db, "campus/articles?limit=101", None, token, 400).await;
+    call(&db, "campus/articles?cursor=bad", None, token, 400).await;
+    let tag = conditional(&db, token, None, 200).await.unwrap();
+    conditional(&db, token, Some(&tag), 304).await;
+    check_feed(&db, token).await;
+    conditional(&db, token, Some(&tag), 200).await;
     assert_eq!(
         call(&db, "school/profile", None, token, 200).await,
         json!([])
@@ -251,7 +272,9 @@ async fn login_is_scoped_revocable_and_expires() {
         .await
         .unwrap();
     call(&db, "school/profile", None, token, 403).await;
+    conditional(&db, token, Some(&tag), 403).await;
     call(&db, "auth/logout", Some(json!({})), token, 200).await;
+    conditional(&db, token, Some(&tag), 401).await;
     call(&db, "me", None, token, 401).await;
     let new = call(&db, "auth/login", creds, "", 200).await;
     assert_ne!(first["token"], new["token"]);
@@ -506,4 +529,27 @@ async fn check_feed(db: &PgPool, token: &str) {
 async fn friendship_rejects_unauthenticated_requests() {
     let db = PgPool::connect_lazy("postgres://localhost/aihelper_test").unwrap();
     call(&db, "friendship/status", None, "", 401).await;
+}
+
+async fn conditional(db: &PgPool, token: &str, tag: Option<&str>, status: u16) -> Option<String> {
+    let mut request = Request::builder()
+        .uri("/api/v1/campus/sources")
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(tag) = tag {
+        request = request.header("if-none-match", tag);
+    }
+    let resp = api(db.clone())
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), status);
+    let result = resp
+        .headers()
+        .get("etag")
+        .map(|v| v.to_str().unwrap().to_owned());
+    if status == 304 {
+        assert_eq!(result.as_deref(), tag);
+        assert!(to_bytes(resp.into_body(), 0).await.unwrap().is_empty());
+    }
+    result
 }

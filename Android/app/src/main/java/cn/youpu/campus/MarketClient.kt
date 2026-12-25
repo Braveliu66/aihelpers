@@ -114,7 +114,10 @@ internal class MarketState(
             "market/$path", if (body == null) "GET" else "POST", body)
     }
 
-    suspend fun photo(id: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun picture(id: String, full: Boolean, decode: suspend (ByteArray) -> android.graphics.Bitmap) =
+        sessions.picture(requireNotNull(owner), "market/photo/$id", !full) { decode(photo(id)) }
+
+    private suspend fun photo(id: String): ByteArray = withContext(Dispatchers.IO) {
         Base64.getDecoder().decode(request("photo/${UUID.fromString(id)}").getString("jpeg"))
     }
 
@@ -150,6 +153,10 @@ internal class MarketState(
             val saved = withContext(Dispatchers.IO) { missing.associateWith { archive.load(it) } }
             messages = messages + saved
         }
+        if (me?.student == true && !person.student) {
+            items = emptyList()
+            ContentCache.clear(app, requireNotNull(owner), "market")
+        }
         me = person
         threads = chats
         relations = rules
@@ -184,19 +191,25 @@ internal class MarketState(
         return marketError(e)
     }
 
+    private var retryListings = false
+
     private suspend fun reload(listings: Boolean) {
         val previous = scope
         try {
             inbox()
         } catch (e: Exception) {
+            if (listings) retryListings = true
             syncError = failed(e)
             return
         }
         // 中转库暂不可用时，已授权的商品列表仍可查看。
         var issue = ""
-        if (listings || previous != scope) try {
+        if (listings || retryListings || previous != scope) try {
             items = list(scope)
+            retryListings = false
         } catch (e: Exception) {
+            retryListings = true
+            if (e is ApiError && e.status == 403) items = emptyList()
             issue = failed(e)
         }
         if (me != null) try {
@@ -218,7 +231,7 @@ internal class MarketState(
             lock.withLock {
                 val initial = round == 0
                 try {
-                    reload(round++ % 5 == 0 || syncError.isNotEmpty())
+                    reload(round++ % 5 == 0)
                 } finally {
                     if (initial) busy = false
                 }
