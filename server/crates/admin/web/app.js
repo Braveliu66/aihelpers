@@ -154,9 +154,10 @@ function listing(){
  let controls='',content=''
  if(page==='experiences'){
     controls=filter('status',{'':'待审核',reports:'待处理举报'})
-    content=table('类型|标题|范围|提交时间|处理',items.map(x=>[
-        pill(x.kind==='help'?'求助':'经验'),esc(x.title),esc(x.colleges.join('、')||'全校'),stamp(x.created),
-        button(x.reason?'处理举报':'审核','moderate',x.id)]))
+    content=table('处理|标题与内容|类型|范围|提交时间',items.map(x=>[
+        button(x.reason?'查看并处理':'查看并审核','moderate',x.id),
+        '<div class="review-copy"><strong>'+esc(x.title)+'</strong><div>'+esc(x.body)+'</div></div>',
+        pill(x.kind==='help'?'求助':'经验'),esc(x.colleges.join('、')||'全校'),stamp(x.created)]))
  }else if(page==='alerts'){
     controls=filter('status',{'':'全部状态',active:'活动中',resolved:'已恢复'})+filter('q',{'':'所有告警',...rules})
     content=table('级别|告警|开始时间|恢复时间|处理状态|操作',items.map(a=>[severity(a),a.id?btn(esc(rules[a.key]||a.key),'detail',a.id):esc(rules[a.key]||a.key),stamp(a.started),a.resolved?stamp(a.resolved):'—',a.resolved?pill('已恢复'):Date.parse(a.muted_until)>Date.now()?pill('已静默','gray'):a.confirmed?pill('已确认','blue'):pill('待处理','orange'),a.resolved||!a.id?'—':btn('确认','confirm',a.id)+btn('静默 1 小时','mute',a.id)]))
@@ -241,7 +242,18 @@ function confirmAction(title,desc,path,body,fields=''){
     await api(path,{...body,...data})
  })
 }
-const friendship=friendshipAdmin({esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api})
+function reviewModal(title,body,path,id,report=false){
+ const choices=report?{'':'请选择操作',hide:'隐藏被举报内容',dismiss:'驳回举报'}:{'':'请选择操作',approve:'通过审核',return:'退回修改'}
+ const label=report?'处理说明':path==='friendship'?'操作原因（通过时选填，请勿填写私人内容）':'处理说明（通过时选填，退回时作者可见）'
+ modal(title,body+select('action',choices)+input('reason',label,'text','maxlength="150"'),data=>{
+    if(!data.action)throw Error('请选择操作')
+    if(data.action==='approve'&&!data.reason.trim())data.reason='审核通过'
+    return api(path,{id,...data})
+ })
+ const action=dlg.querySelector('[name=action]')
+ action.onchange=()=>{dlg.querySelector('[name=reason]').required=action.value!=='approve'}
+}
+const friendship=friendshipAdmin({reviewModal,esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api})
 async function action(a,k){
  if(a.startsWith('friend-'))return friendship.action(a.slice(7),k)
  const id=Number(k),row=items.find(x=>x.id===id),s=sources.find(x=>x.channel===k)
@@ -260,15 +272,11 @@ async function action(a,k){
     const status=filters.status||''
     const x=(await api('experiences?'+new URLSearchParams({id:k,status}))).items[0]
     if(!x)throw Error('该记录已处理，请刷新')
-    const choices=x.reason?{'':'请选择操作',hide:'隐藏被举报内容',dismiss:'驳回举报'}:{'':'请选择操作',approve:'通过审核',return:'退回修改'}
-    modal(x.title,pairs({'栏目':x.kind==='help'?'求助':'经验','分类':x.categories.join('、'),'范围':x.colleges.join('、')||'全校'})+
+    reviewModal(x.title,pairs({'栏目':x.kind==='help'?'求助':'经验','分类':x.categories.join('、'),'范围':x.colleges.join('、')||'全校'})+
         (x.reason?'<p class="warn">'+(x.reply?'发言':'主帖')+'被举报 · '+esc(x.reason)+'</p>':'')+
-        '<p style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(x.body)+'</p>'+
-        (x.photos||[]).map(j=>'<img style="max-width:100%" alt="投稿配图" src="data:image/jpeg;base64,'+esc(j)+'">').join('')+
-        select('action',choices)+input('reason','处理说明（退回时作者可见）','text','maxlength="150"'),async data=>{
-            if(!data.action)throw Error('请选择操作')
-            await api('experiences',{id:k,...data})
-        })
+        '<div class="body review-body">'+esc(x.body)+'</div>'+
+        (x.photos||[]).map(j=>'<img class="review-photo" alt="投稿配图" src="data:image/jpeg;base64,'+esc(j)+'">').join(''),
+        'experiences',k,!!x.reason)
     break
  }
  case 'theme':localStorage.theme=document.body.dataset.theme=document.body.dataset.theme==='dark'?'light':'dark';await load();break

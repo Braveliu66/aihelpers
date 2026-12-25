@@ -97,6 +97,11 @@ dialog{width:min(92vw,560px);max-height:88vh;color:inherit;padding:26px}
 dialog::backdrop{background:#0d302b61;backdrop-filter:blur(4px)}
 dialog img{width:220px;display:block;margin:0 auto}
 dialog button[data-a=close]{font-size:23px}
+.review-copy{min-width:14em;max-width:38em;white-space:normal;overflow-wrap:anywhere}
+.review-copy div{margin-top:4px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.review-body{margin:16px 0;font-size:16px;line-height:1.75}
+dialog img.review-photo{width:auto;max-width:100%;margin-bottom:12px}
+dialog h3{overflow-wrap:anywhere}
 .body{white-space:pre-wrap;overflow-wrap:anywhere}
 label{display:block;margin-bottom:16px}
 label input{display:block;width:100%;margin-top:6px;padding:10px 13px}
