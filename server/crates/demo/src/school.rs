@@ -65,7 +65,7 @@ pub async fn authorize_verification(
             (None, None) => {}
             (Some(student), Some(key))
                 if direct
-                    && state.usb
+                    && state.allow_mobile_login
                     && (4..=32).contains(&student.len())
                     && student.bytes().all(|b| b.is_ascii_digit())
                     && key.len() == 64

@@ -16,8 +16,30 @@ import javax.net.ssl.SSLException
 
 private const val LOCAL_ACADEMICS = "暂时无法联网，正在显示本机保存的教务资料。"
 
+internal fun loginProgress(step: String) = when (step) {
+    "browser" -> "正在启动教务浏览器"
+    "homepage" -> "正在校区官网查找数据库 VPN"
+    "vpn" -> "正在等待统一认证页面打开"
+    "form" -> "正在检查校方登录框"
+    "submitted" -> "正在等待校方验证结果"
+    else -> "正在连接教务服务"
+}
+
+internal fun schoolLoginFailure(reason: String): String? = when (reason) {
+    "login_form_unavailable" -> "校方登录页异常，已清除本次登录的 Cookie，请重新登录。"
+    "cookie_clear_failed" -> "未能清除本次登录的 Cookie，已停止验证。请检查电脑上的教务浏览器后重新登录。"
+    "browser_closed" -> "校方登录窗口已关闭，请重新登录。"
+    "login_page_timeout" -> "数据库 VPN 未能打开统一认证页，请稍后重新登录。"
+    "login_controls_timeout" -> "认证页已打开，但未找到可用的登录控件，请重新登录。"
+    "school_proxy_error" -> "电脑浏览器的代理连接失败，请检查代理后重新登录。"
+    "school_network_timeout" -> "电脑连接校方网站超时，请稍后重新登录。"
+    "school_tls_error" -> "校方网站的安全连接异常，已停止登录。请确认连接安全后重新登录。"
+    "school_dns_error" -> "电脑无法解析校方域名，请检查网络后重新登录。"
+    else -> null
+}
+
 class CampusModel(app: Application) : AndroidViewModel(app) {
-    private val api = CampusApi(app.assets)
+    private val api = CampusApi(app)
     private val vault = SchoolVault(app)
     private var pending: SchoolLogin? = null
     private var submitted = false
@@ -67,6 +89,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         readStore.close()
         super.onCleared()
     }
+    var loginStep by mutableStateOf("")
+        private set
     var stage by mutableStateOf("")
         private set
     var hint by mutableStateOf("")
@@ -111,15 +135,18 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     // 旧版本设备会话尚未绑定已核验的课表身份，用户主动补验后再换取新会话。
     private var needsSchoolExchange = false
 
-    private fun clearSchool() {
+    private fun clearSchool(keepSchedule: Boolean = false) {
         queuePosition = 0
+        loginStep = ""
         schoolReader = null
         pending = null
         submitted = false
         schoolToken = null
-        stage = ""
-        weeks = emptyList()
-        currentWeek = 0
+        stage = if (keepSchedule) "schedule_failed" else ""
+        if (!keepSchedule) {
+            weeks = emptyList()
+            currentWeek = 0
+        }
         hint = ""
         codeRejected = false
         collecting = null
@@ -160,7 +187,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     else -> "服务暂时异常，请稍后重试。"
                 }
             } catch (_: SSLException) {
-                error = "无法验证服务证书，请核对调试包与电脑服务。"
+                error = if (BuildConfig.PAIRED_API) "无法验证连接，请核对服务证书与本机配对状态。"
+                    else "无法验证服务证书，请核对调试包与电脑服务。"
             } catch (_: IOException) {
                 error = "连接失败，请检查手机连接和电脑服务。"
             } catch (_: Exception) {
@@ -360,9 +388,18 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             if (schoolToken != token) return
             if (stage == "queued") collecting = null
             stage = state.getString("state")
+            loginStep = state.optString("step")
             queuePosition = state.optInt("position", 0)
             hint = state.optString("hint")
             codeRejected = state.optString("reason") == "code_rejected"
+            if (stage == "failed" || stage == "schedule_failed") {
+                schoolLoginFailure(state.optString("reason"))?.let { message ->
+                    // 结束本次票据。首次登录回到表单，手动刷新失败时保留账号和课表。
+                    clearSchool(keepSchedule = academic)
+                    error = message
+                    return
+                }
+            }
             if ((account == null || needsSchoolExchange) && canExchange(stage, state.optBoolean("identityVerified"))) {
                 val login = requireNotNull(pending)
                 val previous = if (needsSchoolExchange) sessions.restore() else null
@@ -422,7 +459,6 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                         "portal_callback_404" -> "认证后返回学校门户时出现 404，已停止登录。"
                         "school_http_404" -> "学校页面返回 404，已停止登录。"
                         "school_browser_error" -> "浏览器未能打开学校页面，已停止登录。"
-                        "login_page_timeout", "login_controls_timeout" -> "未能识别校方认证页面，未提交密码。"
                         "login_unconfirmed" -> "校方尚未确认登录，已停止本次验证。"
                         "timeout" -> "本次验证已超时，请重新登录。"
                         else -> "未完成校方验证，请返回登录后重试。"

@@ -3592,6 +3592,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "sysinfo",
  "tokio",
  "tower",
  "url",

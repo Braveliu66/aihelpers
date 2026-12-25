@@ -11,6 +11,16 @@
 | 5 验收、审查和修复 | 用[PR 模板](.github/pull_request_template.md)核对差异、兼容、隐私、异常与回归，修复后重跑 | 记录通过、失败、未测或不适用及原因。AI 自审不能代签人工验收 |
 | 6 保存版本并交接 | 核对变更后按授权提交，面向 main 通过草稿 PR 审查。更新受影响的正式依据和当前停手点 | 能从对应版本复现，验收通过的场景纳入回归。合并与发布分开决定 |
 
+## 主线交付
+
+本地与 GitHub 的 `main` 保持一致，作为最新通过验证的稳定基线。每次交付按以下顺序进行。
+
+1. 核对工作区和其他工作树，保留已有修改。执行 `git fetch origin --prune`、`git switch main`、`git merge --ff-only origin/main`，确认两端提交一致，再用 `git switch -c feat/<功能名>` 开始一个功能。
+2. 在功能分支开发、测试，涉及手机时用同一构建完成真机体验。日常使用[公网版](docs/公网与迁移.md)，同签名覆盖安装，保留配对和用户数据。核对正常路径、异常和权限边界，记录 AI 自审及未测项。
+3. 确认功能正常后，按授权提交和推送，向 `main` 建草稿 PR。若主线有更新，先整合并重测。审查通过后合并，再将本地 `main` 快进至 GitHub 的合并提交。
+4. 核对合并后的源码和已验证构建，按需更新手机和服务器，复测公网连接与服务健康。记录提交号和安装文件指纹。相同构建可直接核验，避免重复安装和服务中断。
+5. 核对分支尖端已进入主线，保留运行目录、本地数据和未合并工作。清理本地和远端已交付的功能分支，回到 `main` 再开始下一项。
+
 ## 只维护一张任务卡
 
 默认用 [Story](.github/ISSUE_TEMPLATE/03-story.md)。记录目标、需求编号、范围、依赖、演示步骤和验收条件。子任务用 [Task](.github/ISSUE_TEMPLATE/04-task.md)，缺陷用 [Bug](.github/ISSUE_TEMPLATE/05-bug.md)。大版本按需使用 [Epic](.github/ISSUE_TEMPLATE/01-epic.md) 和 [Feature](.github/ISSUE_TEMPLATE/02-feature.md)。避免在流沙、Markdown 和 GitHub 重复维护任务列表。

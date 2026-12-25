@@ -1,0 +1,82 @@
+package cn.youpu.campus
+
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsParameters
+import com.sun.net.httpserver.HttpsServer
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import javax.net.ssl.*
+
+class CampusTransportTest {
+    @Test fun endpointMustBeAnAuthority() {
+        assertEquals("https://test.example:443/api/v1/", campusBase("test.example:443"))
+        for (bad in listOf("", "host", "host:0", "host:65536", "http://host:80", "x@host:123", "host:123/path",
+            "host:123?q", "host:123#frag", "host:123\nother:123")) {
+            assertThrows(IllegalArgumentException::class.java) { campusBase(bad) }
+        }
+    }
+
+    @Test fun onlyPairedClientCanReadApiAndEvents() {
+        val folder = Files.createTempDirectory("youpu-mtls")
+        val pass = "local-test".toCharArray()
+        fun keys(name: String, usage: String): KeyStore {
+            val file = folder.resolve("$name.p12")
+            val keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool").toString()
+            val process = ProcessBuilder(keytool, "-genkeypair", "-alias", name, "-keystore", file.toString(),
+                "-storetype", "PKCS12", "-storepass", String(pass), "-dname", "CN=$name", "-keyalg", "EC",
+                "-ext", "SAN=IP:127.0.0.1", "-ext", "EKU=$usage", "-validity", "1").redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText()
+            assertEquals(output, 0, process.waitFor())
+            return KeyStore.getInstance("PKCS12").apply { Files.newInputStream(file).use { load(it, pass) } }
+        }
+        val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val host = keys("server", "serverAuth")
+            val phone = keys("phone", "clientAuth")
+            val manager = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(host, pass) }
+            val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(phone) }
+            val ssl = SSLContext.getInstance("TLS").apply { init(manager.keyManagers, trust.trustManagers, null) }
+            server.httpsConfigurator = object : HttpsConfigurator(ssl) {
+                override fun configure(params: HttpsParameters) {
+                    params.setSSLParameters(ssl.defaultSSLParameters.apply { needClientAuth = true })
+                }
+            }
+            server.createContext("/api/v1/") { request ->
+                request.use {
+                    val bytes = """{"ok":true}""".toByteArray()
+                    it.sendResponseHeaders(if (it.requestHeaders.getFirst("Authorization") == "Bearer sample") 200 else 401, bytes.size.toLong())
+                    it.responseBody.write(bytes)
+                }
+            }
+            server.start()
+            val endpoint = "127.0.0.1:${server.address.port}"
+            val cert = phone.getCertificate("phone") as X509Certificate
+            val key = phone.getKey("phone", pass) as PrivateKey
+            val identity = DeviceIdentity(key, cert, cert.publicKey)
+            val ca = host.getCertificate("server") as X509Certificate
+            val api = CampusApi(lazyOf(CampusTransport(endpoint, ca, identity)))
+            assertTrue(runBlocking { api.authenticated("me", "GET", null, "sample").getBoolean("ok") })
+            val events = api.friendEvents(7, "sample")
+            try {
+                assertFalse(events.instanceFollowRedirects)
+                assertEquals("/api/v1/friendship/events?after=7", events.url.file)
+                assertEquals(200, events.responseCode)
+            } finally { events.disconnect() }
+            assertThrows(IOException::class.java) { CampusTransport(endpoint, ca, null).open("me").responseCode }
+            assertThrows(IOException::class.java) { CampusTransport(endpoint, cert, identity).open("me").responseCode }
+            assertThrows(IllegalArgumentException::class.java) { DeviceIdentity(key, cert, ca.publicKey) }
+        } finally {
+            server.stop(0)
+            for (file in listOf("server.p12", "phone.p12")) Files.deleteIfExists(folder.resolve(file))
+            Files.deleteIfExists(folder)
+        }
+    }
+}

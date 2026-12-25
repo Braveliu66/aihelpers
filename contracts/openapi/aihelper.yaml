@@ -7,12 +7,30 @@ externalDocs:
   description: 独立本机管理端契约
   url: ./admin.yaml
 servers:
-  - url: https://{host}:18765
+  - url: https://{host}:{port}
     variables:
       host:
         default: 192.168.137.1
-        description: 调试证书对应的电脑局域网 IPv4 地址
+        description: 证书对应的地址。独立公网包通过 USB 配对写入节点域名，要求双向 TLS，禁止注册。
+      port:
+        default: "18765"
+        description: 本地服务端口或配对时指定的 TCP 隧道远程端口
 paths:
+  /api/v1/health:
+    get:
+      summary: 仅双向 TLS 入口检查 API 和主库，不返回运行环境信息
+      responses:
+        '200':
+          description: 服务可用
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+        '503':
+          description: 数据库暂不可用
   /api/v1/school/profile/verification:
     get:
       operationId: "friendVerification"
@@ -1172,6 +1190,7 @@ paths:
                 required: [state]
                 properties:
                   state: {type: string, enum: [queued, login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录并正在核对课表，ready 才可读。schedule_failed 不撤销门户登录。}
+                  step: {type: string, enum: [browser, homepage, vpn, form, submitted], description: login 时可选的浏览器进度。旧客户端继续按 state 处理。}
                   position: {type: integer, minimum: 1, description: queued 时在等待队列中的位置}
                   hint: {type: string, description: 校方验证页的用户名回显}
                   identityVerified: {type: boolean, description: 本人身份已核实，可换取平台会话，独立于课表加载结果}
@@ -1180,7 +1199,7 @@ paths:
                   warning: {type: string, nullable: true, description: 其余栏目部分未完成的原因，已核实课表可读}
                   term: {type: string}
                   week: {type: string}
-                  reason: {type: string}
+                  reason: {type: string, description: login_form_unavailable 表示统一认证页面缺失可用密码框，已清理本次登录 Cookie，需本人重新登录。cookie_clear_failed 表示清理失败。}
         '401': {description: 无有效令牌}
   /api/v1/school/login/verify:
     post:
@@ -1356,6 +1375,7 @@ paths:
   /api/v1/auth/register:
     post:
       operationId: register
+      description: 仅原有本地入口开放。双向 TLS 入口不提供此路由。
       requestBody: {$ref: '#/components/requestBodies/Credentials'}
       responses:
         '200': {$ref: '#/components/responses/Session'}
