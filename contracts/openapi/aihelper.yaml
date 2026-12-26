@@ -1351,7 +1351,7 @@ paths:
                 type: object
                 required: [state]
                 properties:
-                  state: {type: string, enum: [queued, login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录并正在核对课表，ready 才可读。schedule_failed 不撤销门户登录。}
+                  state: {type: string, enum: [queued, login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录门户。identityVerified 为真后可用平台会话读取本人已有快照。短期票据仍须 ready 才可读课表。schedule_failed 不撤销门户登录或已换取的平台会话。}
                   step: {type: string, enum: [browser, homepage, vpn, form, submitted], description: login 时可选的浏览器进度。旧客户端继续按 state 处理。}
                   position: {type: integer, minimum: 1, description: queued 时在等待队列中的位置}
                   hint: {type: string, description: 校方验证页的用户名回显}

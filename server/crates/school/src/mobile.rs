@@ -187,9 +187,13 @@ async fn submit_code(
 }
 
 async fn submit_login(page: &Page, student: &str, password: String) -> Result<()> {
-    entry::inspect(page).await?.callback?;
+    entry::recheck_login(page).await?.callback?;
     entry::remember(page).await?;
     fill(page, vec![student.to_owned(), password]).await?;
+    click_login(page).await
+}
+
+async fn click_login(page: &Page) -> Result<()> {
     let links = page
         .find_xpaths("//a[translate(normalize-space(.),' ','')='登录']")
         .await
@@ -197,8 +201,15 @@ async fn submit_login(page: &Page, student: &str, password: String) -> Result<()
     let [login] = links.as_slice() else {
         return Err("controls");
     };
-    // 导航可能早于点击回执，只派发一次，不重放密码。
-    let _ = timeout(Duration::from_secs(3), login.click()).await;
+    let point = entry::target_point(login)
+        .await
+        .ok_or("login_target_unavailable")?;
+    // 导航可能早于点击回执，继续观察校方页面，绝不重放密码。
+    match timeout(Duration::from_secs(3), page.click(point)).await {
+        Ok(Ok(_)) => println!("LOGIN_CLICK_SENT"),
+        Ok(Err(_)) => println!("LOGIN_CLICK_UNCONFIRMED"),
+        Err(_) => println!("LOGIN_CLICK_TIMEOUT"),
+    }
     Ok(())
 }
 
@@ -221,8 +232,9 @@ async fn authenticate(
         let Some(Action::Password(password)) = crate::dispatch::input(rx).await? else {
             return Err("cancelled");
         };
-        tx.send_replace(Stage::Login("submitted"));
+        tx.send_replace(Stage::Login("form"));
         submit_login(page, student, password).await?;
+        tx.send_replace(Stage::Login("submitted"));
     }
     let mut hint = None;
     let mut submitted_at = tokio::time::Instant::now();
@@ -292,6 +304,18 @@ pub fn mobile_id(student: &str, key: &str) -> uuid::Uuid {
         .chain_update(key)
         .finalize();
     uuid::Uuid::from_slice(&hash[..16]).expect("16 bytes")
+}
+
+// 仅本机网关可以在服务程序旁放置一次观察标记。公网请求不能开启窗口。
+fn take_observation(marker: &Path, id: uuid::Uuid) -> bool {
+    std::fs::metadata(marker)
+        .and_then(|m| m.modified())
+        .is_ok_and(|time| {
+            time.elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(120))
+        })
+        && std::fs::read(marker).is_ok_and(|bytes| bytes == id.as_bytes())
+        && std::fs::remove_file(marker).is_ok()
 }
 
 // 不让 Chrome 打开旧 Edge 的配置，也不借用单次联调的 Cookie。
@@ -505,6 +529,51 @@ fn failure(result: &Result<Stage>) -> Option<&'static str> {
     }
 }
 
+// 门户和新教务都可以独立核对学号。先确认的来源建立会话，只有新教务本人页可用于采集。
+async fn login_identity<T>(
+    db: &sqlx::PgPool,
+    student: &str,
+    tx: &watch::Sender<Stage>,
+    portal: impl Future<Output = Result<()>>,
+    academic: impl Future<Output = Result<T>>,
+) -> Result<(i64, T)> {
+    tokio::pin!(portal, academic);
+    let verify = async {
+        let id = identity(db, student).await?;
+        tx.send_replace(Stage::Verified);
+        Ok::<_, &'static str>(id)
+    };
+    let proof = tokio::select! {
+        biased;
+        proof = &mut portal => proof,
+        data = &mut academic => match data {
+            Ok(data) => return Ok((verify.await?, data)),
+            Err("identity_mismatch") => return Err("identity_mismatch"),
+            Err(reason) => {
+                match portal.await {
+                    Ok(()) => { verify.await?; }
+                    Err("identity_mismatch") => return Err("identity_mismatch"),
+                    Err(failure) => eprintln!("PORTAL_IDENTITY {failure}"),
+                }
+                return Err(reason);
+            }
+        }
+    };
+    match proof {
+        Ok(()) => {
+            let id = verify.await?;
+            println!("PORTAL_IDENTITY_OK");
+            Ok((id, academic.await?))
+        }
+        Err("identity_mismatch") => Err("identity_mismatch"),
+        Err(reason) => {
+            eprintln!("PORTAL_IDENTITY {reason}");
+            let data = academic.await?;
+            Ok((verify.await?, data))
+        }
+    }
+}
+
 pub async fn login(
     db: sqlx::PgPool,
     student: String,
@@ -523,7 +592,14 @@ pub async fn login(
             Profile::for_identity(Path::new(DAILY_ROOT), id)
         };
         profile.begin_login()?;
-        let session = match profile.launch_mobile(true).await {
+        let visible = cfg!(all(windows, debug_assertions))
+            && refresh.is_none()
+            && std::env::current_exe()
+                .is_ok_and(|exe| take_observation(&exe.with_file_name("observe-login.once"), id));
+        if visible {
+            println!("MOBILE_OBSERVE_ONCE");
+        }
+        let session = match profile.launch_mobile(visible).await {
             Ok(session) => session,
             Err(error) => {
                 profile.finish_login(false)?;
@@ -554,20 +630,32 @@ pub async fn login(
                 }
                 sleep(Duration::from_millis(100)).await;
             }
-            let tab = entry::academic_login(browser, &portal).await?;
-            let person = academic::profile(&tab).await?;
-            if person["学号"] != student {
-                return Err("identity_mismatch");
-            }
-            let id = if let Some(target) = refresh {
-                // 排队期间身份可能停用。刷新不能创建新身份或切换已有身份。
-                sqlx::query_scalar("SELECT id FROM school_identity WHERE id=$1 AND school='hitwh' AND active AND student=$2")
-                    .bind(target.owner).bind(&student).fetch_optional(&db).await
-                    .map_err(|_| "database")?.ok_or("identity_mismatch")?
-            } else {
-                identity(&db, &student).await?
+            let academic = async {
+                let tab = entry::academic_login(browser, &portal).await?;
+                let person = academic::profile(&tab).await?;
+                if person["学号"] != student {
+                    return Err("identity_mismatch");
+                }
+                Ok((tab, person))
             };
-            tx.send_replace(Stage::Verified);
+            let (id, (tab, person)) = if let Some(target) = refresh {
+                let data = academic.await?;
+                // 排队期间身份可能停用。刷新不能创建新身份或切换已有身份。
+                let id = sqlx::query_scalar("SELECT id FROM school_identity WHERE id=$1 AND school='hitwh' AND active AND student=$2")
+                    .bind(target.owner).bind(&student).fetch_optional(&db).await
+                    .map_err(|_| "database")?.ok_or("identity_mismatch")?;
+                tx.send_replace(Stage::Verified);
+                (id, data)
+            } else {
+                login_identity(
+                    &db,
+                    &student,
+                    &tx,
+                    crate::verification::portal_identity(browser, &student),
+                    academic,
+                )
+                .await?
+            };
             active_owner = Some(id);
             if let Some(target) = refresh
                 && target.section != "schedule"
@@ -600,6 +688,14 @@ pub async fn login(
             _=session.disconnected()=>Err("browser_closed"),
             r=timeout(Duration::from_secs(300),run)=>r.unwrap_or(Err("timeout"))
         };
+        // 仅本次本机观察给出读屏时间。身份已核实时照常允许立即进入。
+        if visible && result.is_err() && matches!(*tx.borrow(), Stage::Portal | Stage::Verified) {
+            tokio::select! {
+                _ = tx.closed() => {},
+                _ = session.disconnected() => {},
+                _ = sleep(Duration::from_secs(30)) => {}
+            }
+        }
         let closed = session.close().await;
         let keep = closed.is_ok()
             && enrollment_ok
@@ -628,6 +724,54 @@ pub async fn login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_only_once_for_same_local_login() {
+        let marker = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let id = mobile_id("0000", "fixture");
+        assert!(!take_observation(&marker, id));
+        std::fs::write(&marker, id.as_bytes()).unwrap();
+        assert!(!take_observation(&marker, mobile_id("0000", "other")));
+        assert!(!take_observation(&marker, mobile_id("1111", "fixture")));
+        assert!(take_observation(&marker, id));
+        assert!(!take_observation(&marker, id));
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn login_click_works_without_observer_and_rejects_overlay() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = Profile::fresh(&root).open().await.unwrap();
+        let page = session.browser().new_page("about:blank").await.unwrap();
+        page.set_content(
+            r#"<a href="about:blank"><span>登 录</span></a>
+            <script>
+            window.clicks=0;
+            document.querySelector('a').onclick=e=>{e.preventDefault();if(e.isTrusted) clicks++};
+            window.IntersectionObserver=class{observe(){}};
+            </script>"#,
+        )
+        .await
+        .unwrap();
+        let first = click_login(&page).await;
+        page.evaluate("document.body.insertAdjacentHTML('beforeend','<div style=position:fixed;inset:0></div>'); true").await.unwrap();
+        let second = click_login(&page).await;
+        let count = page
+            .evaluate("window.clicks")
+            .await
+            .unwrap()
+            .into_value::<i32>()
+            .unwrap();
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(first, Ok(()));
+        assert_eq!(count, 1, "未收到观察器回调时也应只点一次");
+        assert_eq!(second, Err("login_target_unavailable"));
+    }
+
     #[test]
     fn closed_term_does_not_hide_failure() {
         let mut warning = None;
@@ -694,6 +838,43 @@ mod tests {
         sync::init(&db).await.unwrap();
         let student = uuid::Uuid::new_v4().to_string();
         let id = identity(&db, &student).await.unwrap();
+        // 门户先核验本人时，教务页尚未返回也可交换会话；采集失败不撤销这次核验。
+        let (stages, observed) = watch::channel(Stage::Portal);
+        let academic = async {
+            tokio::task::yield_now().await;
+            assert!(matches!(*observed.borrow(), Stage::Verified));
+            Err::<(), _>("jwts_browser_error")
+        };
+        assert_eq!(
+            login_identity(&db, &student, &stages, async { Ok(()) }, academic).await,
+            Err("jwts_browser_error")
+        );
+        assert!(matches!(*observed.borrow(), Stage::Verified));
+        stages.send_replace(Stage::Portal);
+        assert_eq!(
+            login_identity(
+                &db,
+                &student,
+                &stages,
+                async { Err("identity_mismatch") },
+                async { Err::<(), _>("jwts_browser_error") }
+            )
+            .await,
+            Err("identity_mismatch")
+        );
+        assert!(matches!(*observed.borrow(), Stage::Portal));
+        assert_eq!(
+            login_identity(
+                &db,
+                &student,
+                &stages,
+                async { Err("report_timeout") },
+                async { Ok(()) }
+            )
+            .await,
+            Ok((id, ()))
+        );
+        assert!(matches!(*observed.borrow(), Stage::Verified));
         assert_eq!(identity(&db, &student).await.unwrap(), id);
         assert_eq!(
             crate::rooms::verify_profile(&db, uuid::Uuid::new_v4(), &student, false).await,

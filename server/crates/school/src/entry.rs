@@ -34,21 +34,7 @@ fn academic_tab(raw: &str) -> bool {
     })
 }
 
-pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
-    let state = observe(page).await?;
-    if state == "PORTAL_READY" {
-        let links = page
-            .find_xpaths("//a[normalize-space(.)='应用']")
-            .await
-            .map_err(|_| "apps_unavailable")?;
-        let [link] = links.as_slice() else {
-            return Err("check_app_navigation");
-        };
-        // 导航可能先于 CDP 返回点击回执。只点击一次，用目标列表验收。
-        let _ = timeout(Duration::from_secs(3), link.click()).await;
-    } else if state != "APPS_READY" {
-        return Err("portal_not_confirmed");
-    }
+async fn click_academic_app(page: &Page) -> Result<()> {
     let app = timeout(Duration::from_secs(8), async {
         loop {
             match find_academic_app(page).await {
@@ -60,13 +46,37 @@ pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
     })
     .await
     .map_err(|_| "app_missing")??;
-    app.hover().await.map_err(|_| "app_hover_failed")?;
+    let point = target_point(&app).await.ok_or("app_hover_failed")?;
+    page.move_mouse(point)
+        .await
+        .map_err(|_| "app_hover_failed")?;
     let target = app
         .find_element(":scope > [id=yyckdz]")
         .await
         .map_err(|_| "app_target_missing")?;
+    let point = target_point(&target).await.ok_or("app_target_missing")?;
+    let _ = timeout(Duration::from_secs(3), page.click(point)).await;
+    Ok(())
+}
+
+pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
+    let state = observe(page).await?;
+    if state == "PORTAL_READY" {
+        let links = page
+            .find_xpaths("//a[normalize-space(.)='应用']")
+            .await
+            .map_err(|_| "apps_unavailable")?;
+        let [link] = links.as_slice() else {
+            return Err("check_app_navigation");
+        };
+        // 导航可能先于 CDP 返回点击回执。只点击一次，用目标列表验收。
+        let point = target_point(link).await.ok_or("check_app_navigation")?;
+        let _ = timeout(Duration::from_secs(3), page.click(point)).await;
+    } else if state != "APPS_READY" {
+        return Err("portal_not_confirmed");
+    }
     let old = browser.pages().await.map_err(|_| "browser_closed")?;
-    let _ = timeout(Duration::from_secs(3), target.click()).await;
+    click_academic_app(page).await?;
     timeout(Duration::from_secs(10), async {
         loop {
             for tab in browser.pages().await.map_err(|_| "browser_closed")? {
@@ -84,6 +94,9 @@ pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
                     .result
                     .target_info;
                 if academic_tab(&info.url) && info.opener_id.as_ref() == Some(page.target_id()) {
+                    tab.bring_to_front()
+                        .await
+                        .map_err(|_| "jwts_tab_not_confirmed")?;
                     println!("JWTS_PUBLIC_TAB");
                     return Ok(tab);
                 }
@@ -225,31 +238,102 @@ pub async fn resume(browser: &Browser) -> Result<Page> {
     result
 }
 
-async fn student_tab(tab: Page) -> Result<Page> {
-    timeout(Duration::from_secs(15), async {
-        loop {
-            let clicked = tab.evaluate(r#"(() => {
-                if (!['https://jwts.hitwh.edu.cn','http://jwts.hitwh.edu.cn'].includes(location.origin)) return false;
-                if (document.body?.innerText.includes('个人信息') &&
-                    [...document.links].some(e=>e.innerText.trim()==='学分绩查询'))return true;
-                const links = [...document.links].filter(e => e.getClientRects().length &&
-                    e.innerText.trim()==='统一身份认证登录' &&
-                    ['https://jwts.hitwh.edu.cn','http://jwts.hitwh.edu.cn'].includes(e.origin) &&
-                    e.pathname==='/loginCAS' && !e.username && !e.password);
-                if (links.length !== 1) return false;
-                links[0].click();
-                return true;
-            })()"#).await;
-            let Ok(clicked)=clicked else {break Result::Ok(())};
-            if clicked.into_value::<bool>().map_err(|_|"jwts_click_unconfirmed")? {return Result::Ok(())}
+// 只提取浏览器错误类别。地址、票据和页面内容不返回给服务端。
+async fn check_interstitial(page: &Page) -> Result<()> {
+    const CLASSIFY: &str = r#"(() => {
+        const errorPage = location.protocol==='chrome-error:' ||
+            document.documentURI.startsWith('chrome-error:') ||
+            document.querySelector('#main-frame-error,#interstitial-wrapper,body.ssl,body.https-only,body.neterror');
+        if (!errorPage) return '';
+        const code=document.querySelector('.error-code,#error-code')?.textContent||'';
+        if (/ERR_(CERT_|SSL_|TLS_)/.test(code)) return 'tls';
+        if (/ERR_CONNECTION_RESET/.test(code)) return 'reset';
+        if (/ERR_CONNECTION_CLOSED/.test(code)) return 'closed';
+        if (/ERR_(CONNECTION_TIMED_OUT|TIMED_OUT)/.test(code)) return 'timeout';
+        if (/ERR_NAME_NOT_RESOLVED/.test(code)) return 'dns';
+        if (/ERR_(PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/.test(code)) return 'proxy';
+        if (/ERR_CONNECTION_REFUSED/.test(code)) return 'refused';
+        const message = document.body?.innerText || '';
+        if (/ERR_HTTPS_ONLY/.test(code) || document.querySelector('body.https-only') ||
+            /不支持安全连接|不支持 HTTPS|doesn.t support (?:a secure connection|HTTPS)/i.test(message) ||
+            /HTTPS|安全连接|secure connection/i.test(document.querySelector('#main-message,h1,#heading')?.innerText || '')) return 'https';
+        return 'browser';
+    })()"#;
+    let classify = || async {
+        page.evaluate(CLASSIFY)
+            .await
+            .ok()
+            .and_then(|v| v.into_value::<String>().ok())
+    };
+    let mut reason = classify().await;
+    // Chrome 可能先提交错误文档，再绘制标题。仅补读错误类别，不在警告页操作。
+    if reason.as_deref() == Some("browser") {
+        for _ in 0..8 {
             sleep(Duration::from_millis(100)).await;
+            if let Some(code) = classify().await
+                && !code.is_empty()
+                && code != "browser"
+            {
+                reason = Some(code);
+                break;
+            }
         }
-    }).await.map_err(|_|"jwts_login_link_missing")??;
-    println!("JWTS_SSO_START");
+    }
+    match reason.as_deref() {
+        Some("tls") => Err("school_tls_error"),
+        Some("https") => Err("school_https_warning"),
+        Some("reset") => Err("jwts_connection_reset"),
+        Some("closed") => Err("jwts_connection_closed"),
+        Some("refused") => Err("jwts_connection_refused"),
+        Some("timeout") => Err("school_network_timeout"),
+        Some("dns") => Err("school_dns_error"),
+        Some("proxy") => Err("school_proxy_error"),
+        Some("browser") => Err("jwts_browser_error"),
+        _ => Ok(()),
+    }
+}
+
+const JWTS_LOGIN: &str = r#"(() => {
+        if (!['https://jwts.hitwh.edu.cn','http://jwts.hitwh.edu.cn'].includes(location.origin)) return 'waiting';
+        if (document.body?.innerText.includes('个人信息') &&
+            [...document.links].some(e=>e.innerText.trim()==='学分绩查询'))return 'student';
+        const links = [...document.links].filter(e => e.getClientRects().length &&
+            e.innerText.trim()==='统一身份认证登录' &&
+            e.origin===location.origin &&
+            e.pathname==='/loginCAS' && !e.search && !e.hash && !e.username && !e.password);
+        if (links.length !== 1) return 'waiting';
+        links[0].click();
+        return 'clicked';
+    })()"#;
+
+async fn student_tab(tab: Page) -> Result<Page> {
+    let stage = timeout(Duration::from_secs(15), async {
+        loop {
+            check_interstitial(&tab).await?;
+            let Ok(result) = tab.evaluate(JWTS_LOGIN).await else {
+                // 页面切换可能早于点击回执。只观察后续页面，不重复派发。
+                return Result::Ok("JWTS_SSO_UNCONFIRMED");
+            };
+            match result
+                .into_value::<String>()
+                .map_err(|_| "jwts_click_unconfirmed")?
+                .as_str()
+            {
+                "clicked" => return Ok("JWTS_SSO_CLICK_SENT"),
+                "student" => return Ok("JWTS_STUDENT_RESTORED"),
+                "waiting" => sleep(Duration::from_millis(100)).await,
+                _ => return Err("jwts_click_unconfirmed"),
+            }
+        }
+    })
+    .await
+    .map_err(|_| "jwts_login_link_missing")??;
+    println!("{stage}");
     let mut ticks = page_checks();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while tokio::time::Instant::now() < deadline {
         ticks.tick().await;
+        check_interstitial(&tab).await?;
         let Ok(result) = tab.evaluate(r#"(() => {
         if (location.protocol === 'chrome-error:') return 'JWTS_BROWSER_ERROR';
         if (location.origin === 'https://ids.hit.edu.cn') return 'JWTS_AT_IDS';
@@ -438,7 +522,47 @@ pub fn check_callback(page: &str, form: &str) -> Result<Callback> {
     })
 }
 
+// 在 Rust 端等位置稳定，避免后台页面的定时器和 IntersectionObserver 暂停。
+pub(crate) async fn target_point(
+    element: &chromiumoxide::Element,
+) -> Option<chromiumoxide::layout::Point> {
+    let mut last = None;
+    for _ in 0..20 {
+        let value = element
+            .call_js_fn(
+                r#"function(){
+            if (!this.isConnected || !this.getClientRects().length || this.disabled ||
+                this.getAttribute('aria-disabled')==='true') return null;
+            const box=this.getBoundingClientRect();
+            if (box.top<0 || box.bottom>innerHeight || box.left<0 || box.right>innerWidth)
+                this.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+            const r=this.getBoundingClientRect();
+            const x=r.left+r.width/2, y=r.top+r.height/2;
+            return this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
+                r.width>0 && r.height>0 && this.contains(document.elementFromPoint(x,y))
+                ? JSON.stringify([x,y]) : null;
+        }"#,
+                false,
+            )
+            .await
+            .ok()?
+            .result
+            .value;
+        let point = value.and_then(|v| serde_json::from_str::<[f64; 2]>(v.as_str()?).ok());
+        if let Some([x, y]) = point
+            && point == last
+        {
+            return Some(chromiumoxide::layout::Point::new(x, y));
+        }
+        last = point;
+        sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
 pub async fn visible_vpn(home: &Page) -> Result<chromiumoxide::Element> {
+    // 无头也可能有后台标签。只激活本次流程持有的标签，无需桌面焦点。
+    home.bring_to_front().await.map_err(|_| "home_failed")?;
     // 仅在服务内记住公开首页的视口和滚动距离。入口还没占位时，用同尺寸的上次位置唤起延迟加载。
     static LAST_SCROLL: std::sync::Mutex<Option<[i32; 3]>> = std::sync::Mutex::new(None);
     let saved = LAST_SCROLL.lock().ok().and_then(|slot| *slot);
@@ -456,65 +580,64 @@ pub async fn visible_vpn(home: &Page) -> Result<chromiumoxide::Element> {
     }
     let mut read_failed = false;
     timeout(Duration::from_secs(6), async {
-            loop {
-                // 渲染期间 CDP 节点可能失效。只重读链接，不刷新页面或重复点击。
-                let links = match home.find_elements("a[target='_blank'][href*='webvpn.hitwh.edu.cn']").await {
-                    Ok(links) if !links.is_empty() => links,
-                    result => {
-                        if result.is_err() && !read_failed {
-                            println!("VPN_LOOKUP_PENDING");
-                            read_failed = true;
-                        }
-                        if controls_expired(home).await { return Err("no_entry"); }
-                        sleep(Duration::from_millis(100)).await;
-                        continue;
+        loop {
+            // 渲染期间 CDP 节点可能失效。只重读链接，不刷新页面或重复点击。
+            let links = match home
+                .find_elements("a[target='_blank'][href*='webvpn.hitwh.edu.cn']")
+                .await
+            {
+                Ok(links) if !links.is_empty() => links,
+                result => {
+                    if result.is_err() && !read_failed {
+                        println!("VPN_LOOKUP_PENDING");
+                        read_failed = true;
                     }
-                };
-                let dest = crate::vpn_entry(&home.content().await.map_err(|_| "home_unreadable")?)
-                    .map_err(|_| "check_vpn_entry")?;
-                for link in links {
-                    // 属性中可能省略末尾斜线。按浏览器解析后的绝对 URL 精确核对。
-                    if link.string_property("href").await.ok().flatten().as_ref() == Some(&dest)
-                        && link.inner_text().await.ok().flatten().is_some_and(|s| {
-                            s.split_whitespace().collect::<String>() == "数据库VPN"
-                        })
-                        && link.call_js_fn(r#"async function() {
-                            if (!this.getClientRects().length) return false;
-                            const box=this.getBoundingClientRect();
-                            if (box.top<0 || box.bottom>innerHeight) {
-                                this.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
-                            }
-                            let last;
-                            for (let i=0;i<20;i++) {
-                                const r=this.getBoundingClientRect();
-                                const visible=this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
-                                    r.width>0 && r.height>0 && r.top>=0 && r.bottom<=innerHeight &&
-                                    r.left>=0 && r.right<=innerWidth &&
-                                    this.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-                                if (visible && last && last.top===r.top && last.left===r.left &&
-                                    last.width===r.width && last.height===r.height) return true;
-                                last=visible ? r : null;
-                                await new Promise(resolve=>setTimeout(resolve,40));
-                            }
-                            return false;
-                        }"#,true).await.is_ok_and(|r|r.result.value.and_then(|v|v.as_bool())==Some(true))
-                    {
-                        if let Ok(position) = home.evaluate("[innerWidth,innerHeight,Math.round(scrollY)]").await
-                            && let Ok(view) = position.into_value::<[i32;3]>()
-                            && view[2]>0
-                            && let Ok(mut slot) = LAST_SCROLL.lock()
-                        {
-                            *slot = Some(view);
-                        }
-                        return Result::Ok(link);
+                    if controls_expired(home).await {
+                        return Err("no_entry");
                     }
+                    sleep(Duration::from_millis(100)).await;
+                    continue;
                 }
-                if controls_expired(home).await { return Err("no_visible_vpn"); }
-                sleep(Duration::from_millis(100)).await;
+            };
+            let dest = crate::vpn_entry(&home.content().await.map_err(|_| "home_unreadable")?)
+                .map_err(|_| "check_vpn_entry")?;
+            for link in links {
+                // 属性中可能省略末尾斜线。按浏览器解析后的绝对 URL 精确核对。
+                if link.string_property("href").await.ok().flatten().as_ref() == Some(&dest)
+                    && link
+                        .inner_text()
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|s| s.split_whitespace().collect::<String>() == "数据库VPN")
+                    && target_point(&link).await.is_some()
+                {
+                    if let Ok(position) = home
+                        .evaluate("[innerWidth,innerHeight,Math.round(scrollY)]")
+                        .await
+                        && let Ok(view) = position.into_value::<[i32; 3]>()
+                        && view[2] > 0
+                        && let Ok(mut slot) = LAST_SCROLL.lock()
+                    {
+                        *slot = Some(view);
+                    }
+                    return Result::Ok(link);
+                }
             }
-        })
-        .await
-        .map_err(|_| if read_failed { "no_entry" } else { "no_visible_vpn" })?
+            if controls_expired(home).await {
+                return Err("no_visible_vpn");
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        if read_failed {
+            "no_entry"
+        } else {
+            "no_visible_vpn"
+        }
+    })?
 }
 
 pub async fn login_page(browser: &Browser) -> Result<Page> {
@@ -698,6 +821,7 @@ pub(crate) async fn vpn_page(
     println!("VPN_VISIBLE");
     click_vpn(&home, &link).await?;
     // 只观察这次点击打开的新标签，重定向由浏览器处理。
+    let mut activated = None;
     let mut previous = None;
     progress("vpn");
     timeout(Duration::from_secs(12), async {
@@ -705,6 +829,10 @@ pub(crate) async fn vpn_page(
             for page in browser.pages().await.map_err(|_| "browser_closed")? {
                 if old.iter().any(|p| p.target_id() == page.target_id()) {
                     continue;
+                }
+                if activated.as_ref() != Some(page.target_id()) {
+                    page.bring_to_front().await.map_err(|_| "browser_closed")?;
+                    activated = Some(page.target_id().clone());
                 }
                 let state = match observe(&page).await {
                     Err("navigation_pending") => continue,
@@ -764,14 +892,24 @@ pub struct Layout {
 }
 
 pub async fn inspect(page: &Page) -> Result<Layout> {
-    timeout(Duration::from_secs(12), async {
+    inspect_controls(page, false).await
+}
+
+// 人工输入可能耗时数十秒，复查时给临时遮罩和布局变动独立的等待时间。
+pub(crate) async fn recheck_login(page: &Page) -> Result<Layout> {
+    inspect_controls(page, true).await
+}
+
+async fn inspect_controls(page: &Page, after_input: bool) -> Result<Layout> {
+    let seconds = if after_input { 2 } else { 12 };
+    timeout(Duration::from_secs(seconds), async {
         loop {
             match inspect_once(page).await {
                 Err("login_controls_pending" | "layout_unavailable") => (),
                 Ok(report) if !report.reachable => (),
                 result => return result,
             }
-            if controls_expired(page).await {
+            if !after_input && controls_expired(page).await {
                 return Err("login_controls_timeout");
             }
             sleep(Duration::from_millis(100)).await;
@@ -896,6 +1034,204 @@ mod navigation_tests {
         }
         assert!(!academic_tab("https://jwts.hitwh.edu.cn.invalid/"));
         assert!(!academic_tab("https://jwts.hitwh.edu.cn@other.invalid/"));
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn login_click_rechecks_controls_after_student_input() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        let page = session.browser().new_page("about:blank").await.unwrap();
+        page.set_content(r#"<form method="post">
+          <input placeholder="请输入学号/工号"><input type="password" placeholder="请输入密码">
+          <input type="checkbox" id="rememberMe"><a href="about:blank">登录</a></form>
+          <div id="overlay" style="position:fixed;inset:0"></div>
+          <script>
+          performance.now=()=>(performance.getEntriesByType('navigation')[0]?.loadEventEnd||0)+43000;
+          </script>"#).await.unwrap();
+        assert!(controls_expired(&page).await);
+        page.evaluate("setTimeout(()=>document.getElementById('overlay').remove(),250);true")
+            .await
+            .unwrap();
+        let checked = recheck_login(&page).await;
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let layout = checked.unwrap();
+        assert!(layout.reachable);
+        assert!(layout.callback.is_err(), "离线页不能通过回跳检查");
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn unattended_vpn_does_not_depend_on_page_timers() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root)
+            .launch_mobile(false)
+            .await
+            .unwrap();
+        let page = session.browser().new_page("about:blank").await.unwrap();
+        page.set_content(
+            r#"<a target="_blank" href="https://webvpn.hitwh.edu.cn/">数据库 VPN</a>
+          <script>
+            window.setTimeout=()=>0;
+            window.clicks=0;
+            document.links[0].onclick=e=>{e.preventDefault();if(e.isTrusted) clicks++};
+          </script>"#,
+        )
+        .await
+        .unwrap();
+        let _other = session.browser().new_page("about:blank").await.unwrap();
+        let result = timeout(Duration::from_secs(2), async {
+            let link = visible_vpn(&page).await?;
+            click_vpn(&page, &link).await?;
+            page.evaluate("window.clicks")
+                .await
+                .map_err(|_| "page")?
+                .into_value::<i32>()
+                .map_err(|_| "clicks")
+        })
+        .await;
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(result.unwrap(), Ok(1));
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn unattended_hover_opens_delayed_academic_target_once() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root)
+            .launch_mobile(false)
+            .await
+            .unwrap();
+        let page = session.browser().new_page("about:blank").await.unwrap();
+        page.set_content(r#"<div style="height:4000px"></div>
+          <ul><li><div>新教务平台</div><div id="launch" style="width:160px;height:70px">
+          悬停打开<div id="yyckdz" hidden>进入</div></div></li></ul>
+          <script>
+          window.IntersectionObserver=class{observe(){}};
+          window.clicks=0;
+          const target=document.getElementById('yyckdz');
+          document.getElementById('launch').onmouseenter=()=>setTimeout(()=>target.hidden=false,150);
+          target.onclick=e=>{if(e.isTrusted) clicks++};
+          </script>"#).await.unwrap();
+        let outcome = click_academic_app(&page).await;
+        let clicks = page
+            .evaluate("window.clicks")
+            .await
+            .unwrap()
+            .into_value::<u32>()
+            .unwrap();
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(clicks, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn unattended_jwts_reports_browser_warning_instead_of_missing_link() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        for (code, expected) in [
+            ("NET::ERR_CERT_AUTHORITY_INVALID", "school_tls_error"),
+            ("ERR_HTTPS_ONLY", "school_https_warning"),
+            ("ERR_CONNECTION_RESET", "jwts_connection_reset"),
+            ("ERR_CONNECTION_CLOSED", "jwts_connection_closed"),
+            ("ERR_CONNECTION_TIMED_OUT", "school_network_timeout"),
+            ("ERR_NAME_NOT_RESOLVED", "school_dns_error"),
+        ] {
+            let tab = session.browser().new_page("about:blank").await.unwrap();
+            tab.set_content(format!(r#"<body class="ssl"><main id="main-frame-error"><div id="error-code">{code}</div></main></body>"#)).await.unwrap();
+            let error = timeout(Duration::from_secs(2), student_tab(tab))
+                .await
+                .unwrap()
+                .err();
+            assert_eq!(error, Some(expected));
+        }
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn jwts_login_distinguishes_click_from_existing_student_page() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        let tab = session.browser().new_page("about:blank").await.unwrap();
+        tab.set_content(r#"<base href="https://jwts.hitwh.edu.cn/">
+            <a href="/loginCAS">统一身份认证登录</a>
+            <a href="https://example.invalid/loginCAS">统一身份认证登录</a>
+            <script>
+            window.clicks=0;
+            document.addEventListener("click",e=>{
+                e.preventDefault(); clicks++;
+                document.body.insertAdjacentHTML("beforeend",'<div>个人信息</div><a href="/grades">学分绩查询</a>');
+            });
+            </script>"#).await.unwrap();
+        let run = async |script: &str| {
+            tab.evaluate(script.to_owned())
+                .await
+                .unwrap()
+                .into_value::<String>()
+                .unwrap()
+        };
+        let unknown = run(JWTS_LOGIN).await;
+        let fixture = JWTS_LOGIN.replace("location.origin", "new URL(document.baseURI).origin");
+        let click = run(&fixture).await;
+        let restored = run(&fixture).await;
+        let count = tab
+            .evaluate("window.clicks")
+            .await
+            .unwrap()
+            .into_value::<u32>()
+            .unwrap();
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(unknown, "waiting");
+        assert_eq!(click, "clicked");
+        assert_eq!(restored, "student");
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn delayed_https_warning_is_not_a_login_or_generic_error() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        let tab = session.browser().new_page("about:blank").await.unwrap();
+        tab.set_content(r#"<body class="neterror"><div id="heading"></div>
+          <button onclick="window.clicks++">继续访问网站</button>
+          <script>window.clicks=0;setTimeout(()=>document.getElementById('heading').textContent='此网站不支持安全连接',150)</script>"#).await.unwrap();
+        let result = timeout(Duration::from_secs(2), student_tab(tab.clone())).await;
+        let clicks = tab
+            .evaluate("window.clicks")
+            .await
+            .unwrap()
+            .into_value::<u32>()
+            .unwrap();
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(clicks, 0);
+        assert_eq!(result.unwrap().err(), Some("school_https_warning"));
     }
 
     #[tokio::test]

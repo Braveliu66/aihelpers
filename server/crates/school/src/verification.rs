@@ -127,6 +127,29 @@ async fn report(browser: &Browser, script: &str) -> Result<Value> {
     data.map_err(|_| "report_timeout")?
 }
 
+// 独立核对门户学号，不触发交友核验，不采集其余学籍字段。后台标签不抢走应用菜单焦点。
+pub(crate) async fn portal_identity(browser: &Browser, student: &str) -> Result<()> {
+    use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
+    let mut target = CreateTargetParams::new(HOME);
+    target.background = Some(true);
+    let check = async {
+        let page = browser
+            .new_page(target)
+            .await
+            .map_err(|_| "profile_unavailable")?;
+        let script = REPORT.replace("/*identity*/false", "true");
+        let result = read_report(&page, &script).await;
+        let _ = page.close().await;
+        if result?["学号"] != student {
+            return Err("identity_mismatch");
+        }
+        Ok(())
+    };
+    timeout(Duration::from_secs(15), check)
+        .await
+        .map_err(|_| "report_timeout")?
+}
+
 async fn collect(db: &PgPool, browser: &Browser, student: &str) -> Result<()> {
     let request:Option<(i64,String)>=sqlx::query_as(
       "SELECT account,request_id::text FROM academic.enrollment_verification

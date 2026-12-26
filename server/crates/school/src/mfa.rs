@@ -25,7 +25,10 @@ async fn native_trust(page: &Page) -> bool {
         target = Some(button);
     }
     let Some(button) = target else { return false };
-    let _ = timeout(Duration::from_secs(2), button.click()).await;
+    let Some(point) = crate::entry::target_point(&button).await else {
+        return false;
+    };
+    let _ = timeout(Duration::from_secs(2), page.click(point)).await;
     true
 }
 
@@ -143,14 +146,14 @@ impl Verification {
 mod tests {
     #[tokio::test]
     #[ignore = "requires Chromium"]
-    async fn trust_dispatches_a_real_click_without_selecting_decline() {
+    async fn trust_dispatches_a_real_click_without_selecting_decline_unattended() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let session = crate::browser::Profile::fresh(&root)
-            .launch_walk(false)
+            .launch_mobile(false)
             .await
             .unwrap();
         let page = session.browser().new_page("about:blank").await.unwrap();
-        page.evaluate(r#"document.body.innerHTML='<button>不信任此设备</button><button><span>信任此设备</span></button>';document.onclick=e=>{document.title=e.isTrusted?e.target.innerText:"synthetic"};document.querySelectorAll("button")[1].click()"#).await.unwrap();
+        page.evaluate(r#"document.body.innerHTML='<button>不信任此设备</button><button><span>信任此设备</span></button>';window.IntersectionObserver=class{observe(){}};document.onclick=e=>{document.title=e.isTrusted?e.target.innerText:"synthetic"};document.querySelectorAll("button")[1].click()"#).await.unwrap();
         assert_eq!(
             page.get_title().await.unwrap().as_deref(),
             Some("synthetic")
