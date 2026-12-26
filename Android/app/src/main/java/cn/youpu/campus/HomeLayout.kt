@@ -28,7 +28,7 @@ internal val homeLibrary = linkedMapOf(
     "links" to HomeInfo("快捷入口", Art.ic_layout_grid, "选择常用功能")
 )
 
-internal val homeLinks = tools.filterNot { it.first == "个人资料库" } +
+internal val homeLinks = tools +
     listOf("目标与规划" to Art.ic_book_marked, "聊一聊" to Art.ic_bot, "消息通知" to Art.ic_bell)
 
 // 仅保存布局和入口，不复制各业务卡片的数据。空串表示用户主动清空。
@@ -39,7 +39,8 @@ internal fun encodeHome(slots: List<HomeSlot>) = slots.joinToString(";") {
 internal fun decodeHome(raw: String?): List<HomeSlot> = raw?.split(';')?.mapNotNull {
     val parts = it.split(':')
     if (parts.size != 3 || parts[0] !in homeLibrary) return@mapNotNull null
-    val links = parts[2].split(',').distinct().filter { name -> homeLinks.any { it.first == name } }.take(4)
+    val links = parts[2].split(',').map { name -> if (name == "个人资料库") "个人知识库" else name }
+        .distinct().filter { name -> homeLinks.any { it.first == name } }.take(4)
     if (parts[0] == "links" && links.isEmpty()) return@mapNotNull null
     HomeSlot(parts[0], parts[1] == "1", links)
 }?.distinctBy { it.id } ?: defaultHome

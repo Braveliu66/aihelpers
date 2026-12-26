@@ -158,6 +158,24 @@ internal class DeviceSession(private val app: Application) {
     suspend fun schoolData(owner: String, section: String) =
         authorized(owner) { api.schoolData(section, it) }
 
+    suspend fun libraryRequest(owner: String, path: String, method: String, body: JSONObject?,
+                               checkAccess: suspend () -> Unit) = authorized(owner) { token ->
+        checkAccess()
+        api.authenticated("library/$path", method, body, token)
+    }
+
+    suspend fun <T> libraryFile(owner: String, path: String, transfer: suspend (javax.net.ssl.HttpsURLConnection) -> T) =
+        authorized(owner) { token ->
+            val connection = CampusTransport.load(app).open("library/items/$path")
+            try {
+                connection.readTimeout = 60_000
+                connection.setRequestProperty("Authorization", "Bearer $token")
+                transfer(connection)
+            } finally {
+                connection.disconnect()
+            }
+        }
+
     private suspend fun <T> authorized(owner: String, send: suspend (String) -> T): T {
         val before = session(owner)
         val response = try {

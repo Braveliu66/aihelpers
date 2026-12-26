@@ -160,6 +160,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
             "同频交友" -> site = "friendship"
             "每日复盘" -> site = "review"
+            "个人知识库", "个人资料库" -> site = "library"
             "待办清单" -> site = "tasks"
             "番茄专注" -> context.startActivity(android.content.Intent(context, FocusActivity::class.java))
             "AI 日报" -> if (daily == null) dialog = "登录后查看" else site = "daily"
@@ -186,6 +187,10 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 site = ""
             }
         }
+        return
+    }
+    if (site == "library") {
+        key(homeKey) { LibraryScreen(homeKey, reader != null && !model.preview && !guest) { site = "" } }
         return
     }
     if (site == "statistics") {
@@ -331,7 +336,9 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     "本校学生专享" -> Text("仅限本校学生查看，请先关联教务身份。可使用哈工大（威海）教务账号或已绑定的问小懂账号登录。")
                     "搜索功能" -> {
                         OutlinedTextField(query, { query = it }, placeholder = { Text("搜索校园功能") }, singleLine = true)
-                        val results = tools.filter { it.first.contains(query.trim()) }
+                        val results = tools.filter { (name, _) ->
+                            name.contains(query.trim()) || (name == "个人知识库" && "个人资料库".contains(query.trim()))
+                        }
                         if (results.isEmpty()) Text("没有匹配的功能")
                         results.forEach { (name, _) ->
                             TextButton({
@@ -382,7 +389,7 @@ internal val tools = listOf(
     "课程表" to Art.ic_calendar_check, "查成绩" to Art.ic_chart_no_axes_column_increasing,
     "考试安排" to Art.ic_book_marked, "空闲教室" to Art.ic_landmark,
     "番茄专注" to Art.ic_timer, "每日复盘" to Art.ic_notebook_pen,
-    "个人资料库" to Art.ic_book_marked, "数据统计" to Art.ic_chart_column,
+    "个人知识库" to Art.ic_book_marked, "数据统计" to Art.ic_chart_column,
     "待办清单" to Art.ic_list_checks, "校园知识库" to Art.ic_landmark,
     "校招信息" to Art.ic_briefcase_business, "校园资讯" to Art.ic_megaphone,
     "闲置集市" to Art.ic_shopping_bag, "同频交友" to Art.ic_users_round,

@@ -21,6 +21,118 @@ servers:
       host: {default: student.example.org}
       port: {default: "443"}
 paths:
+  /api/v1/library/pair:
+    post:
+      summary: 手机签发 5 分钟一次性配对码，新码替换旧码
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 仅展示给本人
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LibraryCode'}
+        default: {$ref: '#/components/responses/LibraryError'}
+  /api/v1/library/connect:
+    post:
+      summary: 电脑兑换 12 小时的知识库专用令牌
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LibraryCode'}
+      responses:
+        '200':
+          description: 仅限知识库。owner 为稳定的本地分库标识
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [owner, token]
+                properties:
+                  owner: {type: string, format: uuid}
+                  token: {type: string, pattern: '^[0-9a-f]{64}$'}
+        default: {$ref: '#/components/responses/LibraryError'}
+  /api/v1/library/disconnect:
+    post:
+      summary: 断开当前电脑
+      security: [{libraryDesktop: []}]
+      responses:
+        '200': {description: 已断开}
+        default: {$ref: '#/components/responses/LibraryError'}
+  /api/v1/library/revoke:
+    post:
+      summary: 手机撤销全部电脑授权及未使用配对码
+      security: [{session: []}]
+      responses:
+        '200': {description: 已撤销}
+        default: {$ref: '#/components/responses/LibraryError'}
+  /api/v1/library/changes:
+    get:
+      summary: 按账号增量拉取资料最新状态，含回收站
+      security: [{session: []}, {libraryDesktop: []}]
+      parameters:
+        - {name: after, in: query, schema: {type: integer, format: int64, minimum: 0, default: 0}}
+      responses:
+        '200':
+          description: revision 递增。整页写入本机后才保存 next，空页保持原游标
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next, more, usedBytes, limitBytes]
+                properties:
+                  items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/KnowledgeItem'}}
+                  next: {type: integer, format: int64}
+                  more: {type: boolean}
+                  usedBytes: {type: integer, format: int64}
+                  limitBytes: {type: integer, format: int64}
+        default: {$ref: '#/components/responses/LibraryError'}
+  /api/v1/library/items/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      summary: 新建、编辑、移入回收站或恢复。不得更换类型、文件名、大小和摘要
+      security: [{session: []}, {libraryDesktop: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/KnowledgeFields'}
+                - type: object
+                  required: [base]
+                  properties:
+                    base: {type: integer, format: int64, minimum: 0, description: 新建用 0，更新用已读 revision}
+      responses:
+        '200': {$ref: '#/components/responses/LibrarySaved'}
+        default: {$ref: '#/components/responses/LibraryError'}
+  /api/v1/library/items/{id}/file:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      summary: 原件另行授权后上传，校验大小及摘要，账号内按内容计费一次
+      security: [{session: []}, {libraryDesktop: []}]
+      parameters:
+        - {name: base, in: query, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200': {$ref: '#/components/responses/LibrarySaved'}
+        default: {$ref: '#/components/responses/LibraryError'}
+    get:
+      summary: 按需下载可用原件，客户端验明摘要及大小后再入库
+      security: [{session: []}, {libraryDesktop: []}]
+      responses:
+        '200':
+          description: 原始字节
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/LibraryError'}
   /api/v1/health:
     get:
       summary: 个人配对和学生入口检查 API 和主库，不返回运行环境信息
@@ -1609,6 +1721,36 @@ components:
       required: true
       schema: {type: string, format: uuid}
   schemas:
+    LibraryCode:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[0-9A-F]{12}$'}
+    KnowledgeFields:
+      type: object
+      description: 仅 link 提供不含凭据的 HTTP(S) 网址。仅 file 提供文件名、正大小和小写 SHA-256。无关字段传空串或 0。不得上传索引或提取正文。
+      required: [title, kind, url, note, tags, favorite, fileName, size, sha256, deleted]
+      properties:
+        kind: {type: string, enum: [link, note, file]}
+        title: {type: string, minLength: 1, maxLength: 200}
+        url: {type: string, maxLength: 2048}
+        note: {type: string, maxLength: 32000}
+        tags: {type: string, maxLength: 300}
+        favorite: {type: boolean}
+        fileName: {type: string, maxLength: 255}
+        size: {type: integer, format: int64, minimum: 0, maximum: 33554432}
+        sha256: {type: string, pattern: '^([0-9a-f]{64})?$'}
+        deleted: {type: boolean}
+    KnowledgeItem:
+      allOf:
+        - {$ref: '#/components/schemas/KnowledgeFields'}
+        - type: object
+          required: [id, revision, hasFile]
+          properties:
+            id: {type: string, format: uuid}
+            revision: {type: integer, format: int64, minimum: 1}
+            hasFile: {type: boolean}
     StudentVerification:
       type: "object"
       properties:
@@ -2104,6 +2246,10 @@ components:
         reason: {type: string, nullable: true, description: partial 携带原因表示已结束但部分范围不可查}
         updatedAt: {type: string, format: date-time}
   securitySchemes:
+    libraryDesktop:
+      type: http
+      scheme: bearer
+      description: 仅供配对电脑调用知识库数据与断开接口
     session:
       type: http
       scheme: bearer
@@ -2164,6 +2310,13 @@ components:
                 maxLength: 128
                 description: 不能全为空白，确认密码仅在手机上校验。
   responses:
+    LibrarySaved:
+      description: 当前版本。相同内容重放返回已有版本
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/KnowledgeItem'}
+    LibraryError:
+      description: 400 资料或文件校验失败，401 凭证失效，404 不可读取，409 版本冲突需拉取核对，413 超限，415 媒体格式错误，422 结构错误，429 限流，507 原件空间不足
     ContentUnchanged:
       description: 当前访问仍获授权且内容未变，无响应正文。客户端可复用对应加密副本。
       headers: {ETag: {$ref: '#/components/headers/ContentTag'}}

@@ -3,6 +3,8 @@ mod campus;
 mod daily;
 mod experience;
 mod friendship;
+mod library;
+mod library_web;
 mod market;
 mod metrics;
 mod mobile;
@@ -14,6 +16,8 @@ use sqlx::PgPool;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod auth_tests;
+#[cfg(test)]
+mod library_tests;
 #[cfg(test)]
 mod load;
 use axum::{
@@ -137,6 +141,14 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *tx)
             .await?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('library.space') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/028_library.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await
 }
 
@@ -155,6 +167,15 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
     } else {
         Router::new().route("/api/v1/auth/register", post(auth::register))
     };
+    let private = routes.merge(library::routes()).merge(library_web::routes());
+    shared_api(accounts, market, private)
+}
+
+fn shared_api(
+    accounts: auth::Accounts,
+    market: market::Market,
+    routes: Router<auth::Accounts>,
+) -> Router {
     routes
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/refresh", post(auth::refresh))
@@ -202,10 +223,10 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
 }
 
 fn student_api(accounts: auth::Accounts, market: market::Market) -> Router {
-    let health = Router::new()
+    let routes = Router::new()
         .route("/api/v1/health", get(paired::health))
-        .with_state(accounts.clone());
-    let app = api_with_market(accounts, market, false).merge(health);
+        .route("/api/v1/auth/register", post(auth::register));
+    let app = shared_api(accounts, market, routes);
     Router::new().nest("/student", app)
 }
 
