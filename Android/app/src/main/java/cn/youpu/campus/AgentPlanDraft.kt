@@ -1,32 +1,16 @@
 package cn.youpu.campus
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.UUID
-
-@Composable
-internal fun PlanPage(title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(back) { Text("返回") }
-            Text(title,fontSize = 21.sp,fontWeight = FontWeight.Bold)
-        }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),content = content)
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,38 +41,36 @@ internal fun AgentPlanDraft(journal: JournalSession, items: List<PlanItem>, back
         journal.attempt { goals = journal.read { agentGoals() } }
     }
     fun exit() { if (!journal.writing) back() }
-    PlanPage("待办草案",::exit) {
+    AgentPage("待办草案",::exit) {
         if (done) {
             Text("已应用，可在「目标与规划 → 调整记录」撤销。")
             Button(::exit) { Text("完成") }
-            return@PlanPage
+            return@AgentPage
         }
-        Text("只提交勾选项。改期会保留原有目标关联，可另选关联目标。")
+        AgentCaption("只提交勾选项。改期会保留原有目标关联，可另选关联目标。")
         rows.forEachIndexed { index, row ->
             val selected = index !in skip
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(selected,{ skip = if (it) skip - index else skip + index },enabled = !journal.writing)
-                        Text(row.existing?.let { "原待办 · ${it.date}  ${it.title}" } ?: "新增待办")
-                    }
-                    if (selected) {
-                        OutlinedTextField(row.title,{ rows[index] = row.copy(title=it) },Modifier.fillMaxWidth(),
-                            enabled = !journal.writing,label = { Text("待办内容") })
-                        PlanDate("安排在",row.day) { rows[index] = row.copy(day=it) }
-                        if (row.day < today) Text("请改到今天或以后",color = MaterialTheme.colorScheme.error)
-                        if (!goals.isNullOrEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (goal in goals.orEmpty()) {
-                                val linked = goal.id in row.goals
-                                FilterChip(linked,{
-                                    val next = if (linked) row.goals - goal.id else row.goals + goal.id
-                                    rows[index] = row.copy(goalId=null,extraGoals=next)
-                                },{ Text(goal.title) },enabled = !journal.writing)
-                            }
-                        }
-                    } else Text(row.title)
+            AgentGroup {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(selected,{ skip = if (it) skip - index else skip + index },enabled = !journal.writing)
+                    Text(row.existing?.let { "原待办 · ${it.date}  ${it.title}" } ?: "新增待办")
                 }
+                if (selected) {
+                    OutlinedTextField(row.title,{ rows[index] = row.copy(title=it) },Modifier.fillMaxWidth(),
+                        enabled = !journal.writing,label = { Text("待办内容") })
+                    PlanDate("安排在",row.day) { rows[index] = row.copy(day=it) }
+                    if (row.day < today) Text("请改到今天或以后",color = MaterialTheme.colorScheme.error)
+                    if (!goals.isNullOrEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (goal in goals.orEmpty()) {
+                            val linked = goal.id in row.goals
+                            FilterChip(linked,{
+                                val next = if (linked) row.goals - goal.id else row.goals + goal.id
+                                rows[index] = row.copy(goalId=null,extraGoals=next)
+                            },{ Text(goal.title) },enabled = !journal.writing)
+                        }
+                    }
+                } else Text(row.title)
             }
         }
         OutlinedButton({ rows.add(PlanItem("",today)) },enabled = !journal.writing) { Text("再加一条") }

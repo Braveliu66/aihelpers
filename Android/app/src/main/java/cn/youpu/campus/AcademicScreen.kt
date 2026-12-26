@@ -3,6 +3,8 @@ package cn.youpu.campus
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -60,7 +62,11 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
     var page by rememberSaveable { mutableStateOf(first) }
     val app = model.getApplication<android.app.Application>()
     val prefs = remember { app.getSharedPreferences("school-display", 0) }
-    var hidden by remember { mutableStateOf(prefs.getBoolean(owner, false)) }
+    var hidden by remember(owner) { mutableStateOf(prefs.getBoolean(owner, false)) }
+    fun hide(value: Boolean) {
+        hidden = value
+        prefs.edit().putBoolean(owner, value).apply()
+    }
     val current = model.weeks.find { it.number == model.currentWeek }
     val stack = remember { mutableStateListOf<String>() }
     fun back() { if (stack.isEmpty()) exit() else page = stack.removeAt(stack.lastIndex) }
@@ -72,13 +78,14 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
         }
     }
     BackHandler { back() }
-    key(page) {
+    key(owner, page) {
         val path = if (page == "hub") "jobs" else page
         var retry by remember { mutableIntStateOf(0) }
         var loading by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf<String?>(null) }
         var data by remember(path) { mutableStateOf<JSONObject?>(null) }
         var jobs by remember { mutableStateOf(JSONArray()) }
+        var gpa by remember { mutableStateOf<JSONArray?>(null) }
         val store = model.academics
         var handled by remember { mutableIntStateOf(0) }
         val revision = if (page == "rooms") 0 else store.changes.revision
@@ -87,6 +94,7 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
             error = null
             try {
                 data = store.cached(owner, path)
+                if (page == "scores") gpa = store.cached(owner, "gpa")?.optJSONArray("items")
                 if (page != "hub" && page != "rooms") jobs = store.cached(owner, "jobs")?.optJSONArray("items") ?: JSONArray()
                 val force = retry != handled
                 if (force || data == null || store.changes.pending(owner, path)) {
@@ -95,11 +103,14 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                 }
                 if (page != "hub" && page != "rooms" && store.changes.pending(owner, "jobs"))
                     jobs = store.fetch(owner, "jobs").optJSONArray("items") ?: JSONArray()
+                if (page == "scores" && store.changes.pending(owner, "gpa"))
+                    gpa = store.fetch(owner, "gpa").optJSONArray("items")
                 if (page == "hub") jobs = data?.optJSONArray("items") ?: JSONArray()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (e is ApiError && e.status in setOf(401, 403)) {
                     data = null
+                    gpa = null
                     jobs = JSONArray()
                 }
                 error = schoolError(e)
@@ -110,20 +121,24 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
         val states = jobs.objects().distinctBy { it.optString("section") }
         val job = states.find { it.optString("section") == page }
         val colors = MaterialTheme.colorScheme
-        Column(Modifier.fillMaxSize().background(colors.surfaceContainerLow).safeDrawingPadding(),
+        Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding().mintEnter(page),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ back() }) { Text("返回") }
-                Text(schoolTitles.getValue(page), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold)
-                if (page !in listOf("hub", "rooms") && model.academic) {
-                    TextButton({ model.refreshSection(page) }, enabled = !model.busy) { Text("同步教务") }
+            val canHide = page == "scores" || page == "gpa" || page == "cet"
+            MintTopBar(if (page == "gpa") "学分绩与排名" else schoolTitles.getValue(page), ::back) {
+                if (canHide) {
+                    IconButton({ hide(!hidden) }, Modifier.mintPress().background(colors.surface, CircleShape)) {
+                        Glyph(if (hidden) R.drawable.mint_eye_off else R.drawable.mint_eye,
+                            if (hidden) "显示成绩与排名" else "隐藏成绩与排名", colors.onSurface)
+                    }
                 } else if (page == "rooms") {
                     TextButton({ retry++ }, enabled = !loading) { Text("更新缓存") }
+                } else if (page != "hub" && model.academic) {
+                    TextButton({ model.refreshSection(page) }, enabled = !model.busy) { Text("同步教务") }
                 }
             }
-            if (loading || model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (loading && data == null && page != "hub") {
+                Box(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(16.dp)) { MintPlaceholder() }
+            } else if (loading || model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = if (page == "rooms") 10.dp else 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(if (page == "rooms") 9.dp else 12.dp)) {
@@ -134,12 +149,13 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                     OutlinedButton({ retry++ }) { Text("重新读取") }
                 }
                 if (data?.optBoolean("cacheFailed") == true) Text("本机保存失败，当前仍可查看。")
+                var checked = ""
                 if (page == "rooms") {
                     if (rooms == null && !loading && error == null) Text("尚未获取空教室数据，请等待管理员核验采集账号。")
                 } else if (page != "hub") {
                     val time = rows.objects().mapNotNull { it.optString("checkedAt").instant() }.maxOrNull()
                     val info = listOfNotNull(time?.let { "最近核实 ${stamp.format(it)}" }, job?.let(::schoolJobStatus))
-                    if (info.isNotEmpty()) Text(info.joinToString(" · "), color = colors.onSurfaceVariant)
+                    checked = info.joinToString(" · ")
                     if (!loading && error == null && rows.length() == 0)
                         Text(if (job?.optString("state") == "done") "校方暂无记录" else "暂未获取到完整记录")
                 }
@@ -147,10 +163,16 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                 if (termMismatch) Text("空教室快照属于其他学期，请等待本学期更新。")
                 else if (page == "rooms") Rooms(rooms, current, model.weeks)
                 else if (page == "hub" || data != null) {
-                    AcademicPage(page, rows, hidden, {
-                        hidden = it
-                        prefs.edit().putBoolean(owner, it).apply()
-                    }, ::open)
+                    AcademicPage(page, rows, gpa, hidden, ::hide, ::open)
+                }
+                if (page != "rooms" && page != "hub") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(checked, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant)
+                        if (canHide && model.academic) {
+                            TextButton({ model.refreshSection(page) }, enabled = !model.busy) { Text("同步教务") }
+                        }
+                    }
                 }
                 if (page == "rooms" && rooms != null && !termMismatch) {
                     val time = rooms.optString("checked_at").instant()
@@ -160,17 +182,21 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 if (page == "hub") {
-                    Text("同步管理", style = MaterialTheme.typography.titleMedium)
-                    for ((section, title) in schoolTitles.filterKeys { it != "hub" && it != "rooms" }) {
-                        val task = states.find { it.optString("section") == section }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(title)
-                                val time = task?.optString("updatedAt")?.instant()
-                                Text(listOfNotNull(task?.let(::schoolJobStatus) ?: "暂无任务", time?.let { stamp.format(it) }).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall)
+                    Text("同步管理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Column(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(22.dp))
+                        .padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        for ((section, title) in schoolTitles.filterKeys { it != "hub" && it != "rooms" }) {
+                            val task = states.find { it.optString("section") == section }
+                            if (section != "profile") HorizontalDivider(color = colors.onSurface.copy(alpha = .07f))
+                            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(title, fontWeight = FontWeight.Medium)
+                                    val time = task?.optString("updatedAt")?.instant()
+                                    Text(listOfNotNull(task?.let(::schoolJobStatus) ?: "暂无任务", time?.let { stamp.format(it) }).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                }
+                                if (model.academic) TextButton({ model.refreshSection(section) }, enabled = !model.busy) { Text("同步") }
                             }
-                            if (model.academic) TextButton({ model.refreshSection(section) }, enabled = !model.busy) { Text("同步") }
                         }
                     }
                 }

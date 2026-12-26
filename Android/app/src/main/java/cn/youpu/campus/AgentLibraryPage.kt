@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -110,89 +109,86 @@ internal fun AgentLibraryPage(
     val edit = editing
     val chosen = selected
     val list = library.items
-    Column(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton({ close() }) { Text("返回") }
-            Text(when {
-                edit?.memory == true -> "确认记忆"
-                edit != null -> "预览与编辑技能"
-                chosen != null -> "查看与使用"
-                else -> "奶蛙对我的了解"
-            },fontWeight=FontWeight.Bold,fontSize=21.sp)
-        }
-        if (library.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (library.error.isNotBlank()) Text(library.error,color=MaterialTheme.colorScheme.error)
-        if (list == null) return@Column
-        if (edit != null) {
-            LibraryEditor(edit,goals,library.busy) { step ->
-                val next = edit.previous?.edit(step) ?: LibraryItem(UUID.randomUUID().toString(),edit.memory,listOf(step))
-                replace(edit.previous,next)
-            }
-            return@Column
-        }
-        if (message.isNotEmpty()) Text(message,color=MaterialTheme.colorScheme.primary,fontSize=14.sp)
-        if (chosen != null) {
-            LibraryDetail(chosen,goals,goal,library.busy,
-                onGoal={ goal=it },
-                onEdit={ editing=LibraryEdit(chosen,it,chosen.memory) },
-                onSwitch={ replace(chosen,chosen.copy(enabled=!chosen.enabled)) },
-                onDelete={ deleting=chosen },
-                onExport={
-                    if (journal.canExport) exporting=chosen else message="登录后可导出本机保存的记忆。"
-                },
-                onUse={ text -> use(chosen) { onUse(text) } },
-                onLookup={ source -> use(chosen) { onLookup(source) } })
-        } else {
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                tabs.forEach { (key,name) ->
-                    FilterChip(tab==key,{ tab=key; search=""; message="" },{ Text(name) })
+    val title = when {
+        edit?.memory == true -> "确认记忆"
+        edit != null -> "预览与编辑技能"
+        chosen != null -> if (chosen.memory) "记忆详情" else "技能详情"
+        else -> "奶蛙资料"
+    }
+    Column(Modifier.fillMaxSize().mintEnter(title)) {
+        MintTopBar(title,::close)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) section@{
+            if (library.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (library.error.isNotBlank()) Text(library.error,color=MaterialTheme.colorScheme.error)
+            if (list == null) return@section
+            if (edit != null) {
+                LibraryEditor(edit,goals,library.busy) { step ->
+                    val next = edit.previous?.edit(step) ?: LibraryItem(UUID.randomUUID().toString(),edit.memory,listOf(step))
+                    replace(edit.previous,next)
                 }
+                return@section
             }
-            if (tab=="history") {
-                HistorySearch(chats,search,{ search=it },onHistory)
+            if (message.isNotEmpty()) Text(message,color=MaterialTheme.colorScheme.primary,fontSize=14.sp)
+            if (chosen != null) {
+                LibraryDetail(chosen,goals,goal,library.busy,
+                    onGoal={ goal=it },
+                    onEdit={ editing=LibraryEdit(chosen,it,chosen.memory) },
+                    onSwitch={ replace(chosen,chosen.copy(enabled=!chosen.enabled)) },
+                    onDelete={ deleting=chosen },
+                    onExport={
+                        if (journal.canExport) exporting=chosen else message="登录后可导出本机保存的记忆。"
+                    },
+                    onUse={ text -> use(chosen) { onUse(text) } },
+                    onLookup={ source -> use(chosen) { onLookup(source) } })
             } else {
-                val memory = tab=="memory"
-                if (library.temporary) Text("体验模式仅在本次保留。",fontSize=13.sp)
-                GoalChoices(goals,goal,"全部目标") { goal=it }
-                if (memory && goal in goals) {
-                    var progress by remember(goal) { mutableStateOf("") }
-                    LaunchedEffect(goal,journal.version) {
-                        journal.attempt {
-                            progress = journal.read {
-                                val tasks = goalTasks(goal)
-                                val next = tasks.firstOrNull { it.finished == null }
-                                if (tasks.isEmpty()) "暂无关联待办"
-                                else "已完成 ${tasks.count { it.finished != null }}/${tasks.size}" +
-                                    (next?.let { " · 下一项 ${it.date}  ${it.title}" } ?: "")
+                LibraryTabs(tabs,tab) { tab=it; search=""; message="" }
+                if (tab=="history") {
+                    HistorySearch(chats,search,{ search=it },onHistory)
+                } else {
+                    val memory = tab=="memory"
+                    if (library.temporary) AgentCaption("体验模式仅在本次保留。")
+                    GoalChoices(goals,goal,"全部目标") { goal=it }
+                    if (memory && goal in goals) {
+                        var progress by remember(goal) { mutableStateOf("") }
+                        LaunchedEffect(goal,journal.version) {
+                            journal.attempt {
+                                progress = journal.read {
+                                    val tasks = goalTasks(goal)
+                                    val next = tasks.firstOrNull { it.finished == null }
+                                    if (tasks.isEmpty()) "暂无关联待办"
+                                    else "已完成 ${tasks.count { it.finished != null }}/${tasks.size}" +
+                                        (next?.let { " · 下一项 ${it.date}  ${it.title}" } ?: "")
+                                }
                             }
                         }
+                        Text(progress,maxLines=2,color=MaterialTheme.colorScheme.primary)
                     }
-                    Text(progress,maxLines=2,color=MaterialTheme.colorScheme.primary)
-                }
-                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Button({
-                        editing=LibraryEdit(null,LibraryStep("","","手动创建",goal),memory)
-                    }) { Text(if (memory) "＋ 新增记忆" else "＋ 描述一个技能") }
-                    if (!memory) OutlinedButton({ picker.launch(arrayOf("*/*")) }) { Text("导入 SKILL.md") }
-                }
-                OutlinedTextField(search,{ search=it },Modifier.fillMaxWidth(),label={ Text("搜索标题或内容") },singleLine=true)
-                val matches = list.filter { item ->
-                    val step = item.current
-                    item.memory==memory && (goal.isEmpty() || step.goalId.isEmpty() || step.goalId==goal) &&
-                        (step.title.contains(search,true) || step.body.contains(search,true))
-                }
-                if (matches.isEmpty()) Text(if (memory) "还没有匹配的记忆。可以在聊天中说「记住：听力先盲听」。" else "没有匹配的技能。")
-                key(tab,goal,search) {
-                    LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(bottom=18.dp)) {
-                        items(matches,key={ it.id }) { item ->
-                            Surface(Modifier.fillMaxWidth().clickable { selected=item; message="" },
-                                color=MaterialTheme.colorScheme.surfaceContainerLow,shape=RoundedCornerShape(16.dp)) {
-                                Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                                    Text(item.current.title,fontWeight=FontWeight.SemiBold,maxLines=2)
-                                    Text(item.current.body,maxLines=2,fontSize=14.sp)
-                                    Text(listOf(item.current.source,scopeName(goals,item.current.goalId),
-                                        if (!item.enabled) "已停用" else if (memory) "已确认" else "v"+item.steps.size).joinToString(" · "),
-                                        color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Button({
+                            editing=LibraryEdit(null,LibraryStep("","","手动创建",goal),memory)
+                        }) { Text(if (memory) "＋ 新增记忆" else "＋ 描述一个技能") }
+                        if (!memory) OutlinedButton({ picker.launch(arrayOf("*/*")) }) { Text("导入 SKILL.md") }
+                    }
+                    LibrarySearch(search,"搜索标题或内容") { search=it }
+                    val matches = list.filter { item ->
+                        val step = item.current
+                        item.memory==memory && (goal.isEmpty() || step.goalId.isEmpty() || step.goalId==goal) &&
+                            (step.title.contains(search,true) || step.body.contains(search,true))
+                    }
+                    if (matches.isEmpty()) AgentCaption(if (memory) "暂无匹配的记忆。试试对奶蛙说「记住：听力先盲听」。" else "暂无匹配的技能。")
+                    key(tab,goal,search) {
+                        LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(bottom=18.dp)) {
+                            items(matches,key={ it.id }) { item ->
+                                Surface(onClick = { selected=item; message="" },modifier = Modifier.fillMaxWidth().mintPress(),
+                                    color = MaterialTheme.colorScheme.surface,shape = RoundedCornerShape(18.dp)) {
+                                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                        Text(item.current.title,fontWeight=FontWeight.SemiBold,maxLines=2)
+                                        Text(item.current.body,maxLines=2,fontSize=14.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(listOf(item.current.source,scopeName(goals,item.current.goalId),
+                                            if (!item.enabled) "已停用" else if (memory) "已确认" else "v"+item.steps.size).joinToString(" · "),
+                                            color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
+                                    }
                                 }
                             }
                         }
@@ -222,8 +218,8 @@ internal fun GoalChoices(goals: Map<String,String>, goal: String, emptyLabel: St
 
 @Composable
 private fun HistorySearch(chats: List<ChatThread>, search: String, change: (String) -> Unit, open: (ChatThread) -> Unit) {
-    OutlinedTextField(search,change,Modifier.fillMaxWidth(),label={ Text("输入历史对话关键词") },singleLine=true)
-    Text("仅在本机搜索普通问答，排除独立对话、联网及一次性资料。",fontSize=14.sp)
+    LibrarySearch(search,"输入历史对话关键词",change)
+    AgentCaption("仅在本机搜索普通问答，排除独立对话、联网及一次性资料。")
     val found by produceState<List<Pair<ChatThread,Exchange>>?>(null,chats,search) {
         value=null
         value=withContext(Dispatchers.Default) { historyMatches(chats,search) }
@@ -231,11 +227,11 @@ private fun HistorySearch(chats: List<ChatThread>, search: String, change: (Stri
     if (found?.isEmpty() == true && search.isNotBlank()) Text("未找到匹配的原文。")
     LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         items(found.orEmpty()) { (thread,turn) ->
-            OutlinedCard(onClick={ open(thread) },modifier=Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
+            Surface(onClick = { open(thread) },modifier = Modifier.fillMaxWidth().mintPress(),shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(thread.title+" ›",fontWeight=FontWeight.Bold,maxLines=1)
                     Text(turn.question,maxLines=2)
-                    Text(turn.answer.text,maxLines=4,fontSize=14.sp)
+                    Text(turn.answer.text,maxLines=4,fontSize=14.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

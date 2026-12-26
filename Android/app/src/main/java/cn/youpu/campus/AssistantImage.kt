@@ -2,17 +2,22 @@ package cn.youpu.campus
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -23,23 +28,36 @@ import javax.net.ssl.HttpsURLConnection
 internal fun ReplyImage(url: String, caption: String) = key(url) {
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     var picture by remember { mutableStateOf<ImageBitmap?>(null) }
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val image = picture
-    Surface(Modifier.fillMaxWidth(),shape = RoundedCornerShape(14.dp),color = colors.surfaceContainerLow) {
+    Surface(Modifier.fillMaxWidth(),shape = RoundedCornerShape(18.dp),color = colors.surface) {
         Column {
-            if (image != null) Image(image,caption,Modifier.fillMaxWidth().heightIn(max = 420.dp)
-                .aspectRatio(image.width.toFloat()/image.height))
-            Row(Modifier.padding(horizontal = 12.dp,vertical = 6.dp),verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    if (caption.isNotBlank()) Text(caption,fontSize = 14.sp)
-                    Text(URI(url).host,fontSize = 12.sp,color = colors.onSurfaceVariant)
+            if (image != null) Image(image,caption.ifBlank { "图片" },
+                Modifier.fillMaxWidth().heightIn(max = 420.dp).aspectRatio(image.width.toFloat()/image.height)
+                    .mintEnter(url).clickable(onClickLabel = "展开图片") { expanded = true })
+            Column(Modifier.padding(horizontal = 14.dp,vertical = 6.dp)) {
+                if (caption.isNotBlank()) Text(caption,fontSize = 14.sp,lineHeight = 21.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(remember(url) { URI(url).host },Modifier.weight(1f),style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
+                    if (image == null) TextButton({ confirm = true },Modifier.mintPress().widthIn(max = 126.dp),enabled = !loading) {
+                        Text(when { loading -> "加载中…"; failed -> "加载失败，重试"; else -> "加载图片" })
+                    } else TextButton({ expanded = true },Modifier.mintPress()) { Text("展开") }
                 }
-                if (image == null) TextButton({ confirm = true },enabled = !loading) {
-                    Text(when { loading -> "加载中…"; failed -> "加载失败，重试"; else -> "加载图片" })
-                }
+            }
+        }
+    }
+    if (expanded && image != null) Dialog(onDismissRequest = { expanded = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
+            Image(image,caption.ifBlank { "图片" },Modifier.fillMaxSize().mintEnter(url)
+                .clickable(onClickLabel = "收起图片") { expanded = false })
+            Box(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
+                MintIcon(R.drawable.mint_x,"收起图片") { expanded = false }
             }
         }
     }

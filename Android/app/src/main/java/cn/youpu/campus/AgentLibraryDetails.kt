@@ -19,22 +19,24 @@ internal fun LibraryEditor(edit: LibraryEdit, goals: Map<String,String>, busy: B
     var tools by remember { mutableStateOf(false) }
     val original = edit.previous?.current
     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text(if (edit.memory) "请核对内容和范围。只在你点选使用时带入，未经确认不会发给模型。"
+        AgentCaption(if (edit.memory) "请核对内容和范围。只在你点选使用时带入，未经确认不会发给模型。"
             else "保存后可按步骤在本机使用。查询需单独授权，选择发给模型可能计费。")
         Text("来源 · "+step.source,color=MaterialTheme.colorScheme.primary)
-        if (original != null && original!=step) {
-            Text("原版本 · "+original.title,fontWeight=FontWeight.SemiBold)
-            Text(original.body,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        AgentGroup {
+            if (original != null && original!=step) {
+                Text("原版本 · "+original.title,fontWeight=FontWeight.SemiBold)
+                Text(original.body,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (step.source=="导入 SKILL.md") {
+                Text("仅导入文本，不执行脚本或下载附件。请核对说明中的外部链接和指令。")
+                if (step.pendingTools.isNotBlank()) Text("以下声明不导入，也不会授予权限："+step.pendingTools,
+                    color=MaterialTheme.colorScheme.error)
+            }
+            OutlinedTextField(step.title,{ step=step.copy(title=it) },Modifier.fillMaxWidth(),singleLine=true,
+                label={ Text(if (edit.memory) "简短标题" else "技能名") })
+            OutlinedTextField(step.body,{ step=step.copy(body=it) },Modifier.fillMaxWidth(),minLines=4,maxLines=11,
+                label={ Text(if (edit.memory) "偏好或学习方法" else "描述要怎么做，每行一步") })
         }
-        if (step.source=="导入 SKILL.md") {
-            Text("仅导入文本，不执行脚本或下载附件。请核对说明中的外部链接和指令。")
-            if (step.pendingTools.isNotBlank()) Text("以下声明不导入，也不会授予权限："+step.pendingTools,
-                color=MaterialTheme.colorScheme.error)
-        }
-        OutlinedTextField(step.title,{ step=step.copy(title=it) },Modifier.fillMaxWidth(),singleLine=true,
-            label={ Text(if (edit.memory) "简短标题" else "技能名") })
-        OutlinedTextField(step.body,{ step=step.copy(body=it) },Modifier.fillMaxWidth(),minLines=4,maxLines=11,
-            label={ Text(if (edit.memory) "偏好或学习方法" else "描述要怎么做，每行一步") })
         Text("适用目标",fontWeight=FontWeight.SemiBold)
         if (goals.isEmpty()) Text("暂无目标，保存为通用。也可以先创建目标再关联。")
         GoalChoices(goals,step.goalId,"通用") { step=step.copy(goalId=it) }
@@ -72,10 +74,13 @@ internal fun LibraryDetail(
     val used = if (item.used==0L) "还未使用" else DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
         .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(item.used))
     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text(step.title,fontSize=20.sp,fontWeight=FontWeight.Bold)
-        Text(step.source+" · "+scopeName(goals,step.goalId)+" · "+if (item.enabled) "已启用" else "已停用")
-        Text("上次选用 · $used",fontSize=13.sp)
-        Text(step.body)
+        AgentGroup {
+            Text(step.title,fontSize=20.sp,fontWeight=FontWeight.Bold)
+            AgentCaption(step.source+" · "+scopeName(goals,step.goalId)+" · "+if (item.enabled) "已启用" else "已停用")
+            AgentCaption("上次选用 · $used")
+            HorizontalDivider()
+            Text(step.body,lineHeight=26.sp)
+        }
         if (!item.memory && item.used > 0) {
             Text("上次练习后有想调整的步骤吗？可以保留原版，修改后再试。",fontSize=14.sp)
             TextButton({ onEdit(step) },enabled=!busy) { Text("改进这个技能") }
@@ -112,7 +117,7 @@ internal fun LibraryDetail(
                     if (note.isNotBlank()) appendLine("本次补充："+note)
                 }
                 onUse(prompt)
-            }) { Text("带到奶蛙预览") }
+            },Modifier.fillMaxWidth().mintPress()) { Text("带到奶蛙预览") }
         }
         HorizontalDivider()
         Row(Modifier.horizontalScroll(rememberScrollState())) {

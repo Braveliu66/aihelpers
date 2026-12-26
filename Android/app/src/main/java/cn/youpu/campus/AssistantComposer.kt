@@ -9,7 +9,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -20,16 +19,19 @@ import java.util.Locale
 
 @Composable
 internal fun ChatHeader(s: AssistantSession, busy: Boolean, back: () -> Unit, page: (String) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment = Alignment.CenterVertically) {
-        IconButton(back,Modifier.rotate(180f)) { Glyph(R.drawable.ic_chevron_right,"返回",colors.onSurface,23) }
-        Text(if (s.current.isolated) "独立对话" else "奶蛙",Modifier.weight(1f),
-            color = colors.onSurface,fontWeight = FontWeight.SemiBold,fontSize = 19.sp)
-        if (!s.current.isolated) TextButton({ page("hub") },enabled = !busy) { Text("助手") }
-        IconButton({ page("history") },enabled = !busy) { Glyph(R.drawable.ic_messages_square,"历史对话",colors.onSurface,21) }
-        TextButton({ s.select(ChatThread(false)) },enabled = !busy) {
-            Glyph(R.drawable.ic_plus,null,colors.onSurface,18)
-            Text("新对话",color = colors.onSurface,modifier = Modifier.padding(start = 3.dp))
+    MintTopBar(if (s.current.isolated) "独立对话" else "奶蛙",back) {
+        val colors = MaterialTheme.colorScheme
+        Row(Modifier.background(colors.surface.copy(alpha = .87f),CircleShape),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (!s.current.isolated) IconButton({ page("hub") },Modifier.mintPress().size(46.dp),enabled = !busy) {
+                Glyph(R.drawable.mint_sparkles,"助手",colors.primary,21)
+            }
+            IconButton({ page("history") },Modifier.mintPress().size(46.dp),enabled = !busy) {
+                Glyph(R.drawable.mint_messages_square,"历史对话",colors.onSurface,20)
+            }
+            IconButton({ s.select(ChatThread(false)) },Modifier.mintPress().size(46.dp),enabled = !busy) {
+                Glyph(R.drawable.mint_plus,"新对话",colors.onSurface,21)
+            }
         }
     }
 }
@@ -47,10 +49,10 @@ private fun ContextMeter(s: AssistantSession, config: AssistantConfig, settings:
     val colors = MaterialTheme.colorScheme
     val tint = if (tokens >= config.threshold) colors.primary else colors.onSurfaceVariant
     TextButton({ details = true },contentPadding = PaddingValues(horizontal = 6.dp),
-        modifier = Modifier.semantics { contentDescription = "对话上下文预计占用 $label" }) {
+        modifier = Modifier.widthIn(max = 72.dp).semantics { contentDescription = "对话上下文预计占用 $label" }) {
         CircularProgressIndicator(progress = { ratio.coerceAtMost(1f) },modifier = Modifier.size(15.dp),
             strokeWidth = 2.dp,color = tint,trackColor = colors.outlineVariant)
-        Text(label,Modifier.padding(start = 5.dp),fontSize = 12.sp,color = tint)
+        Text(label,Modifier.padding(start = 5.dp),fontSize = 12.sp,color = tint,maxLines = 1)
     }
     if (details) AlertDialog(onDismissRequest = { details = false },title = { Text("上下文用量") },text = {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -75,48 +77,52 @@ internal fun ChatComposer(s: AssistantSession, busy: Boolean, web: Boolean, atta
     val colors = MaterialTheme.colorScheme
     val config = s.config
     var menu by remember { mutableStateOf(false) }
-    Surface(Modifier.fillMaxWidth().padding(bottom = 10.dp),shape = RoundedCornerShape(26.dp),
-        color = colors.surface,shadowElevation = 2.dp,border = BorderStroke(1.dp,colors.outlineVariant.copy(alpha = .55f))) {
-        Column(Modifier.padding(8.dp)) {
-            BasicTextField(s.input,{ s.input = it },Modifier.fillMaxWidth()
-                .heightIn(min = 42.dp).padding(horizontal = 12.dp,vertical = 9.dp),
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp,vertical = 10.dp),shape = RoundedCornerShape(29.dp),
+        color = colors.surface,shadowElevation = 5.dp,border = BorderStroke(1.dp,colors.onSurface.copy(alpha = .06f))) {
+        Row(Modifier.padding(horizontal = 6.dp,vertical = 5.dp),verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                if (config?.deepSeek == true) {
+                    TextButton({ menu = true },Modifier.widthIn(max = 86.dp).mintPress(),enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 5.dp)) {
+                        Text(if (web) "联网一次" else s.mode.label,fontSize = 13.sp)
+                        Glyph(R.drawable.mint_chevron_down,"模型与对话选项",colors.primary,14)
+                    }
+                } else IconButton({ menu = true },Modifier.mintPress(),enabled = !busy) {
+                    Glyph(R.drawable.mint_settings,"模型与对话选项",colors.onSurfaceVariant,21)
+                }
+                DropdownMenu(menu,{ menu = false }) {
+                    DropdownMenuItem(text = { Text("模型与 API") },onClick = { menu = false; settings() })
+                    DropdownMenuItem(text = { Text("新建独立对话") },onClick = { menu = false; s.select(ChatThread(true)) })
+                    if (config?.deepSeek == true) {
+                        HorizontalDivider()
+                        Thinking.entries.forEach { value ->
+                            DropdownMenuItem(text = { Text(value.label + if (value == s.mode) "  ✓" else "") },
+                                onClick = { menu = false; s.mode = value })
+                        }
+                        DropdownMenuItem(text = { Text(if (web) "取消联网" else "联网一次") },enabled = !attached,
+                            onClick = { menu = false; toggleWeb() })
+                    }
+                }
+            }
+            BasicTextField(s.input,{ s.input = it },Modifier.weight(1f).padding(vertical = 9.dp,horizontal = 3.dp),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),maxLines = 5,enabled = !busy,
                 decorationBox = { inner ->
                     Box {
-                        if (s.input.isEmpty()) Text(if (web) "输入公开查询条件" else "发消息给奶蛙",color = colors.onSurfaceVariant)
+                        if (s.input.isEmpty()) Text(if (web) "输入公开查询条件" else "发消息给奶蛙",
+                            color = colors.onSurfaceVariant,maxLines = 1)
                         inner()
                     }
                 })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    IconButton({ menu = true },enabled = !busy) { Glyph(R.drawable.ic_settings,"模型与对话选项",colors.onSurface,21) }
-                    DropdownMenu(menu,{ menu = false }) {
-                        DropdownMenuItem(text = { Text("模型与 API") },onClick = { menu = false; settings() })
-                        DropdownMenuItem(text = { Text("新建独立对话") },onClick = { menu = false; s.select(ChatThread(true)) })
-                        if (config?.deepSeek == true) {
-                            HorizontalDivider()
-                            Thinking.entries.forEach { value ->
-                                DropdownMenuItem(text = { Text(value.label + if (value == s.mode) "  ✓" else "") },
-                                    onClick = { menu = false; s.mode = value })
-                            }
-                            DropdownMenuItem(text = { Text(if (web) "取消联网" else "联网一次") },enabled = !attached,
-                                onClick = { menu = false; toggleWeb() })
-                        }
-                    }
+            if (config != null && s.pending.isEmpty()) ContextMeter(s,config,settings)
+            if (s.pending.isNotEmpty()) {
+                FilledIconButton(s::stop,Modifier.mintPress().semantics { contentDescription = "停止生成" },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.onSurface)) {
+                    Box(Modifier.size(14.dp).background(colors.surface,RoundedCornerShape(3.dp)))
                 }
-                if (config?.deepSeek == true) TextButton({ menu = true },enabled = !busy,
-                    contentPadding = PaddingValues(horizontal = 3.dp)) { Text(if (web) "联网一次" else s.mode.label) }
-                Spacer(Modifier.weight(1f))
-                if (s.pending.isNotEmpty()) {
-                    FilledTonalButton(s::stop) { Text("停止生成") }
-                } else {
-                    if (config != null) ContextMeter(s,config,settings)
-                    FilledIconButton(send,enabled = !busy && s.input.isNotBlank(),shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.onSurface,contentColor = colors.surface)) {
-                        Text("↑",Modifier.semantics { contentDescription = "发送" },fontSize = 23.sp,fontWeight = FontWeight.Bold)
-                    }
-                }
+            } else FilledIconButton(send,Modifier.mintPress(),enabled = !busy && s.input.isNotBlank(),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary)) {
+                Glyph(R.drawable.mint_send,"发送",LocalContentColor.current,20)
             }
         }
     }

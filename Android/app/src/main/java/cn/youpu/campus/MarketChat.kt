@@ -3,6 +3,9 @@ package cn.youpu.campus
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.compose.foundation.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import cn.youpu.campus.R.drawable as Art
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -67,10 +70,10 @@ internal fun MarketChat(pages: MarketPages, id: String) {
     } else if (thread.title.isBlank()) {
         Text("商品暂不可见", Modifier.padding(vertical = 8.dp))
     } else {
-        Surface({ pages.go("item/" + thread.item) }, shape = marketRound) {
+        Surface({ pages.go("item/" + thread.item) }, Modifier.mintPress(), shape = marketRound) {
             Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = marketGap) {
-                if (thread.photo) MarketPhoto(market, thread.item, true, Modifier.size(44.dp))
+                if (thread.photo) MarketPhoto(market, thread.item, true, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)))
                 Column(Modifier.weight(1f)) {
                     Text(thread.title, fontWeight = FontWeight.Bold, maxLines = 1)
                     Text("¥" + marketPrice(thread.price) + " · " + when {
@@ -79,7 +82,7 @@ internal fun MarketChat(pages: MarketPages, id: String) {
                         else -> "在售"
                     }, fontSize = 13.sp)
                 }
-                Text("详情 ›")
+                Glyph(Art.mint_chevron_right, "详情", MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -95,7 +98,9 @@ internal fun MarketChat(pages: MarketPages, id: String) {
                 Column(Modifier.fillMaxWidth(),
                     horizontalAlignment = if (message.mine) Alignment.End else Alignment.Start) {
                     Text(marketTime(message.at), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Surface(Modifier.widthIn(max = 282.dp), shape = marketRound,
+                    Surface(Modifier.widthIn(max = 282.dp).padding(top = 4.dp),
+                        shape = if (message.mine) RoundedCornerShape(18.dp, 5.dp, 18.dp, 18.dp)
+                            else RoundedCornerShape(5.dp, 18.dp, 18.dp, 18.dp),
                         color = if (message.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
                         Text(message.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                     }
@@ -136,12 +141,15 @@ private fun ComposeMessage(market: MarketState, thread: MarketThread, latest: Ma
         TextButton({ text = if (thread.selling) "今天方便面交吗？" else "价格可以优惠吗？" },
             enabled = enabled) { Text(if (thread.selling) "询问时间" else "询价") }
     }
-    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, marketRound).padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
         MarketField("发消息", text, 1000, Modifier.weight(1f), lines = 3) { text = it }
         Button({
             val draft = text
             send(draft) { if (text == draft) text = "" }
-        }, enabled = enabled && text.isNotBlank()) { Text("发送") }
+        }, Modifier.mintPress(), enabled = enabled && text.isNotBlank(), contentPadding = PaddingValues(12.dp)) {
+            Glyph(Art.mint_send, "发送", LocalContentColor.current, 19)
+        }
     }
     if (offer && thread.ended.isEmpty()) MeetingDialog(enabled, { offer = false }) {
         offer = false

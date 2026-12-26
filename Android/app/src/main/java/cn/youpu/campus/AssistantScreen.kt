@@ -28,10 +28,11 @@ private val bubble = RoundedCornerShape(18.dp)
 
 @Composable
 internal fun AssistantScreen(
-    model: CampusModel, journal: JournalSession, s: AssistantSession, settingsFirst: Boolean, back: () -> Unit
+    model: CampusModel, journal: JournalSession, s: AssistantSession, start: String, back: () -> Unit
 ) {
-    var page by remember { mutableStateOf(if (settingsFirst) "settings" else "") }
-    var library by remember { mutableStateOf(LibraryRequest()) }
+    val settingsFirst = start == "settings"
+    var page by remember { mutableStateOf(start) }
+    var library by remember { mutableStateOf(if (start == "library") LibraryRequest("memory") else LibraryRequest()) }
     var title by remember { mutableStateOf("") }
     var selectedTool by remember { mutableStateOf<CampusSource?>(null) }
     var planText by remember { mutableStateOf("") }
@@ -43,11 +44,18 @@ internal fun AssistantScreen(
         previous = page
         page = next
     }
-    fun close() { page = if (previous == "hub") "hub" else ""; previous = "" }
+    fun close() {
+        when {
+            previous == "hub" -> page = "hub"
+            page == start && previous.isEmpty() -> back()
+            else -> page = ""
+        }
+        previous = ""
+    }
     fun openLibrary(request: LibraryRequest) { library = request; open("library") }
     val colors = MaterialTheme.colorScheme
-    BackHandler { if (page.isEmpty() || settingsFirst && page == "settings") back() else page = "" }
-    Box(Modifier.fillMaxSize().background(colors.surface)
+    BackHandler { if (page.isEmpty()) back() else close() }
+    Box(Modifier.fillMaxSize().background(colors.background)
         .safeDrawingPadding().imePadding(),contentAlignment = Alignment.TopCenter) {
         Box(Modifier.widthIn(max = 660.dp).fillMaxSize()) {
             when {
@@ -96,27 +104,29 @@ internal fun AssistantScreen(
 @Composable
 private fun ChatHistory(s: AssistantSession, back: () -> Unit) {
     var remove by remember { mutableStateOf<ChatThread?>(null) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(back) { Text("返回") }
-            Text("我的对话",fontSize = 21.sp,fontWeight = FontWeight.Bold)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button({ s.select(ChatThread(false)); back() },enabled = !s.busy) { Text("＋ 新对话") }
-            OutlinedButton({ s.select(ChatThread(true)); back() },enabled = !s.busy) { Text("＋ 独立对话") }
-        }
-        Text("独立对话每次单独选资料。写入全局待办前会预览。",Modifier.padding(vertical = 12.dp),fontSize = 14.sp)
-        if (s.error.isNotBlank()) Text(s.error,color = MaterialTheme.colorScheme.error)
-        if (s.chats.isEmpty()) Text("这里会保留普通问答。校园查询和一次性资料问答不存入历史。")
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(s.chats,key = { it.id }) { item ->
-                Surface(shape = bubble,color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).clickable(enabled = !s.busy) { s.select(item); back() }) {
-                            Text(item.title,maxLines = 2,fontWeight = FontWeight.SemiBold)
-                            Text((if (item.isolated) "独立" else "普通") + " · ${item.turns.size} 轮",fontSize = 13.sp)
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().mintEnter("history")) {
+        MintTopBar("我的对话",back)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button({ s.select(ChatThread(false)); back() },enabled = !s.busy) { Text("＋ 新对话") }
+                FilledTonalButton({ s.select(ChatThread(true)); back() },enabled = !s.busy) { Text("＋ 独立对话") }
+            }
+            Text("独立对话每次单独选资料。写入全局待办前会预览。",Modifier.padding(vertical = 12.dp),
+                color = colors.onSurfaceVariant,fontSize = 14.sp)
+            if (s.error.isNotBlank()) Text(s.error,color = MaterialTheme.colorScheme.error)
+            if (s.chats.isEmpty()) Text("这里会保留普通问答。校园查询和一次性资料问答不存入历史。")
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(s.chats,key = { it.id }) { item ->
+                    Surface(onClick = { s.select(item); back() },modifier = Modifier.mintPress(),enabled = !s.busy,
+                        shape = bubble,color = if (item.id == s.current.id) colors.primaryContainer else colors.surface) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                Text(item.title,maxLines = 2,fontWeight = FontWeight.SemiBold)
+                                Text((if (item.isolated) "独立" else "普通") + " · ${item.turns.size} 轮",fontSize = 13.sp,color = colors.onSurfaceVariant)
+                            }
+                            TextButton({ remove = item },enabled = !s.busy) { Text("删除",color = colors.error) }
                         }
-                        TextButton({ remove = item },enabled = !s.busy) { Text("删除") }
                     }
                 }
             }
@@ -212,20 +222,23 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         // 滚动本身也会改变 layoutInfo。只在内容或视口尺寸改变时请求下一次布局对齐末尾。
         list.requestScrollToItem(count)
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().mintEnter(thread.id)) {
         ChatHeader(s,busy,back,page)
-        if (thread.isolated) Text("仅用本对话与单独选择的资料",fontSize = 13.sp,color = colors.primary)
+        if (thread.isolated) Text("仅用本对话与单独选择的资料",Modifier.align(Alignment.CenterHorizontally),
+            fontSize = 13.sp,color = colors.primary)
         if (count == 0) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
-                Image(painterResource(R.drawable.frog),null,Modifier.size(60.dp))
+                Image(painterResource(R.drawable.frog),null,Modifier.size(80.dp))
                 Spacer(Modifier.height(14.dp))
                 Text("今天想聊点什么？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
-                if (config == null) TextButton({ page("settings") }) { Text("连接自己的模型") }
+                Spacer(Modifier.height(12.dp))
+                if (config == null) FilledTonalButton({ page("settings") },Modifier.mintPress()) { Text("连接自己的模型") }
+                else Text(config.model,color = colors.onSurfaceVariant,fontSize = 14.sp,maxLines = 1)
             }
         } else LazyColumn(Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewportHeight = it.height },
             state = list,verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(top = 12.dp)) {
+            contentPadding = PaddingValues(horizontal = 16.dp,vertical = 12.dp)) {
             for (position in 0..thread.turns.size) {
                 temporary[position]?.let { turns ->
                     items(turns) { turn ->
@@ -249,17 +262,12 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                     }
                     turn.answer.sources.forEachIndexed { i, url -> SourceLink("来源 ${i + 1}",url) }
                     if (!thread.isolated && !turn.search && position == thread.turns.lastIndex) {
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            if (needsPlan(turn.question)) TextButton({ plan(turn.question + "\n" + turn.answer.text,-1) },
-                                enabled = !busy) { Text("拟定可编辑计划") }
-                            TextButton({ library(LibraryRequest("memory",turn.answer.text)) },enabled = !busy) { Text("保存为学习方法") }
-                            TextButton({ library(LibraryRequest("skills",turn.answer.text)) },enabled = !busy) { Text("整理为技能") }
-                        }
+                        ReplyActions(turn,busy,library,plan)
                     }
                 }
             }
             if (local != null) item {
-                Surface(shape = bubble,color = colors.surfaceContainerLow) {
+                Surface(shape = bubble,color = colors.surface) {
                     Column(Modifier.fillMaxWidth().padding(15.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(local.heading,fontWeight = FontWeight.Bold)
                         if (local.undo != null) TextButton({ s.undo(local.undo) },enabled = !busy) { Text("撤销新增") }
@@ -303,7 +311,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             item { Spacer(Modifier.height(1.dp)) }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (s.error.isNotBlank()) Text(s.error,color = colors.error,fontSize = 14.sp)
+        if (s.error.isNotBlank()) Text(s.error,Modifier.padding(horizontal = 16.dp),color = colors.error,fontSize = 14.sp)
         if (selected != null) TextButton({ selected = null }) { Text("一次性资料 · ${selected!!.title.take(16)}   ×") }
         if (s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
         ChatComposer(s,busy,web,selected != null || s.material.isNotEmpty(),{ web = !web },{ page("settings") },::send)
@@ -360,6 +368,23 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
 }
 
 @Composable
+private fun ReplyActions(turn: Exchange, busy: Boolean, library: (LibraryRequest) -> Unit, plan: (String,Int) -> Unit) {
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.background(MaterialTheme.colorScheme.surface,bubble).horizontalScroll(rememberScrollState())) {
+        if (needsPlan(turn.question)) IconButton({ plan(turn.question + "\n" + turn.answer.text,-1) },
+            Modifier.mintPress(),enabled = !busy) {
+            Glyph(R.drawable.mint_list_checks,"拟定可编辑计划",tint,19)
+        }
+        IconButton({ library(LibraryRequest("memory",turn.answer.text)) },Modifier.mintPress(),enabled = !busy) {
+            Glyph(R.drawable.mint_bookmark,"保存为学习方法",tint,18)
+        }
+        IconButton({ library(LibraryRequest("skills",turn.answer.text)) },Modifier.mintPress(),enabled = !busy) {
+            Glyph(R.drawable.mint_sparkles,"整理为技能",tint,19)
+        }
+    }
+}
+
+@Composable
 private fun LiveAnswer(turn: LiveTurn) {
     var expanded by remember(turn) { mutableStateOf(false) }
     UserBubble(turn.question)
@@ -392,7 +417,8 @@ private fun ChooseTaskDay(title: String, dismiss: () -> Unit, add: (AddTask) -> 
 private fun UserBubble(value: String) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
-        Surface(Modifier.widthIn(max = 440.dp),shape = bubble,color = colors.onSurface.copy(alpha = .065f)) {
+        Surface(Modifier.padding(start = 36.dp).widthIn(max = 440.dp),
+            shape = RoundedCornerShape(20.dp,20.dp,6.dp,20.dp),color = colors.primaryContainer,contentColor = colors.onSurface) {
             SelectionContainer { Text(value,Modifier.padding(horizontal = 16.dp,vertical = 10.dp),lineHeight = 24.sp) }
         }
     }

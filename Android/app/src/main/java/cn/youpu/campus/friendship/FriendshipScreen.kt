@@ -1,12 +1,18 @@
 package cn.youpu.campus
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -17,49 +23,88 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.graphics.Brush
 import kotlinx.coroutines.delay
 
+private val friendCard = RoundedCornerShape(22.dp)
+
 @Composable
-internal fun FriendPanel(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface,RoundedCornerShape(20.dp))
-        .padding(16.dp),verticalArrangement = Arrangement.spacedBy(9.dp),content = content)
+internal fun FriendPanel(accent: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val background = if (accent) Modifier.background(Brush.linearGradient(
+        listOf(colors.primaryContainer, colors.surface)), friendCard)
+    else Modifier.background(colors.surface, friendCard)
+    Column(Modifier.fillMaxWidth().then(background).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
 }
 
 @Composable
-internal fun FriendTitle(label: String) {
-    Text(label, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+internal fun FriendTitle(label: String, icon: Int? = null) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        if (icon != null) Glyph(icon)
+        Text(label, style = MaterialTheme.typography.titleMedium, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
 }
 
 @Composable
 internal fun FriendHint(text: String) {
-    Text(text,style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
 internal fun FriendCheck(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { change(!checked) }.heightIn(min = 44.dp),verticalAlignment = Alignment.CenterVertically) {
-        Text(label,Modifier.weight(1f))
-        Checkbox(checked,change)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).mintPress()
+        .toggleable(checked, role = Role.Checkbox, onValueChange = change).heightIn(min = 46.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, Modifier.weight(1f))
+        Checkbox(checked, onCheckedChange = null)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FriendChips(options: Map<String,String>, selected: Collection<String>, change: (String) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        options.forEach { (id,name) -> FilterChip(id in selected, { change(id) }, { Text(name) }) }
+internal fun FriendChips(options: Map<String, String>, selected: Collection<String>, change: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (id, name) ->
+            val active = id in selected
+            val background by animateColorAsState(if (active) colors.primaryContainer else colors.onSurface.copy(alpha = .055f))
+            Text(name, Modifier.mintPress().clip(RoundedCornerShape(15.dp)).background(background)
+                .selectable(active) { change(id) }.heightIn(min = 40.dp)
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                color = if (active) colors.primary else colors.onSurface)
+        }
     }
 }
 
 @Composable
 internal fun FriendInput(label: String, value: String, max: Int = 200, change: (String) -> Unit) {
-    OutlinedTextField(value,{ if (it.length <= max) change(it) },Modifier.fillMaxWidth(),
-        label = { Text(label) }, maxLines = 5, singleLine = max <= 50)
+    val colors = MaterialTheme.colorScheme
+    OutlinedTextField(value, { if (it.length <= max) change(it) }, Modifier.fillMaxWidth(),
+        label = { Text(label) }, maxLines = 5, singleLine = max <= 50, shape = RoundedCornerShape(16.dp),
+        colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = colors.outlineVariant))
 }
 
 @Composable
-internal fun FriendLink(label: String, action: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 42.dp),verticalAlignment = Alignment.CenterVertically) {
-        Text(label,Modifier.weight(1f),fontWeight = FontWeight.Medium)
-        Glyph(R.drawable.ic_chevron_right)
+internal fun FriendLink(label: String, icon: Int? = null, action: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(13.dp)).clickable(onClick = action)
+        .heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (icon != null) Box(Modifier.size(34.dp).background(colors.primaryContainer, RoundedCornerShape(11.dp)),
+            contentAlignment = Alignment.Center) { Glyph(icon, size = 18) }
+        Text(label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        Glyph(R.drawable.mint_chevron_right, tint = colors.onSurfaceVariant, size = 16)
+    }
+}
+
+@Composable
+private fun FriendWelcome() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surface, CircleShape),
+            contentAlignment = Alignment.Center) { Glyph(R.drawable.mint_users_round, size = 25) }
+        Column {
+            Text("遇见同频的人", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            FriendHint("每周一次，慢慢认识")
+        }
     }
 }
 
@@ -70,8 +115,8 @@ internal fun friendIcon(code: String) = friendIcons.getOrNull((code.takeLast(2).
 internal fun FriendIdentity(peer: JSONObject) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         FriendAvatar(peer.field("avatar"))
-        Column {
-            FriendTitle(peer.field("nickname","本校同学"))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FriendTitle(peer.field("nickname", "本校同学").ifBlank { "本校同学" }, R.drawable.mint_badge_check)
             FriendHint(listOfNotNull(genders[peer.field("gender")],"本校在读已核验",peer.optional("grade"),
                 peer.optional("college")).filter { it.isNotBlank() }.joinToString(" · "))
         }
@@ -100,41 +145,45 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, model: CampusModel, jour
         vm?.execute { vm.refresh(showCache = true) }
     }
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(springYellow(),colors.background)))
-        .safeDrawingPadding().imePadding(),horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 6.dp),verticalAlignment = Alignment.CenterVertically) {
-            TextButton(::back) { Text("‹ 返回") }
-            FriendTitle(page)
-            Spacer(Modifier.weight(1f))
-            if (vm != null) TextButton({ vm.execute { vm.refresh(showCache = true); reload++ } },enabled = !vm.busy) { Text("刷新") }
+    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding(),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        MintTopBar(page, ::back) {
+            if (vm != null) TextButton({ vm.execute { vm.refresh(showCache = true); reload++ } },
+                Modifier.mintPress(), enabled = !vm.busy) { Text("刷新") }
         }
         if (vm?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth())
         vm?.error?.let { Text(it,Modifier.padding(horizontal = 18.dp),color = colors.error) }
         key(page,reload,status?.optBoolean("eligible")) {
-            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().mintEnter(page).verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp,vertical = 10.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when {
-                    vm == null -> FriendPanel {
-                        FriendTitle("遇见同频的人")
-                        Text("每周认识一位本校同学。聊聊生活，约场球，或者从一项共同爱好开始。")
-                        FriendHint("示例 · 虚构资料")
-                        FriendIdentity(friendJson("nickname" to "小屿","avatar" to "avatar_08","gender" to "female"))
-                        Text("同频 92 分  ·  羽毛球搭子 85 分")
-                        FriendHint("都喜欢拍照，也都想周六下午打一场轻松的球。")
-                        HorizontalDivider()
-                        Text("请登录并核验学籍后参加。报名会向匹配对象展示教务性别和在读认证。")
+                    vm == null -> {
+                        FriendPanel(accent = true) {
+                            FriendWelcome()
+                            Text("每周认识一位本校同学。聊聊生活，约场球，或者从一项共同爱好开始。")
+                        }
+                        FriendPanel {
+                            FriendHint("示例 · 虚构资料")
+                            FriendIdentity(friendJson("nickname" to "小屿", "avatar" to "avatar_08", "gender" to "female"))
+                            Text("同频 92 分  ·  羽毛球搭子 85 分", color = colors.primary, fontWeight = FontWeight.Bold)
+                            FriendHint("都喜欢拍照，也都想周六下午打一场轻松的球。")
+                        }
+                        FriendPanel {
+                            FriendTitle("仅限本校在读同学", R.drawable.mint_shield_check)
+                            Text("请登录并核验学籍后参加。报名会向匹配对象展示教务性别和在读认证。")
+                        }
                     }
                     vm.offline != null -> OfflineFriend(vm.offline!!)
                     status == null -> FriendHint(if (vm.busy) "等待核验报名资格…" else "点刷新重新核对报名资格。")
                     page == "隐私与设置" -> FriendSettings(vm,close)
                     !status.optBoolean("eligible") -> FriendPanel {
-                        FriendTitle("先核对本校在读身份")
+                        FriendTitle("先核对本校在读身份", R.drawable.mint_shield_check)
                         Text("同频交友需要教务核验的性别与在读状态，个人不能修改。补验完成后请点刷新。")
                         VerifyFriendIdentity(model,vm::revokeAccess)
                         FriendLink("隐私与设置 · 举报记录与退出") { open("隐私与设置") }
                     }
                     status.optBoolean("paused") && page != "我的交友卡" -> FriendPanel {
-                        FriendTitle("交友已暂停")
+                        FriendTitle("交友已暂停", R.drawable.mint_shield_check)
                         FriendHint("已暂停匹配、联系和消息收取。可前往交友卡取消暂停并保存。")
                         FriendLink("我的交友卡") { open("我的交友卡") }
                         FriendLink("隐私与设置") { open("隐私与设置") }
@@ -158,7 +207,7 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, model: CampusModel, jour
 @Composable
 private fun OfflineFriend(snapshot: JSONObject) {
     FriendPanel {
-        FriendTitle("离线 · 仅展示本机已保存的资料")
+        FriendTitle("离线 · 仅展示本机已保存的资料", R.drawable.mint_cloud)
         FriendHint("上次更新 " + friendDate(snapshot.getLong("updated"),"yyyy-MM-dd HH:mm"))
         val p = snapshot.obj("profile")
         if (p.has("nickname")) {
@@ -190,7 +239,7 @@ private class RegistrationDraft {
 private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: RegistrationDraft,
                        open: (String) -> Unit, result: (String) -> Unit) {
     val round = status.getString("roundId")
-    var left by remember { mutableLongStateOf(0) }
+    var left by remember(status) { mutableLongStateOf(((status.getLong("revealAt") - vm.serverNow()) / 1000).coerceAtLeast(0)) }
     LaunchedEffect(status) {
         val reveal = status.getLong("revealAt")
         do {
@@ -227,24 +276,38 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { registrationError = true }
     }
-    FriendPanel {
-        Text("遇见同频的人",fontSize = 26.sp,fontWeight = FontWeight.Bold)
-        FriendHint("每周一次，慢慢认识 · 北京时间")
-        Text("%02d 天   %02d 时   %02d 分".format(left/86400,left/3600%24,left/60%60),
-            color = MaterialTheme.colorScheme.primary,fontSize = 23.sp,fontWeight = FontWeight.Bold)
+    val colors = MaterialTheme.colorScheme
+    FriendPanel(accent = true) {
+        FriendWelcome()
+        Text("距揭晓 · 北京时间", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            listOf(left / 86400 to "天", left / 3600 % 24 to "时", left / 60 % 60 to "分").forEach { (value, unit) ->
+                Row(Modifier.weight(1f).background(colors.surface.copy(alpha = .78f), RoundedCornerShape(16.dp))
+                    .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center) {
+                    Text(value.toString().padStart(2, '0'), color = colors.primary, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                    Text(" $unit", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                }
+            }
+        }
         FriendHint(friendDate(status.getLong("cutoffAt")) + " 截止  ·  " + friendDate(status.getLong("revealAt")) + " 揭晓")
-        if (registrationError) Text("报名状态未能同步，请刷新。")
-        if (draft.loaded) {
+        if (registrationError) Text("报名状态未能同步，请刷新。", color = colors.error)
+    }
+    if (draft.loaded) {
+        FriendPanel {
             val own = status.field("gender")
             val registered = status.optBoolean("registered")
             val mode = draft.mode
             val target = matchGender(mode,own,draft.choice)
-            HorizontalDivider()
             FriendTitle(if (registered) "已参加 · 可修改本周意愿" else "这周想认识怎样的人？")
             friendModes.forEach { (id,label) ->
-                Row(Modifier.fillMaxWidth().clickable { draft.mode = id },verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(id == mode,{ draft.mode = id })
-                    Column(Modifier.weight(1f)) {
+                val active = id == mode
+                val background by animateColorAsState(if (active) colors.primaryContainer else colors.background)
+                Row(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(16.dp)).background(background)
+                    .selectable(active, role = Role.RadioButton) { draft.mode = id }.padding(13.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RadioButton(active, onClick = null)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(label,fontWeight = FontWeight.Bold)
                         FriendHint(when (id) {
                             "friendship" -> "聊得来，也能尊重彼此的节奏"
@@ -257,9 +320,9 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
             Text("希望匹配")
             FriendChips(genders,listOf(target)) { draft.choice = it }
             FriendCheck("双方都愿意时，允许放宽同频分门槛",draft.lower) { draft.lower = it }
-            if (mode != "friendship") FriendLink("我的活动需求") { open("搭子需求") }
+            if (mode != "friendship") FriendLink("我的活动需求", R.drawable.mint_calendar_days) { open("搭子需求") }
             var review by remember { mutableStateOf(false) }
-            Button({ review = true },Modifier.fillMaxWidth(),enabled = !vm.busy) {
+            Button({ review = true }, Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(), enabled = !vm.busy) {
                 Text(if (registered) "确认更新报名" else "参加本周匹配")
             }
             if (review) ConfirmRegistration(vm,status,draft,target,open) { review = false }
@@ -270,10 +333,12 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
         }
     }
     FriendPanel {
-        FriendLink("我的朋友 · ${status.optInt("unread")} 条未读") { open("我的朋友") }
-        listOf("我的交友卡","性格与价值观","我的同频画像","搭子需求","匹配记录","隐私与设置").forEach {
-            HorizontalDivider()
-            FriendLink(it) { open(it) }
+        FriendLink("我的朋友 · ${status.optInt("unread")} 条未读", R.drawable.mint_messages_square) { open("我的朋友") }
+        listOf("我的交友卡" to R.drawable.mint_circle_user_round, "性格与价值观" to R.drawable.mint_heart,
+            "我的同频画像" to R.drawable.mint_sparkles, "搭子需求" to R.drawable.mint_calendar_days,
+            "匹配记录" to R.drawable.mint_clock_3, "隐私与设置" to R.drawable.mint_shield_check).forEach { (label, icon) ->
+            HorizontalDivider(Modifier.padding(start = 44.dp), color = colors.onSurface.copy(alpha = .07f))
+            FriendLink(label, icon) { open(label) }
         }
     }
 }
@@ -300,7 +365,7 @@ private fun ConfirmRegistration(vm: FriendshipViewModel, status: JSONObject, dra
     val enough = mode == "partner" || answered || profile?.strings("interests")?.isNotEmpty() == true ||
         traitNames.keys.any { traitGroup(it) != "partner" && portrait.trait(it).isNotEmpty() }
     val ready = enough && profile != null && !profile!!.optBoolean("paused") && (mode == "friendship" || activities.isNotEmpty())
-    AlertDialog(onDismissRequest = dismiss,title = { FriendTitle("确认本周意愿") }, text = {
+    AlertDialog(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surface, title = { FriendTitle("确认本周意愿", R.drawable.mint_check) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${friendModes[mode]} · ${genders[target]} · 最多 1 人")
             FriendHint("双方选择的性别都须符合。若一方选综合，优先匹配综合人选，未配成再按共同意愿匹配交朋友或找搭子。")
@@ -312,7 +377,7 @@ private fun ConfirmRegistration(vm: FriendshipViewModel, status: JSONObject, dra
             if (questions.has("threshold")) FriendHint("最低 ${questions.optInt("threshold")} 分" +
                 if (draft.lower) " · 双方都允许时最低 ${questions.optInt("relaxed")} 分" else "")
             Text(questions.field("weeklyQuestion","正在读取本周问题…"))
-            questions.strings("weeklyOptions").forEach { option -> TextButton({ draft.answer = option }) { Text(option) } }
+            FriendChips(questions.strings("weeklyOptions").associateWith { it }, listOf(draft.answer)) { draft.answer = it }
             FriendInput("公开回答",draft.answer) { draft.answer = it }
             FriendHint("自填文字审核通过后展示。填写性格问答或完善兴趣，有助于找到合适的人。")
         }

@@ -13,7 +13,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
@@ -22,7 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
-import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
@@ -52,16 +50,9 @@ class FocusActivity : ComponentActivity() {
         enableEdgeToEdge()
         confirmStop = savedInstanceState?.getString("stop") ?: intent.getStringExtra("stop")
         setContent {
-            val dark = isSystemInDarkTheme()
-            val palette = if (dark) darkColorScheme(primary = Color(0xFF9DE0C7), onPrimary = Color(0xFF103E39),
-                background = Color(0xFF102729), surface = Color(0xFF163333), onSurface = Color(0xFFE5F5EA),
-                onSurfaceVariant = Color(0xFFBAD1CA), surfaceVariant = Color(0xFF294847))
-            else lightColorScheme(primary = Color(0xFF176355), onPrimary = Color.White,
-                background = Color(0xFFFAF8EF), surface = Color(0xFFFFFEF8), onSurface = Color(0xFF133F39),
-                onSurfaceVariant = Color(0xFF486760), surfaceVariant = Color(0xFFE1EEE5))
-            MaterialTheme(colorScheme = palette) {
+            MintTheme {
                 val state by store.view.collectAsStateWithLifecycle()
-                Surface(Modifier.fillMaxSize(), color = palette.background) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     state?.let { key(it.owner) { Content(it) } }
                 }
             }
@@ -121,17 +112,15 @@ class FocusActivity : ComponentActivity() {
         }
         BackHandler { back() }
         Column(Modifier.safeDrawingPadding().fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ back() }) {
-                    Box(Modifier.rotate(180f)) { Glyph(R.drawable.ic_chevron_right, "返回", c.onSurface, 24) }
-                }
-                Text(if (immersive) "" else page, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            MintTopBar(if (immersive) "" else page, ::back) {
                 if (page == "番茄专注") {
                     if (canSee && !immersive) {
-                        IconButton({ page = "专注统计" }) { Glyph(R.drawable.ic_chart_column, "统计", c.onSurface, 22) }
-                        IconButton({ page = "专注设置" }) { Glyph(R.drawable.ic_settings, "设置", c.onSurface, 22) }
+                        MintIcon(R.drawable.ic_chart_column, "统计") { page = "专注统计" }
+                        MintIcon(R.drawable.ic_settings, "设置") { page = "专注设置" }
                     }
-                    TextButton({ immersive = !immersive }) { Text(if (immersive) "退出沉浸" else "沉浸") }
+                    TextButton({ immersive = !immersive }, Modifier.mintPress()) {
+                        Text(if (immersive) "退出沉浸" else "沉浸")
+                    }
                 }
             }
             when {
@@ -147,12 +136,14 @@ class FocusActivity : ComponentActivity() {
                     BoxWithConstraints(Modifier.weight(1f).widthIn(max = 1100.dp).fillMaxWidth()) {
                         val wide = maxWidth > maxHeight && maxWidth > 540.dp
                         val height = maxHeight
+                        val dialHeight by animateDpAsState(if (wide) height else
+                            (height * if (immersive) .69f else .51f).coerceIn(275.dp, 500.dp),
+                            spring(dampingRatio = .83f, stiffness = 320f))
                         val dial: @Composable () -> Unit = {
-                            CoastDial(t, now, active, state.achievement, Modifier.fillMaxWidth()
-                                .height(if (wide) height else (height * if (immersive) .69f else .51f).coerceIn(275.dp, 500.dp)))
+                            CoastDial(t, now, active, state.achievement, Modifier.fillMaxWidth().height(dialHeight))
                         }
                         val actions: @Composable () -> Unit = {
-                            Column(Modifier.padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            Column(Modifier.padding(horizontal = 18.dp).animateContentSize(), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Spacer(Modifier.height(2.dp))
                                 FocusActions(t, {
@@ -200,35 +191,34 @@ class FocusActivity : ComponentActivity() {
 
 @Composable
 private fun FocusActions(t: FocusTimer, primary: () -> Unit, stop: () -> Unit, restart: () -> Unit, skip: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .98f else 1f, tween(if (pressed) 80 else 220))
     val c = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(t.prefs.mode.title, fontSize = 13.sp, color = c.onSurfaceVariant)
         Spacer(Modifier.width(4.dp))
         repeat(t.prefs.every) {
-            Box(Modifier.size(if (it == t.round - 1) 10.dp else 7.dp)
+            val width by animateDpAsState(if (it == t.round - 1) 18.dp else 7.dp)
+            Box(Modifier.width(width).height(7.dp)
                 .background(if (it < t.round) c.primary else c.onSurface.copy(alpha = .17f), CircleShape))
         }
         Text("  ${t.round} / ${t.prefs.every}", fontSize = 13.sp, color = c.onSurfaceVariant)
     }
-    Button(primary, Modifier.fillMaxWidth().heightIn(min = 58.dp).scale(scale), interactionSource = source) {
+    Button(primary, Modifier.fillMaxWidth().heightIn(min = 56.dp).mintPress()) {
         AnimatedContent(t.label, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) }) {
             Text(it, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         }
     }
     if (t.status != Status.IDLE) Row {
-        TextButton(stop) { Text("结束") }
-        if (t.phase != Phase.FOCUS) TextButton(skip) { Text("跳过休息") }
-        TextButton(restart) { Text("重新开始") }
+        TextButton(stop, Modifier.mintPress()) { Text("结束", color = c.error) }
+        if (t.phase != Phase.FOCUS) TextButton(skip, Modifier.mintPress()) { Text("跳过休息") }
+        TextButton(restart, Modifier.mintPress()) { Text("重新开始") }
     }
 }
 
 @Composable
 private fun TodayFocus(total: DayTotal, goal: Int, open: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surfaceVariant)
+    val progress by animateFloatAsState((total.count.toFloat() / goal).coerceAtMost(1f), tween(450))
+    Column(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(22.dp)).background(c.surface)
         .clickable(onClick = open).padding(horizontal = 18.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -239,9 +229,10 @@ private fun TodayFocus(total: DayTotal, goal: Int, open: () -> Unit) {
                 Text("每日目标", color = c.onSurfaceVariant, fontSize = 13.sp)
                 Text("${total.count} / $goal 个", fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
-            Glyph(R.drawable.ic_chevron_right, size = 18)
+            Spacer(Modifier.width(8.dp))
+            Glyph(R.drawable.mint_chevron_right, tint = c.onSurfaceVariant, size = 16)
         }
         Spacer(Modifier.height(10.dp))
-        LinearProgressIndicator(progress = { (total.count.toFloat() / goal).coerceAtMost(1f) }, modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
     }
 }

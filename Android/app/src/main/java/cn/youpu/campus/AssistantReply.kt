@@ -13,7 +13,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
@@ -74,15 +77,15 @@ private fun ReplyBlock(node: Node, link: (String) -> Unit, depth: Int = 0) {
         depth >= 8 -> Text(richText(node,link))
         node is Heading -> {
             val size = when (node.level) { 1 -> 22; 2 -> 20; else -> 17 }
-            Text(richText(node,link),Modifier.padding(top = if (node.previous == null) 0.dp else 7.dp),
+            Text(richText(node,link),Modifier.padding(top = if (node.previous == null) 0.dp else 8.dp).semantics { heading() },
                 fontWeight = FontWeight.Bold,fontSize = size.sp,lineHeight = (size + 8).sp)
         }
         node is BulletList || node is OrderedList -> Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             children.forEachIndexed { index, item ->
                 Row {
                     if (node is OrderedList) Text("${(node.markerStartNumber ?: 1) + index}.",
-                        Modifier.widthIn(min = 26.dp).padding(end = 6.dp),fontWeight = FontWeight.SemiBold,lineHeight = 26.sp)
-                    else Box(Modifier.padding(start = 5.dp,end = 11.dp,top = 11.dp).size(5.dp)
+                        Modifier.widthIn(min = 26.dp).padding(end = 6.dp),fontWeight = FontWeight.SemiBold,lineHeight = 27.sp)
+                    else Box(Modifier.padding(start = 5.dp,end = 11.dp,top = 11.dp * LocalDensity.current.fontScale).size(5.dp)
                         .background(colors.primary,CircleShape))
                     Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         item.children().forEach { ReplyBlock(it,link,depth + 1) }
@@ -104,7 +107,7 @@ private fun ReplyBlock(node: Node, link: (String) -> Unit, depth: Int = 0) {
         node is TableBlock -> ReplyTable(node,link)
         else -> {
             val value = richText(node,link)
-            if (value.isNotBlank()) Text(value,fontSize = 16.sp,lineHeight = 26.sp)
+            if (value.isNotBlank()) Text(value,fontSize = 16.sp,lineHeight = 27.sp)
             children.filterIsInstance<Picture>().filter { replyImageUrl(it.destination) }.forEach {
                 ReplyImage(it.destination,richText(it,link).text)
             }
@@ -127,7 +130,7 @@ private fun richText(node: Node, link: (String) -> Unit): AnnotatedString {
                     is SoftLineBreak, is HardLineBreak -> append('\n')
                     is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { inner() }
                     is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inner() }
-                    is Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace,background = colors.surfaceContainer,
+                    is Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace,background = colors.surfaceVariant,
                         fontSize = 14.sp)) { append(" " + part.literal + " ") }
                     is Link -> if (publicLink(part.destination)) {
                         val style = SpanStyle(color = colors.primary,textDecoration = TextDecoration.Underline)
@@ -147,24 +150,26 @@ private fun ReplyTable(node: TableBlock, link: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val rows = remember(node) { node.children().flatMap { it.children() }.map { it.children() } }
     if (rows.isEmpty()) return
-    val widths = remember(rows) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val widths = remember(rows,fontScale) {
         rows.first().indices.map { i ->
             val longest = rows.maxOf { row ->
                 row.getOrNull(i)?.children()?.sumOf { (it as? Literal)?.literal?.length ?: 5 } ?: 0
             }
-            (longest.coerceIn(3,11) * 15 + 24).dp
+            (longest.coerceIn(3,11) * 15 * fontScale + 24).dp
         }
     }
     val width = widths.fold(0.dp) { a,b -> a+b }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(15.dp)
     Column(Modifier.clip(shape).border(1.dp,colors.outlineVariant.copy(alpha = .65f),shape)
         .horizontalScroll(rememberScrollState()).width(width)) {
         rows.forEachIndexed { index, row ->
             if (index > 0) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .5f))
-            Row(Modifier.background(if (index == 0) colors.primary.copy(alpha = .08f) else colors.surface)) {
+            Row(Modifier.background(if (index == 0) colors.primaryContainer else colors.surface)) {
                 row.forEachIndexed { i,cell ->
                     Text(richText(cell,link),Modifier.width(widths[i]).padding(horizontal = 10.dp,vertical = 9.dp),
-                        fontWeight = if (index == 0) FontWeight.Bold else FontWeight.Normal,fontSize = 14.sp,lineHeight = 21.sp)
+                        color = if (index == 0) colors.onPrimaryContainer else colors.onSurface,
+                        fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal,fontSize = 14.sp,lineHeight = 22.sp)
                 }
             }
         }
@@ -185,7 +190,7 @@ private fun CodeBlock(language: String, code: String) {
             TextButton({ scope.launch {
                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("代码",code)))
                 copied = true
-            } }) { Text(if (copied) "已复制" else "复制代码",fontSize = 13.sp) }
+            } },Modifier.mintPress()) { Text(if (copied) "已复制" else "复制代码",fontSize = 13.sp) }
         }
         Text(code.trimEnd('\n'),Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),
             fontFamily = FontFamily.Monospace,fontSize = 14.sp,lineHeight = 21.sp)
@@ -195,12 +200,13 @@ private fun CodeBlock(language: String, code: String) {
 @Composable
 private fun Steps(steps: List<String>) {
     val colors = MaterialTheme.colorScheme
+    val marker = 28.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Column(Modifier.fillMaxWidth().background(colors.primary.copy(alpha = .05f),RoundedCornerShape(16.dp))
         .padding(horizontal = 16.dp,vertical = 14.dp)) {
         steps.forEachIndexed { i, label ->
-            if (i > 0) Box(Modifier.padding(start = 13.dp).width(2.dp).height(14.dp).background(colors.primary.copy(alpha = .35f)))
+            if (i > 0) Box(Modifier.padding(start = marker / 2 - 1.dp).width(2.dp).height(14.dp).background(colors.primary.copy(alpha = .35f)))
             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(28.dp).background(colors.primary,CircleShape),contentAlignment = Alignment.Center) {
+                Box(Modifier.size(marker).background(colors.primary,CircleShape),contentAlignment = Alignment.Center) {
                     Text((i+1).toString(),fontWeight = FontWeight.Bold,color = colors.onPrimary,fontSize = 13.sp)
                 }
                 Text(label,fontWeight = FontWeight.Medium,lineHeight = 23.sp)

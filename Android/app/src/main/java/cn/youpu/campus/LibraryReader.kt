@@ -38,20 +38,23 @@ internal fun KnowledgeEditor(ui: LibraryUi, back: () -> Unit) {
         if (link) uri?.host.orEmpty() else if (entry.kind == "file") entry.fileName
         else entry.note.trimStart().lineSequence().first().take(60)
     }.take(200)
-    MarketTop(when {
+    MintTopBar(when {
         entry.conflict -> "检查本机副本"
         form.selected != null -> "编辑资料"
         link -> "保存链接"
         else -> "新建笔记"
     }, back) {
-        Button({
+        TextButton({
             val item = entry.copy(title = title, url = uri?.toString().orEmpty(), tags = entry.tags.trim())
             if (entry.conflict) ui.ask("保留这份副本？同步开启时会作为新资料上传，另一端的版本仍然保留。") {
                 ui.save(item)
             } else ui.save(item)
-        }, enabled = !ui.busy && title.isNotBlank() && (!link || uri != null)) { Text("保存") }
+        }, Modifier.mintPress(), enabled = !ui.busy && title.isNotBlank() && (!link || uri != null)) {
+            Text("保存", fontWeight = FontWeight.SemiBold)
+        }
     }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
+    Column(Modifier.mintEnter(entry.id).verticalScroll(rememberScrollState()).padding(16.dp)
+        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(20.dp)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val shape = RoundedCornerShape(14.dp)
         if (link) OutlinedTextField(entry.url, { form.editing = entry.copy(url = it.take(2048)) },
@@ -91,7 +94,7 @@ internal fun KnowledgeReader(ui: LibraryUi, selected: KnowledgeItem, back: () ->
         } catch (e: Exception) { ui.error = libraryError(e); current = null }
     }
     val entry = current
-    MarketTop(if (entry?.deleted == true) "回收站" else "资料详情", back) {
+    MintTopBar(if (entry?.deleted == true) "回收站" else "资料详情", back) {
         if (entry != null && !entry.deleted) {
             TextButton({ ui.form.editing = entry }, enabled = !ui.busy) {
                 Text(if (entry.conflict) "检查副本" else "编辑")
@@ -115,11 +118,11 @@ internal fun KnowledgeReader(ui: LibraryUi, selected: KnowledgeItem, back: () ->
     }
     val noteParts = remember(entry.note) { entry.note.chunked(1500) }
     val bodyParts = remember(body) { body.chunked(1500) }
-    LazyColumn(Modifier.fillMaxSize().background(colors.surface, RoundedCornerShape(18.dp)),
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)
+        .background(colors.surface, RoundedCornerShape(20.dp)),
         contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
-            Column(Modifier.fillMaxWidth().background(colors.primaryContainer.copy(alpha = .65f),
-                RoundedCornerShape(16.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     LibrarySymbol(entry.kind, colors.primary, 17)
                     Text(when (entry.kind) { "note" -> "笔记"; "link" -> "链接"; else -> "文件" },
@@ -135,6 +138,7 @@ internal fun KnowledgeReader(ui: LibraryUi, selected: KnowledgeItem, back: () ->
             if (entry.conflict) Text("另一端已有更新。这份副本只在本机，检查并保存后才会同步。", color = colors.error)
             if (entry.kind == "file") Text("${entry.fileName} · ${libraryBytes(entry.size)}", Modifier.padding(top = 10.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            HorizontalDivider(Modifier.padding(top = 14.dp), color = colors.onSurface.copy(alpha = .09f))
         }
         if (entry.deleted) item {
             Button({ ui.save(entry.copy(deleted = false)) }, enabled = !ui.busy) { Text("恢复资料") }
@@ -162,7 +166,7 @@ internal fun KnowledgeReader(ui: LibraryUi, selected: KnowledgeItem, back: () ->
                     !entry.hasFile -> Text("目前只有文件信息。在原设备开启原件同步后，这里就可以下载。")
                     !ui.status.enabled -> Text("开启同步后可下载此原件。")
                     else -> Button({ ui.run(change = true) { ui.store.download(entry) } }, enabled = !ui.busy) {
-                        Glyph(Art.ic_cloud, tint = MaterialTheme.colorScheme.onPrimary)
+                        Glyph(Art.mint_cloud, tint = MaterialTheme.colorScheme.onPrimary)
                         Text(" 下载到本机")
                     }
                 }

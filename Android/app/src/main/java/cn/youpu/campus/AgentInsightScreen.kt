@@ -6,21 +6,25 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
@@ -78,43 +82,40 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
         if (allowed) update { it.data.put("alert",true) }
         else Toast.makeText(context,"系统通知未开启，建议仍在首页可见。",Toast.LENGTH_SHORT).show()
     }
-    BackHandler { if (!saving) back() }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()
-        .verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(back,enabled = !saving) { Text("返回") }
-            Text("主动分析与关注",style = MaterialTheme.typography.titleLarge)
-        }
+    AgentPage("主动分析与关注",{ if (!saving) back() }) {
         if (owner == GUEST || model.reader != owner) {
             Text("登录后可按类别开启主动分析，访客不保存关注记录。")
-            return@Column
+            return@AgentPage
         }
         LaunchedEffect(owner) { journal.attempt { state = insightState(context,owner) } }
-        val current = state ?: return@Column
-        Text("开启后，首页会读取本机已有资料和问小懂的公开信息更新，结合获准的目标与待办给建议。不会刷新学校或自动改计划。后台模型需另行授权并设置预算。")
-        for (source in ToolRegistry.sources) {
-            val checked = source in current.enabled
-            val needsSchool = source in setOf(CampusSource.EXAMS,CampusSource.SCHEDULE,CampusSource.GRADES,CampusSource.GPA,CampusSource.ROOMS)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(when (source) {
-                    CampusSource.TASKS -> "目标、进度与待办"
-                    CampusSource.SCHEDULE -> "本周课表"
-                    else -> source.label
-                },Modifier.weight(1f))
-                Switch(checked,{ value -> update { it.allow(source,value) } },
-                    enabled = !saving && (checked || !needsSchool || model.academic))
+        val current = state ?: return@AgentPage
+        AgentCaption("首页会根据本机资料、问小懂公开更新和已授权的目标与待办给建议。不会刷新学校或自动改计划。后台模型需另行授权并设置预算。")
+        AgentGroup {
+            for (source in ToolRegistry.sources) {
+                val checked = source in current.enabled
+                val needsSchool = source in setOf(CampusSource.EXAMS,CampusSource.SCHEDULE,CampusSource.GRADES,CampusSource.GPA,CampusSource.ROOMS)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(when (source) {
+                        CampusSource.TASKS -> "目标、进度与待办"
+                        CampusSource.SCHEDULE -> "本周课表"
+                        else -> source.label
+                    },Modifier.weight(1f))
+                    Switch(checked,{ value -> update { it.allow(source,value) } },
+                        enabled = !saving && (checked || !needsSchool || model.academic))
+                }
             }
         }
-        Text("关闭分类会同时清除该类已关注项目。仅关注单项时，在查询结果点「帮我盯着」。",style = MaterialTheme.typography.bodySmall)
-        HorizontalDivider()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("明确影响计划时发系统提醒",Modifier.weight(1f))
-            Switch(current.data.optBoolean("alert", true),{ value ->
-                if (value && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                else update { it.data.put("alert",value) }
-            }, enabled = !saving)
+        AgentCaption("关闭分类会同时清除该类已关注项目。仅关注单项时，在查询结果点「帮我盯着」。")
+        AgentGroup {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("明确影响计划时发系统提醒",Modifier.weight(1f))
+                Switch(current.data.optBoolean("alert", true),{ value ->
+                    if (value && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else update { it.data.put("alert",value) }
+                }, enabled = !saving)
+            }
+            Text("专注和免打扰时仅在首页展示。通知不包含私人内容。",style = MaterialTheme.typography.bodySmall)
         }
-        Text("专注和免打扰时仅在首页展示。通知不包含私人内容。",style = MaterialTheme.typography.bodySmall)
         Text("单项关注 · ${current.watches.size}",style = MaterialTheme.typography.titleMedium)
         for (item in current.watches) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${item.source.label} · ${item.title}",Modifier.weight(1f))
@@ -185,79 +186,12 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, chat:
     if (hidden) return
     val current = report?.takeIf { owner == model.reader && model.account?.canUse(owner,Instant.now().epochSecond) == true }
     val note = current?.notes?.firstOrNull()
-    if (compact) {
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha=.8f), RoundedCornerShape(20.dp))
-            .padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("奶蛙助手", fontWeight = FontWeight.Bold)
-            Text(note?.fact?.title ?: if (failed) "建议暂时不可用" else "今天想做点什么？", maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            if (note != null) Text(note.reason, style = MaterialTheme.typography.bodySmall)
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                TextButton(chat) { Text("聊一聊") }
-                if (!guest) TextButton(manage) { Text("管理关注") }
-            }
-        }
-        return
-    }
-    val uri = LocalUriHandler.current
-    var expanded by remember(note?.fact?.key) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha=.8f),RoundedCornerShape(20.dp))
-        .padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.frog),null,Modifier.size(40.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("奶蛙 · AI 建议",Modifier.weight(1f),fontWeight = FontWeight.Bold)
-            if (!guest) TextButton(manage) { Text("管理关注") }
-        }
-        if (note != null) {
-            val fact = note.fact
-            Text(if (note.rank >= 60) "重要事项 · ${fact.title}" else fact.title,
-                style = MaterialTheme.typography.titleMedium,color = MaterialTheme.colorScheme.primary)
-            Text(note.reason)
-            Text(fact.detail)
-            Text(listOf(fact.source.label,fact.checked).filter { it.isNotBlank() }.joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall)
-            val advice = current.state.data.optString("advice")
-            if (advice.isNotBlank()) Text("模型建议 · $advice")
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                if (note.plan.isNotEmpty()) Button({ draft = current to note.plan }) { Text("核对调整草案") }
-                else if (fact.source != CampusSource.TASKS)
-                    TextButton({ draft = current to listOf(PlanItem("核对${fact.title}",today)) }) { Text("加入待办") }
-                if (fact.link.isNotEmpty()) TextButton({
-                    runCatching { uri.openUri(fact.link) }.onFailure {
-                        Toast.makeText(context,"无法打开原文",Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("查看原文") }
-                TextButton({ scope.launch { journal.attempt {
-                    insightState(context,owner) { it.dismiss(fact.key) }
-                    cancelInsightNotice(context,owner)
-                    retry++
-                } } }) { Text("忽略此条") }
-            }
-            if (current.notes.size > 1) TextButton({ expanded = !expanded }) {
-                Text(if (expanded) "收起" else "还有 ${current.notes.size-1} 条相关事项")
-            }
-            if (expanded) current.notes.drop(1).forEach {
-                Text("${it.fact.title} · ${it.reason}\n${it.fact.detail}")
-                if (it.plan.isNotEmpty()) TextButton({ draft = current to it.plan }) { Text("核对调整草案") }
-            }
-        } else {
-            val lessons = model.weeks.firstOrNull { it.number == model.currentWeek }?.onDate(today)
-            Text(when {
-                failed -> "建议暂时不可用，请稍后重试。"
-                lessons == null -> "课表核实后，可以在这里查看当天安排。"
-                lessons.isEmpty() -> "今天课表上没有课程。"
-                else -> "今天共 ${lessons.size} 次课，出发前记得核对上课地点。"
-            })
-        }
-        if (!current?.warnings.isNullOrEmpty()) Text("有来源待核实，可在管理关注查看。",style = MaterialTheme.typography.bodySmall)
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(chat) { Text("聊一聊") }
-            FilledTonalButton(schedule) { Text("查看安排") }
-            if (!guest && (failed || current?.state?.enabled?.isNotEmpty() == true ||
-                current?.state?.watches?.isNotEmpty() == true)) TextButton({ retry++ }) { Text("重新核对") }
-        }
-    }
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    val panel = Modifier.fillMaxWidth().clip(shape)
+        .background(Brush.horizontalGradient(listOf(colors.surface,colors.surface,colors.primaryContainer.copy(alpha = .62f))))
+    val retryable = !guest && (failed || current?.state?.enabled?.isNotEmpty() == true ||
+        current?.state?.watches?.isNotEmpty() == true)
     draft?.let { (from,items) ->
         Dialog(onDismissRequest = { if (!journal.writing) draft = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -267,6 +201,93 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, chat:
                     from.journal == journal.version && today == LocalDate.now(beijing) &&
                     from.notes.none { n -> n.fact.expires?.let { it <= Instant.now() } == true }
             }
+        }
+    }
+    if (note == null || compact) {
+        var options by remember { mutableStateOf(false) }
+        val lessons = model.weeks.firstOrNull { it.number == model.currentWeek }?.onDate(today)
+        val subtitle = when {
+            note != null -> note.fact.title
+            failed -> "建议暂时不可用"
+            !current?.warnings.isNullOrEmpty() -> "有来源待核实"
+            !guest && !compact && lessons != null -> if (lessons.isEmpty()) "今天没有课" else "今天有 ${lessons.size} 次课"
+            else -> "今天想了解什么？"
+        }
+        Column(Modifier.mintPress().then(panel).clickable(onClickLabel = "和奶蛙聊天",onClick = chat)
+            .padding(horizontal = if (compact) 12.dp else 16.dp,vertical = 11.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
+                if (!compact || guest) {
+                    Image(painterResource(R.drawable.frog),null,Modifier.size(if (compact) 32.dp else 40.dp))
+                    Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("问问奶蛙",fontWeight = FontWeight.SemiBold,fontSize = 16.sp,lineHeight = 22.sp)
+                    if (!compact) Text(subtitle,color = colors.onSurfaceVariant,fontSize = 13.sp,lineHeight = 19.sp)
+                }
+                if (!guest) Box {
+                    IconButton({ options = true }) { Glyph(R.drawable.mint_ellipsis,"管理关注与安排",colors.onSurfaceVariant) }
+                    DropdownMenu(options,{ options = false }) {
+                        DropdownMenuItem(text = { Text("管理关注") },onClick = { options = false; manage() })
+                        if (!compact) DropdownMenuItem(text = { Text("查看安排") },onClick = { options = false; schedule() })
+                        if (retryable) DropdownMenuItem(text = { Text("重新核对") },onClick = { options = false; retry++ })
+                    }
+                }
+                if (!compact) Box(Modifier.size(34.dp).background(colors.surface,CircleShape),contentAlignment = Alignment.Center) {
+                    Glyph(R.drawable.mint_sparkles,size = 18)
+                }
+            }
+            if (compact) {
+                Text(subtitle,maxLines = 2,overflow = TextOverflow.Ellipsis,color = colors.onSurfaceVariant,fontSize = 13.sp)
+                if (note != null) Text(note.reason,style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        return
+    }
+    val uri = LocalUriHandler.current
+    var expanded by remember(note.fact.key) { mutableStateOf(false) }
+    Column(panel.padding(16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.frog),null,Modifier.size(40.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("奶蛙建议",Modifier.weight(1f),fontWeight = FontWeight.SemiBold)
+            if (!guest) TextButton(manage) { Text("管理关注") }
+        }
+        val fact = note.fact
+        Text(if (note.rank >= 60) "重要事项 · ${fact.title}" else fact.title,
+            style = MaterialTheme.typography.titleMedium,color = MaterialTheme.colorScheme.primary)
+        Text(note.reason)
+        Text(fact.detail)
+        Text(listOf(fact.source.label,fact.checked).filter { it.isNotBlank() }.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall)
+        val advice = current.state.data.optString("advice")
+        if (advice.isNotBlank()) Text("模型建议 · $advice")
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if (note.plan.isNotEmpty()) Button({ draft = current to note.plan }) { Text("核对调整草案") }
+            else if (fact.source != CampusSource.TASKS)
+                TextButton({ draft = current to listOf(PlanItem("核对${fact.title}",today)) }) { Text("加入待办") }
+            if (fact.link.isNotEmpty()) TextButton({
+                runCatching { uri.openUri(fact.link) }.onFailure {
+                    Toast.makeText(context,"无法打开原文",Toast.LENGTH_SHORT).show()
+                }
+            }) { Text("查看原文") }
+            TextButton({ scope.launch { journal.attempt {
+                insightState(context,owner) { it.dismiss(fact.key) }
+                cancelInsightNotice(context,owner)
+                retry++
+            } } }) { Text("忽略此条") }
+        }
+        if (current.notes.size > 1) TextButton({ expanded = !expanded }) {
+            Text(if (expanded) "收起" else "还有 ${current.notes.size-1} 条相关事项")
+        }
+        if (expanded) current.notes.drop(1).forEach {
+            Text("${it.fact.title} · ${it.reason}\n${it.fact.detail}")
+            if (it.plan.isNotEmpty()) TextButton({ draft = current to it.plan }) { Text("核对调整草案") }
+        }
+        if (current.warnings.isNotEmpty()) AgentCaption("有来源待核实，可在管理关注查看。")
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(chat) { Text("聊一聊") }
+            FilledTonalButton(schedule) { Text("查看安排") }
+            if (retryable) TextButton({ retry++ }) { Text("重新核对") }
         }
     }
 }

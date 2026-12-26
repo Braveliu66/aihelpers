@@ -13,7 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,19 +55,14 @@ internal class MarketPages(val market: MarketState, val exit: () -> Unit) {
 
 @Composable
 internal fun MarketTop(title: String, back: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(back) { Box(Modifier.rotate(180f)) { Glyph(Art.ic_chevron_right, "返回") } }
-        Text(title, Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-        actions()
-    }
+    MintTopBar(title, back, actions)
 }
 
 @Composable
 internal fun MarketMenus(label: String, choices: List<String>, pick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton({ open = true }) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        TextButton({ open = true }, Modifier.mintPress()) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         DropdownMenu(open, { open = false }) {
             choices.forEach { choice ->
                 DropdownMenuItem(text = { Text(choice) }, onClick = { open = false; pick(choice) })
@@ -108,9 +104,9 @@ internal fun MarketScreen(model: CampusModel, initialThread: String? = null, clo
     }
     BackHandler { pages.back() }
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to springYellow(), .32f to colors.background))
+    Box(Modifier.fillMaxSize().background(colors.background)
         .safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(horizontal = 12.dp)) {
+        Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(horizontal = 12.dp).mintEnter(pages.page)) {
             if (market.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (market.error.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(market.error, Modifier.weight(1f), color = colors.error)
@@ -177,33 +173,38 @@ private fun MarketBrowse(pages: MarketPages) {
     val filter = pages.filter
     var filtering by remember { mutableStateOf(false) }
     val goods = remember(market.items, filter) { filter.apply(market.items, System.currentTimeMillis()) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(pages::back) { Box(Modifier.rotate(180f)) { Glyph(Art.ic_chevron_right, "返回") } }
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).background(
+        MaterialTheme.colorScheme.surface.copy(.9f), CircleShape), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(pages::back, Modifier.mintPress()) {
+            Box(Modifier.rotate(180f)) { Glyph(Art.mint_chevron_right, "返回", MaterialTheme.colorScheme.onSurface) }
+        }
         Box(Modifier.weight(1f)) {
             MarketMenus((scopes[market.scope] ?: "闲置集市") + " ▾", scopes.filterKeys {
                 student || it == "city" || it == "favorites"
             }.values.toList()) { label -> pages.browse(scopes.entries.first { it.value == label }.key) }
         }
-        TextButton({ pages.go("inbox") }) { Text("消息" + if (pages.unread == 0) "" else " ${pages.unread}") }
-        TextButton({ pages.go("mine") }) { Text("我的") }
-    }
-    OutlinedTextField(filter.term, { pages.filter = filter.copy(term = it) }, Modifier.fillMaxWidth(),
-        singleLine = true, placeholder = { Text("搜闲置、描述或面交地点") }, shape = marketRound,
-        leadingIcon = { Glyph(Art.ic_search) }, trailingIcon = {
-            if (filter.term.isNotEmpty()) TextButton({ pages.filter = filter.copy(term = "") }) { Text("清空") }
-        })
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        (listOf("") + marketCategories).forEach { category ->
-            FilterChip(filter.category == category, { pages.filter = filter.copy(category = category) },
-                label = { Text(category.ifEmpty { "全部" }) })
+        IconButton({ pages.go("inbox") }, Modifier.mintPress()) {
+            BadgedBox(badge = { if (pages.unread > 0) Badge { Text(pages.unread.toString()) } }) {
+                Glyph(Art.mint_message_circle, "集市消息", MaterialTheme.colorScheme.onSurface, 21)
+            }
         }
+        TextButton({ pages.go("mine") }, Modifier.mintPress()) { Text("我的") }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween) {
-        MarketMenus(marketSorts[filter.sort] + " ▾", marketSorts) { pages.filter = filter.copy(sort = marketSorts.indexOf(it)) }
-        TextButton({ filtering = true }) { Text("筛选") }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        SocialSearch(filter.term, "搜闲置、描述或面交地点", Modifier.weight(1f), { pages.filter = filter.copy(term = it) })
         TextButton({ market.refresh() }, enabled = !market.busy) { Text("刷新") }
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+            (listOf("") + marketCategories).forEach { category ->
+                SocialChoice(category.ifEmpty { "全部" }, filter.category == category) {
+                    pages.filter = filter.copy(category = category)
+                }
+            }
+        }
+        val count = listOf(filter.condition.isNotEmpty(), filter.school.isNotEmpty(), filter.period != 0,
+            filter.min.isNotBlank() || filter.max.isNotBlank(), filter.sort != 0).count { it }
+        SocialFilter(count) { filtering = true }
     }
     Box(Modifier.fillMaxSize()) {
         if (goods.isEmpty() && !market.busy) Text(if (market.me == null) "暂时无法加载，请刷新"
@@ -212,14 +213,12 @@ private fun MarketBrowse(pages: MarketPages) {
         LazyVerticalGrid(GridCells.Fixed(2), horizontalArrangement = marketGap, verticalArrangement = marketGap,
             contentPadding = PaddingValues(bottom = 92.dp)) {
             items(goods, key = { it.id }) { item ->
-                Surface({ pages.go("item/" + item.id) }, shape = marketRound) {
+                Surface({ pages.go("item/" + item.id) }, Modifier.mintPress(), shape = marketRound) {
                     Column {
-                        MarketPhoto(market, item.id, item.photo, Modifier.fillMaxWidth().aspectRatio(1.18f))
+                        MarketPhoto(market, item.id, item.photo, Modifier.fillMaxWidth().aspectRatio(1.08f).clip(marketRound))
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                            Text("¥" + marketPrice(item.price), color = MaterialTheme.colorScheme.primary,
-                                fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Text(if (item.reserved) "已预留" else item.condition, fontSize = 13.sp)
+                            PriceLabel("¥" + marketPrice(item.price), if (item.reserved) "已预留" else item.condition)
                             Text(item.seller.identity, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(item.place, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -230,8 +229,9 @@ private fun MarketBrowse(pages: MarketPages) {
         }
         ExtendedFloatingActionButton(onClick = {
             if (student) pages.go("publish") else pages.info = "发布需要关联学校，请先使用教务账号登录。未绑定的普通账号可购买同城商品。"
-        }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp), icon = { Glyph(Art.ic_plus) },
-            text = { Text("发布") }, containerColor = MaterialTheme.colorScheme.primaryContainer)
+        }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).mintPress(),
+            icon = { Glyph(Art.mint_plus, tint = MaterialTheme.colorScheme.onPrimary) },
+            text = { Text("发布") }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary)
     }
     if (filtering) FilterDialog(filter, market.items.map { it.seller.school }.filter { it.isNotEmpty() }.distinct(),
         { filtering = false }) { pages.filter = it; filtering = false }
@@ -240,25 +240,27 @@ private fun MarketBrowse(pages: MarketPages) {
 @Composable
 private fun FilterDialog(initial: MarketFilter, schools: List<String>, close: () -> Unit, apply: (MarketFilter) -> Unit) {
     var draft by remember { mutableStateOf(initial) }
-    AlertDialog(close, title = { Text("筛选闲置") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = marketGap) {
-            Row(horizontalArrangement = marketGap) {
-                MarketField("最低价", draft.min, 10, Modifier.weight(1f), true) { draft = draft.copy(min = it) }
-                MarketField("最高价", draft.max, 10, Modifier.weight(1f), true) { draft = draft.copy(max = it) }
-            }
-            if (!draft.valid) Text("请检查价格范围", color = MaterialTheme.colorScheme.error)
-            MarketMenus(draft.condition.ifEmpty { "全部成色" } + " ▾", listOf("全部成色") + marketConditions) {
-                draft = draft.copy(condition = if (it == "全部成色") "" else it)
-            }
-            MarketMenus(draft.school.ifEmpty { "全部学校" } + " ▾", listOf("全部学校") + schools) {
-                draft = draft.copy(school = if (it == "全部学校") "" else it)
-            }
-            MarketMenus(marketDates[draft.period] + " ▾", marketDates) {
-                draft = draft.copy(period = marketDates.indexOf(it))
-            }
+    SocialSheet("筛选闲置", close, actions = {
+        FilledTonalButton({ apply(MarketFilter()) }, Modifier.weight(1f).mintPress()) { Text("清空条件") }
+        Button({ apply(draft) }, Modifier.weight(1.5f).mintPress(), enabled = draft.valid) { Text("应用") }
+    }) {
+        Text("排序", fontWeight = FontWeight.SemiBold)
+        CategoryChips(marketSorts, marketSorts[draft.sort]) { draft = draft.copy(sort = marketSorts.indexOf(it)) }
+        Row(horizontalArrangement = marketGap) {
+            MarketField("最低价", draft.min, 10, Modifier.weight(1f), true) { draft = draft.copy(min = it) }
+            MarketField("最高价", draft.max, 10, Modifier.weight(1f), true) { draft = draft.copy(max = it) }
         }
-    }, confirmButton = { Button({ apply(draft) }, enabled = draft.valid) { Text("应用") } },
-        dismissButton = { TextButton({ apply(MarketFilter()) }) { Text("清空条件") } })
+        if (!draft.valid) Text("请检查价格范围", color = MaterialTheme.colorScheme.error)
+        Text("成色", fontWeight = FontWeight.SemiBold)
+        CategoryChips(listOf("全部成色") + marketConditions, draft.condition.ifEmpty { "全部成色" }) {
+            draft = draft.copy(condition = if (it == "全部成色") "" else it)
+        }
+        Text("发布时间", fontWeight = FontWeight.SemiBold)
+        CategoryChips(marketDates, marketDates[draft.period]) { draft = draft.copy(period = marketDates.indexOf(it)) }
+        MarketMenus(draft.school.ifEmpty { "全部学校" } + " ▾", listOf("全部学校") + schools) {
+            draft = draft.copy(school = if (it == "全部学校") "" else it)
+        }
+    }
 }
 
 @Composable
@@ -270,7 +272,7 @@ private fun MarketMine(pages: MarketPages) {
             var name by remember(me.name) { mutableStateOf(me.name) }
             var show by remember(market.showGender) { mutableStateOf(market.showGender) }
             MarketPanel {
-                Text(me.label, fontWeight = FontWeight.Bold)
+                AuthorName(me.label, Modifier.fillMaxWidth(), large = true)
                 Text(if (me.temporary) me.school + " · 临时权限仅限集市，不含教务权限"
                     else if (me.student) me.school + " · 身份来自教务关联"
                     else "外校表示未关联本校教务。请用教务账号登录后发布。", fontSize = 13.sp)

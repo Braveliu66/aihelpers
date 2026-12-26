@@ -33,12 +33,16 @@ internal fun FriendHistory(vm: FriendshipViewModel, open: (String)->Unit) {
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { vm.error = friendError(e) }
     }
-    if (rows?.isEmpty() == true) FriendHint("报名后，可在这里回顾每一周。")
+    if (rows == null && vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (rows?.isEmpty() == true) FriendPanel(accent = true) {
+        FriendTitle("暂无匹配记录", R.drawable.mint_calendar_days)
+        FriendHint("报名后，可在这里回顾每一周。")
+    }
     rows?.forEach { item ->
         FriendPanel {
             val state = item.field("state")
             val label = item.field("roundId") + " · " + (resultStates[state] ?: "已结束")
-            if (state in setOf("ready","matched") && item.has("matchId")) FriendLink(label) { open(item.getString("roundId")) }
+            if (state in setOf("ready","matched") && item.has("matchId")) FriendLink(label, R.drawable.mint_calendar_days) { open(item.getString("roundId")) }
             else Text(label)
             friendModes[item.field("resultMode")]?.let { FriendHint(it) }
         }
@@ -69,7 +73,7 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
         val peer = value.getJSONObject("peer")
         val id = value.getString("matchId")
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FriendPanel {
+            FriendPanel(accent = true) {
                 FriendHint("$round · ${friendModes[value.field("resultMode")]}")
                 FriendIdentity(peer)
                 if (peer.field("intro").isNotBlank()) Text(peer.field("intro"))
@@ -77,8 +81,18 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
                 val scores = value.obj("scores")
                 val labels = listOfNotNull(scores.optional("friendship")?.let { "同频 $it 分" },
                     scores.optional("partner")?.let { "搭子 $it 分" })
-                Text(labels.joinToString("    "),fontSize = 22.sp,color = MaterialTheme.colorScheme.primary,fontWeight = FontWeight.Bold)
-                value.strings("reasons").forEach { Text("· $it") }
+                if (labels.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    labels.forEach { label ->
+                        Text(label, Modifier.weight(1f).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                            .padding(12.dp), fontSize = 19.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
+                value.strings("reasons").forEach { reason ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Glyph(R.drawable.mint_sparkles, size = 16)
+                        Text(reason)
+                    }
+                }
                 value.rows("commonActivities").forEach { item ->
                     Text("${item.field("name")} · ${item.field("time")}")
                     peer.obj("notes").optional(item.field("id"))?.let { FriendHint(it) }
@@ -94,7 +108,9 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
                     Text(peer.field("weeklyAnswer"))
                 }
                 when {
-                    value.field("state") == "matched" -> Button({ chat(id) }) { Text("已互选 · 聊一聊") }
+                    value.field("state") == "matched" -> Button({ chat(id) }, Modifier.fillMaxWidth().mintPress()) {
+                        Text("已互选 · 聊一聊")
+                    }
                     value.field("decision") == "accept" -> Text("等待双方确认。只有互选后才会开启聊天。")
                     value.field("decision") == "decline" -> Text("已跳过本次匹配。")
                     else -> {
@@ -105,14 +121,14 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
                                 revision++
                                 vm.refresh()
                             }
-                            OutlinedButton({ decide("decline") },enabled = !vm.busy) { Text("暂时不了") }
-                            Button({ decide("accept") },enabled = !vm.busy) { Text("想认识") }
+                            OutlinedButton({ decide("decline") }, Modifier.weight(1f).mintPress(), enabled = !vm.busy) { Text("暂时不了") }
+                            Button({ decide("accept") }, Modifier.weight(1f).mintPress(), enabled = !vm.busy) { Text("想认识") }
                         }
                     }
                 }
             }
             FriendPanel {
-                FriendTitle("本次匹配参考")
+                FriendTitle("本次匹配参考", R.drawable.mint_list_checks)
                 listOf("我" to "mySourceCategories","对方" to "sourceCategories").forEach { (name,key) ->
                     val labels = value.strings(key).mapNotNull { friendSources[it] }
                     Text("$name · ${labels.size} 类依据")
@@ -133,15 +149,19 @@ internal fun FriendSafety(vm: FriendshipViewModel, peer: String, match: String, 
     var rating by remember { mutableIntStateOf(4) }
     var met by remember { mutableStateOf(false) }
     FriendPanel {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FriendTitle("反馈与安全", R.drawable.mint_shield_check)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("反馈","举报","拉黑").forEach { k ->
-                TextButton({ action = k; reason = ""; evidence = "" }) { Text(k) }
+                TextButton({ action = k; reason = ""; evidence = "" },
+                    Modifier.weight(1f).mintPress().background(MaterialTheme.colorScheme.background, RoundedCornerShape(14.dp))) {
+                    Text(k, color = if (k == "拉黑") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                }
             }
         }
     }
-    if (action.isNotEmpty()) AlertDialog(onDismissRequest = { action = "" },title = { Text(action) },
+    if (action.isNotEmpty()) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, onDismissRequest = { action = "" },title = { Text(action) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (action) {
                     "反馈" -> {
                         Text("这次匹配合适吗？")
@@ -192,7 +212,7 @@ internal fun FriendSettings(vm: FriendshipViewModel, close: ()->Unit) {
         catch (e: Exception) { vm.error = friendError(e) }
     }
     FriendPanel {
-        FriendTitle("通知设置")
+        FriendTitle("通知设置", R.drawable.mint_bell)
         FriendHint("后台仍能运行时可以接收提醒。退出后下次打开补查。聊天仅本机保存，未收取正文最长保留 72 小时。")
         if (Build.VERSION.SDK_INT >= 33) TextButton({ permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("允许系统通知") }
         noticeTypes.forEach { (key,label) ->
@@ -201,7 +221,7 @@ internal fun FriendSettings(vm: FriendshipViewModel, close: ()->Unit) {
         }
     }
     FriendPanel {
-        FriendTitle("黑名单")
+        FriendTitle("黑名单", R.drawable.mint_shield_check)
         if (blocks.isEmpty()) FriendHint("暂无拉黑记录")
         blocks.forEach { p ->
             TextButton({ vm.execute {
@@ -209,7 +229,9 @@ internal fun FriendSettings(vm: FriendshipViewModel, close: ()->Unit) {
                 revision++
             } }) { Text("解除拉黑 · ${p.field("nickname")}") }
         }
-        FriendTitle("我的举报")
+    }
+    FriendPanel {
+        FriendTitle("我的举报", R.drawable.mint_notebook_pen)
         if (reports.isEmpty()) FriendHint("暂无举报记录")
         reports.forEach { report -> key(report.getString("id")) {
             var appeal by remember { mutableStateOf("") }
@@ -225,8 +247,10 @@ internal fun FriendSettings(vm: FriendshipViewModel, close: ()->Unit) {
             }
         } }
     }
-    TextButton({ exiting = true }) { Text("删除交友资料并退出",color = MaterialTheme.colorScheme.error) }
-    if (exiting) AlertDialog(onDismissRequest = { exiting = false },
+    TextButton({ exiting = true }, Modifier.fillMaxWidth().mintPress()) {
+        Text("删除交友资料并退出", color = MaterialTheme.colorScheme.error)
+    }
+    if (exiting) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, onDismissRequest = { exiting = false },
         text = { Text("确认删除交友资料并停止匹配和联系？本机已保存的聊天不会上传。") },
         confirmButton = { Button({ vm.execute {
             vm.exit()

@@ -10,7 +10,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.rememberScrollState
@@ -49,20 +51,24 @@ fun CampusScreen(model: CampusModel) {
         return
     }
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-        listOf(springYellow(), colors.surface, colors.surface)
-    )).safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding(),
+        contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 500.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(vertical = 22.dp)) {
-            Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.wenxiaodong), null, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)))
-                Text("问小懂", Modifier.padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 27.sp)
-            }
+            .padding(horizontal = 18.dp, vertical = 18.dp)) {
             if (model.stage.isEmpty()) {
-                Image(painterResource(R.drawable.campus_spring), null,
-                    Modifier.fillMaxWidth().padding(top = 10.dp).aspectRatio(360f / 175))
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))) {
+                    Image(painterResource(R.drawable.mint_coast), null, Modifier.fillMaxWidth().aspectRatio(2.55f),
+                        contentScale = ContentScale.Crop)
+                    Row(Modifier.align(Alignment.CenterStart).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(painterResource(R.drawable.wenxiaodong), null, Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)))
+                        Text("问小懂", Modifier.padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 26.sp,
+                            color = Color(0xFF103C36))
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
             }
-            Column(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
+            Column(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(22.dp))
+                .animateContentSize().padding(16.dp)) {
                 if (model.stage.isNotEmpty()) SchoolChallenge(model)
                 else LoginForm(model) { guest = true }
             }
@@ -123,9 +129,9 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
                         model.error = null
                     }
                 },
-                color = if (active) colors.surface else Color.Transparent,
+                color = animateColorAsState(if (active) colors.surface else Color.Transparent, label = "登录方式").value,
                 contentColor = if (active) colors.primary else colors.onSurfaceVariant,
-                shape = shape, modifier = Modifier.weight(1f)
+                shape = shape, modifier = Modifier.weight(1f).mintPress()
             ) {
                 Box(Modifier.heightIn(min = 46.dp), contentAlignment = Alignment.Center) {
                     Text(title, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
@@ -134,7 +140,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
         }
     }
     Spacer(Modifier.height(12.dp))
-    if (school) Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, shape).padding(14.dp),
+    if (school) Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 5.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Glyph(R.drawable.ic_landmark)
         Text("哈尔滨工业大学（威海）", Modifier.padding(start = 10.dp))
@@ -177,13 +183,13 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     if (school) Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。AI 读取需另行授权。账号和密码在手机加密保存，退出即删除。",
         Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     Spacer(Modifier.height(14.dp))
-    Button(onClick = ::submit, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBAD65D), contentColor = Color(0xFF203317)), enabled = !model.busy, shape = shape,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+    Button(onClick = ::submit, enabled = !model.busy, shape = shape,
+        modifier = Modifier.fillMaxWidth().mintPress().heightIn(min = 52.dp)) {
         Text(if (model.busy) "正在连接…" else if (school) "教务处登录" else if (register) "注册并登录" else "登录",
             fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     }
     FilledTonalButton(preview, enabled = !model.busy, shape = shape,
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)) { Text("先体验一下") }
+        modifier = Modifier.fillMaxWidth().mintPress().padding(top = 8.dp).heightIn(min = 48.dp)) { Text("先体验一下") }
     if (!school && !BuildConfig.PAIRED_API) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         Text(if (register) "已有账号？" else "还没有账号？", color = colors.onSurfaceVariant)

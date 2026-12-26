@@ -29,7 +29,11 @@ internal fun FriendEditor(vm: FriendshipViewModel, page: String, status: JSONObj
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { vm.error = friendError(e) }
     }
-    val initial = data ?: return
+    val initial = data
+    if (initial == null) {
+        if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
     val save: (JSONObject) -> Unit = { payload -> vm.execute {
         vm.repo.request(path,"PUT",payload)
         if (path == "profile") vm.repo.cache(path,payload)
@@ -55,7 +59,7 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
     var show by remember { mutableStateOf(initial.optBoolean("showInterests")) }
     var interests by remember { mutableStateOf(initial.strings("interests")) }
     var paused by remember { mutableStateOf(initial.optBoolean("paused")) }
-    FriendPanel {
+    FriendPanel(accent = true) {
         FriendIdentity(friendJson("nickname" to nick,"avatar" to avatar,"gender" to status.field("gender"),
             "college" to status.optional("college").takeIf { college },"grade" to status.optional("grade").takeIf { grade }))
         if (intro.isNotBlank()) Text(intro)
@@ -65,6 +69,9 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
             "pending" -> FriendHint("当前有内容正在审核。")
             "returned" -> FriendHint("资料已退回，请修改后重新提交。")
         }
+    }
+    FriendPanel {
+        FriendTitle("头像与资料", R.drawable.mint_circle_user_round)
         FriendChips(friendIcons.indices.associate { "avatar_0${it+1}" to friendIcons[it] }, listOf(avatar)) { avatar = it }
         FriendPhotoPicker(vm, avatar) { avatar = it }
         FriendInput("昵称",nick,24) { nick = it }
@@ -73,7 +80,7 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
         FriendCheck("公开学院",college) { college = it }
     }
     FriendPanel {
-        FriendTitle("兴趣标签")
+        FriendTitle("兴趣标签", R.drawable.mint_heart)
         FriendChips(questions.strings("tags").associateWith { it },interests) {
             if (it in interests || interests.size < 32) interests = interests.toggleItem(it)
             else vm.error = "最多选择 32 个标签。"
@@ -84,7 +91,7 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
     }
     Button({ save(friendJson("nickname" to nick.trim(),"avatar" to avatar,"intro" to intro.trim(),"showGrade" to grade,
         "showCollege" to college,"showInterests" to show,"interests" to JSONArray(interests),
-        "paused" to paused,"revision" to initial.optLong("revision"))) },Modifier.fillMaxWidth(),
+        "paused" to paused,"revision" to initial.optLong("revision"))) },Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(),
         enabled = !vm.busy && nick.isNotBlank()) { Text("保存交友卡") }
 }
 
@@ -92,8 +99,14 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
 private fun QuestionEditor(vm: FriendshipViewModel, initial: JSONObject, questions: JSONObject,
                            save: (JSONObject)->Unit) {
     var answers by remember { mutableStateOf(initial.obj("answers")) }
-    FriendHint("按平时的习惯作答即可，没有标准答案。再点一次可跳过，答案不在交友卡上展示。")
-    questions.rows("items").forEachIndexed { index, item ->
+    val questionsList = questions.rows("items")
+    FriendPanel(accent = true) {
+        FriendTitle("已答 ${answers.length()} / ${questionsList.size} 题", R.drawable.mint_list_checks)
+        if (questionsList.isNotEmpty()) LinearProgressIndicator(
+            progress = { (answers.length().toFloat() / questionsList.size).coerceAtMost(1f) }, modifier = Modifier.fillMaxWidth())
+        FriendHint("按平时的习惯作答即可，没有标准答案。再点一次可跳过，答案不在交友卡上展示。")
+    }
+    questionsList.forEachIndexed { index, item ->
         if (index == 12) FriendTitle("本周补充")
         val id = item.getString("id")
         val answer = answers.optInt(id,-1).toString()
@@ -105,7 +118,7 @@ private fun QuestionEditor(vm: FriendshipViewModel, initial: JSONObject, questio
         }
     }
     Button({ save(friendJson("version" to questions.getInt("version"),"answers" to answers)) },
-        Modifier.fillMaxWidth(),enabled = !vm.busy) { Text("保存 · 已答 ${answers.length()} 题") }
+        Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(),enabled = !vm.busy) { Text("保存 · 已答 ${answers.length()} 题") }
 }
 
 @Composable
@@ -116,7 +129,7 @@ private fun ActivityEditor(vm: FriendshipViewModel, initial: JSONObject, questio
     val names = menu.associate { it.getString("id") to it.getString("name") }
     val goals = listOf("享受运动","轻松娱乐","共同进步","长期坚持","互相监督","随缘体验").intersect(questions.strings("tags").toSet())
     FriendPanel {
-        FriendTitle("选择活动 · ${values.size}/12")
+        FriendTitle("选择活动 · ${values.size}/12", R.drawable.mint_calendar_days)
         FriendHint("搭子和综合都需要有共同活动和可重叠的时间。再次点选可移除。")
         menu.groupBy { it.getString("category") }.forEach { (category,items) ->
             FriendHint(category)
@@ -132,7 +145,7 @@ private fun ActivityEditor(vm: FriendshipViewModel, initial: JSONObject, questio
         val slots = value.strings("slots")
         fun edit(k:String,v:Any) { values[index] = value.cloneJson().put(k,v) }
         FriendPanel {
-            FriendTitle(names[value.getString("id")] ?: value.getString("id"))
+            FriendTitle(names[value.getString("id")] ?: value.getString("id"), R.drawable.mint_clock_3)
             FriendCheck("想长期一起活动",value.optBoolean("longTerm")) { edit("longTerm",it) }
             FriendCheck("时间灵活","any" in slots) { edit("slots",if (it) JSONArray().put("any") else JSONArray()) }
             if ("any" !in slots) {
@@ -167,6 +180,6 @@ private fun ActivityEditor(vm: FriendshipViewModel, initial: JSONObject, questio
         }
     } }
     if (values.any { it.strings("slots").isEmpty() }) FriendHint("请为每个活动选择可用时段")
-    Button({ save(friendJson("activities" to JSONArray(values))) },Modifier.fillMaxWidth(),
+    Button({ save(friendJson("activities" to JSONArray(values))) },Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(),
         enabled = !vm.busy && values.none { it.strings("slots").isEmpty() }) { Text("保存活动需求") }
 }

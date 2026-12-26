@@ -1,5 +1,6 @@
 package cn.youpu.campus
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,7 +11,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -24,19 +24,20 @@ import java.time.format.DateTimeFormatter
 import org.json.JSONObject
 
 private val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
-private val cardShape = RoundedCornerShape(13.dp)
+private val cardShape = RoundedCornerShape(18.dp)
 private fun period(n: Int) = "${2*n-1}–${2*n}节"
 private fun floorLabel(floor: Int) = if (floor == 0) "其他" else "${FLOOR_NAMES[floor]}楼"
 
 @Composable
-private fun green() = if (isSystemInDarkTheme()) Color(0xff8cdfa9) else Color(0xff218550)
+private fun green() = MaterialTheme.colorScheme.primary
 
 @Composable
-private fun mint() = if (isSystemInDarkTheme()) Color(0xff193d30) else Color(0xffe4f5e9)
+private fun mint() = MaterialTheme.colorScheme.primaryContainer
 
 @Composable
 private fun Segment(text: String, active: Boolean, modifier: Modifier, choose: () -> Unit) {
-    Box(modifier.background(if (active) mint() else MaterialTheme.colorScheme.surface)
+    val background by animateColorAsState(if (active) mint() else MaterialTheme.colorScheme.surface)
+    Box(modifier.background(background).mintPress()
         .clickable(onClick = choose).heightIn(min = 44.dp).padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center) {
         Text(text, color = if (active) green() else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -69,15 +70,15 @@ private fun Selector(label: String, options: List<String>, selected: String, cho
 
 @Composable
 private fun Availability(free: Boolean?, modifier: Modifier = Modifier) {
-    val dark = isSystemInDarkTheme()
+    val (busyFill, busyInk) = academicTone(4)
     val icon = when (free) {
-        true -> if (dark) Color(0xff84dca3) else Color(0xff43ad6a)
-        false -> if (dark) Color(0xffffa49a) else Color(0xffd57561)
+        true -> green()
+        false -> busyInk
         null -> MaterialTheme.colorScheme.outline
     }
     val background = when (free) {
         true -> mint()
-        false -> if (dark) Color(0xff4a2c32) else Color(0xfffceced)
+        false -> busyFill
         null -> MaterialTheme.colorScheme.surfaceVariant
     }
     Box(modifier.background(background), contentAlignment = Alignment.Center) {
@@ -133,7 +134,8 @@ internal fun Rooms(snapshot: JSONObject?, week: Week?, calendar: List<Week>) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             TextButton({ weeks = true }) {
-                Text(roomWeekTitle(active, dates) + " ▾", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(roomWeekTitle(active, dates), color = colors.onSurface, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Glyph(R.drawable.mint_chevron_down, "选择教学周", size = 17)
             }
             DropdownMenu(weeks, { weeks = false }) {
                 (first..last).forEach { n ->
@@ -145,16 +147,18 @@ internal fun Rooms(snapshot: JSONObject?, week: Week?, calendar: List<Week>) {
                 }
             }
         }
-        TextButton({ searching = !searching; query = "" }) { Text(if (searching) "取消" else "搜索") }
+        MintIcon(if (searching) R.drawable.mint_x else R.drawable.mint_search, if (searching) "取消" else "搜索") {
+            searching = !searching
+            query = ""
+        }
     }
-    if (searching) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-        singleLine = true, placeholder = { Text("全校搜索，如 M102 或明学楼") }, shape = cardShape)
+    if (searching) AcademicSearch(query, "全校搜索，如 M102 或明学楼") { query = it }
     Row(Modifier.fillMaxWidth().clip(cardShape).background(colors.surface)) {
         weekdays.forEachIndexed { i, text ->
             val date = dates.getOrNull(i)
             val selected = day == i
             val color = if (selected || date == todayLabel) green() else colors.onSurface
-            Column(Modifier.weight(1f).background(if (selected) mint() else colors.surface)
+            Column(Modifier.weight(1f).clip(cardShape).background(if (selected) mint() else colors.surface).mintPress()
                 .clickable { day = i }.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (date == todayLabel) "今天" else "周$text", fontSize = 14.sp, color = color,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
@@ -194,7 +198,7 @@ internal fun Rooms(snapshot: JSONObject?, week: Week?, calendar: List<Week>) {
                 free.isEmpty() -> "全天占用"
                 else -> "空闲 " + free.joinToString("、", transform = ::period)
             }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clickable { detail = room }
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).mintPress().clickable { detail = room }
                 .semantics(mergeDescendants = true) { contentDescription = label },
                 horizontalArrangement = Arrangement.spacedBy(gap)) {
                 Box(Modifier.weight(2f).fillMaxHeight().background(colors.surface).heightIn(min = 44.dp)
@@ -227,13 +231,18 @@ internal fun Rooms(snapshot: JSONObject?, week: Week?, calendar: List<Week>) {
             color = colors.onSurfaceVariant)
     }
     detail?.let { room ->
-        AlertDialog(onDismissRequest = { detail = null }, title = { Text(room.name) },
-            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${room.building} · 第${active}周空闲节次" + if (room.ambiguous) " · 同名场地" else "")
-                room.days.forEachIndexed { i, free ->
-                    val text = if (!room.known(i)) "待核实" else free.joinToString("  ", transform = ::period).ifEmpty { "无空闲节次" }
-                    Text("周${weekdays[i]} ${dates.getOrNull(i).orEmpty()}   $text")
+        AcademicSheet(room.name, { detail = null }) {
+            Text("${room.building} · 第${active}周空闲节次" + if (room.ambiguous) " · 同名场地" else "",
+                color = colors.onSurfaceVariant)
+            room.days.forEachIndexed { i, free ->
+                val text = if (!room.known(i)) "待核实" else free.joinToString("  ", transform = ::period).ifEmpty { "无空闲节次" }
+                Row(Modifier.fillMaxWidth().background(if (i == day) mint() else colors.background, cardShape)
+                    .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("周${weekdays[i]} ${dates.getOrNull(i).orEmpty()}", Modifier.width(100.dp),
+                        color = if (i == day) green() else colors.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 }
-            } }, confirmButton = { TextButton({ detail = null }) { Text("关闭") } })
+            }
+        }
     }
 }

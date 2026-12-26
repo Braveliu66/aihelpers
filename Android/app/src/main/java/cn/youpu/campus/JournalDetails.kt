@@ -11,7 +11,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.*
@@ -31,15 +30,13 @@ internal fun Footprints(session: JournalSession, day: LocalDate, entry: Entry, c
     val p = session.permissions
     var settings by remember { mutableStateOf(false) }
     var expand by remember { mutableStateOf(false) }
-    JournalCard {
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (day == LocalDate.now()) "今日足迹" else "当日足迹",Modifier.weight(1f),
-                fontWeight = FontWeight.Bold,fontSize = 17.sp)
-            TextButton({ settings = true },enabled = session.permissionReady) { Text("数据授权") }
+            Text(if (p.focus || p.tasks) "仅勾选的快照随复盘保存"
+                 else "授权后可选择专注和待办记录",
+                Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            TextButton({ settings = true }, Modifier.mintPress(), enabled = session.permissionReady) { Text("数据授权") }
         }
-        Text(if (p.focus || p.tasks) "勾选后才会随日记保存，原记录变化不影响快照。"
-             else "可授权查看专注和已完成待办，也可直接写复盘。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,fontSize = 13.sp)
         if (entry.focus != null) Choice(entry.focus.summary(),true) { change(entry.copy(focus = null)) }
         else if (p.focus) {
             val view by session.focus.view.collectAsStateWithLifecycle()
@@ -136,8 +133,8 @@ internal fun JournalCalendar(session: JournalSession, day: LocalDate, today: Loc
                     Box(Modifier.weight(1f).aspectRatio(1f)) {
                         if (n in 1..month.lengthOfMonth()) {
                             val date = month.atDay(n)
-                            Box(Modifier.fillMaxSize().padding(1.dp).clip(CircleShape)
-                                .background(if (date in dates) c.secondaryContainer else Color.Transparent)
+                            Box(Modifier.fillMaxSize().padding(1.dp).mintPress().clip(CircleShape)
+                                .background(if (date in dates) c.primaryContainer else Color.Transparent)
                                 .then(if (date == day) Modifier.border(1.dp,c.primary,CircleShape) else Modifier)
                                 .clickable(enabled = date <= today) { select(date) },contentAlignment = Alignment.Center) {
                                 Text("$n",fontSize = 13.sp,color = if (date > today) c.onSurface.copy(alpha = .35f) else c.onSurface)

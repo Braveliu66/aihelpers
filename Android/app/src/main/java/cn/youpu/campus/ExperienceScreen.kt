@@ -12,6 +12,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import cn.youpu.campus.R.drawable as Art
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -94,14 +97,16 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
             }
         }
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal=16.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton(::back) { Text("‹ 返回") }
-            Text(when {
-                draft != null -> if (draft.source != null) "转为经验帖" else if (draft.kind == "help") "发起求助" else "写经验"
-                p != null -> p.stateName()
-                else -> names[mine] ?: "经验分享"
-            },Modifier.weight(1f), fontSize=19.sp,fontWeight=FontWeight.Bold)
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding()
+        .wrapContentWidth().widthIn(max = 660.dp).fillMaxWidth().padding(horizontal = 12.dp)
+        .mintEnter(if (draft != null) "draft" else p?.optString("id") ?: mine)) {
+        val title = when {
+            draft != null -> if (draft.source != null) "转为经验帖" else if (draft.kind == "help") "发起求助" else "写经验"
+            p != null -> p.stateName()
+            else -> names[mine] ?: "经验分享"
+        }
+        MintTopBar(title, ::back) {
             if (p == null && draft == null && mine.isEmpty() && !b.denied) {
                 TextButton({ b.show("inbox") }) { Text(if (b.unread>0) "消息 ${b.unread}" else "消息") }
                 TextButton({ b.show("menu") }) { Text("我的") }
@@ -121,8 +126,8 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
                 Button({ b.show("") }) { Text("重新读取本地身份") }
                 TextButton({ b.show("local") }) { Text("查看本机转帖记录") }
             }
-            mine == "menu" -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(b.me.optString("alias"), fontWeight=FontWeight.Bold, fontSize=22.sp)
+            mine == "menu" -> MarketPanel(Modifier.verticalScroll(rememberScrollState())) {
+                AuthorName(b.me.optString("alias"), Modifier.fillMaxWidth(), large = true)
                 for (key in listOf("posts","answers","favorites","local","inbox")) {
                     TextButton({ b.show(key) },Modifier.fillMaxWidth()) { Text(names.getValue(key)) }
                 }
@@ -141,13 +146,13 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
                 Text(b.colleges[b.me.optString("college")]?.let { "已核验 · $it" } ?:
                     "未使用有效学院资料时，仅展示全校内容及自己的发帖。不会访问教务网站。",fontSize=13.sp)
             }
-            mine=="inbox" -> LazyColumn {
+            mine=="inbox" -> LazyColumn(verticalArrangement = marketGap) {
                 if (b.me.rows("messages").isEmpty()) item { Text("暂无互动消息") }
                 items(b.me.rows("messages")) { n ->
                     ListItem(headlineContent={ Text(n.getString("title")) },supportingContent={ Text(
                         (if (n.optBoolean("seen")) "" else "● 未读 · ") + when(n.getString("kind")){
                             "answer" -> "收到新回答"; "accepted" -> "你的回答已被采纳"; else -> "收到评论或回复"
-                        }) },modifier=Modifier.clickable { b.run {
+                        }) },modifier=Modifier.mintPress().clip(marketRound).clickable { b.run {
                             b.store.post(JSONObject().put("op","read").put("id",n.getString("id")))
                             b.current=b.store.detail(n.getString("post"))
                         } })
@@ -157,10 +162,10 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
                 if (mine.isEmpty()) {
                     Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
                         listOf("看经验","求助").forEachIndexed { i,label ->
-                            FilterChip(b.tab==i,{ b.show("",i) },{ Text(label) })
+                            SocialChoice(label, b.tab == i) { b.show("", i) }
                         }
                         Spacer(Modifier.weight(1f))
-                        Button({ b.draft=ExperienceDraft(b.filters[b.tab].kind) },enabled=!b.busy) {
+                        Button({ b.draft=ExperienceDraft(b.filters[b.tab].kind) },Modifier.mintPress(),enabled=!b.busy) {
                             Text(if(b.tab==0) "＋ 写经验" else "＋ 求助")
                         }
                     }
@@ -182,28 +187,28 @@ private fun ExperienceSearch(b: ExperienceBoard, list: LazyListState) {
         list.scrollToItem(0)
         b.load()
     }
-    Row(verticalAlignment=Alignment.CenterVertically) {
-        OutlinedTextField(query,{query=it.take(120)},Modifier.weight(1f),singleLine=true,
-            placeholder={Text("搜索标题或正文")},shape=RoundedCornerShape(18.dp))
-        TextButton({apply(f)}) { Text("搜索") }
-        TextButton({filter=true}) { Text("筛选") }
+    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        SocialSearch(query, "搜索标题或正文", Modifier.weight(1f), { query = it.take(120) }) { apply(f) }
+        TextButton({ apply(f) }, enabled = !b.busy) { Text("搜索") }
+        val count = listOf(f.categories.isNotEmpty(), f.scope.isNotEmpty(), f.sort.isNotEmpty(),
+            f.status.isNotEmpty()).count { it }
+        SocialFilter(count) { filter = true }
     }
-    val active=f.categories.toList()+listOfNotNull(mapOf("school" to "全校帖","college" to "学院帖")[f.scope],
-        mapOf("likes" to "最多点赞","favorites" to "最多收藏")[f.sort],
-        mapOf("open" to "待解决","solved" to "已解决")[f.status])
-    if(active.isNotEmpty()) Text(active.joinToString(" · "),fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
-    if(filter) {
+    if (filter) {
         var next by remember { mutableStateOf(f) }
-        AlertDialog(onDismissRequest={filter=false},title={Text("筛选与排序")},text={
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Picks(mapOf("" to "全部","school" to "全校帖","college" to "学院帖"),setOf(next.scope)){next=next.copy(scope=it)}
-                if (f.kind=="help") Picks(mapOf("" to "全部","open" to "待解决","solved" to "已解决"),setOf(next.status)){next=next.copy(status=it)}
-                else Picks(mapOf("" to "最新","likes" to "最多点赞","favorites" to "最多收藏"),setOf(next.sort)){next=next.copy(sort=it)}
-                Text("分类 · 可多选")
-                Picks(experienceTopics.associateWith{it},next.categories){next=next.copy(categories=next.categories.toggle(it))}
-            }
-        },confirmButton={TextButton({filter=false;apply(next)}){Text("应用")}},
-            dismissButton={TextButton({filter=false;query="";apply(ExperienceFilter(f.kind))}){Text("清空条件")}})
+        SocialSheet("筛选与排序", { filter = false }, actions = {
+            FilledTonalButton({ filter = false; query = ""; apply(ExperienceFilter(f.kind)) },
+                Modifier.weight(1f).mintPress(), enabled = !b.busy) { Text("清空条件") }
+            Button({ filter = false; apply(next) }, Modifier.weight(1.4f).mintPress(), enabled = !b.busy) { Text("应用") }
+        }) {
+            Text("可见范围", fontWeight = FontWeight.SemiBold)
+            Picks(mapOf("" to "全部","school" to "全校帖","college" to "学院帖"),setOf(next.scope)){next=next.copy(scope=it)}
+            Text(if (f.kind == "help") "解决状态" else "排序", fontWeight = FontWeight.SemiBold)
+            if (f.kind=="help") Picks(mapOf("" to "全部","open" to "待解决","solved" to "已解决"),setOf(next.status)){next=next.copy(status=it)}
+            else Picks(mapOf("" to "最新","likes" to "最多点赞","favorites" to "最多收藏"),setOf(next.sort)){next=next.copy(sort=it)}
+            Text("分类 · 可多选", fontWeight = FontWeight.SemiBold)
+            Picks(experienceTopics.associateWith{it},next.categories){next=next.copy(categories=next.categories.toggle(it))}
+        }
     }
 }
 
@@ -211,11 +216,9 @@ private fun Set<String>.toggle(s:String) = if(s in this) this-s else this+s
 
 @Composable
 private fun Picks(options:Map<String,String>,selected:Set<String>,onSelect:(String)->Unit) {
-    options.entries.chunked(2).forEach { line ->
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            line.forEach { (id,label) ->
-                FilterChip(selected.contains(id),{onSelect(id)},{Text(label)},Modifier.weight(1f))
-            }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        options.forEach { (id, label) ->
+            SocialChoice(label, id in selected) { onSelect(id) }
         }
     }
 }
@@ -225,14 +228,18 @@ private fun ExperienceList(b:ExperienceBoard,list: LazyListState) {
     LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)) {
         if(b.items.isEmpty()&&!b.busy) item { Text(if(b.mine=="local") "本机暂无已转换记录" else "暂无匹配的帖子") }
         items(b.items) { p ->
-            OutlinedCard({ b.open(p) },Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)) {
+            Surface({ b.open(p) },Modifier.fillMaxWidth().mintPress(),shape=marketRound) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
                     Text(p.stateName()+"  ·  "+p.strings("categories").joinToString(" / "),color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
-                    Text(p.getString("title"),fontSize=19.sp,fontWeight=FontWeight.Bold)
-                    Text(p.getString("body"),maxLines=3)
+                    Text(p.getString("title"), fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                    Text(p.getString("body"), maxLines = 3, lineHeight = 23.sp, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val colleges=b.colleges
-                    Text(p.strings("colleges").joinToString("、"){ colleges[it]?:"学院" }.ifEmpty{"全校"}+
-                        "  ·  "+p.getString("author")+"  ·  "+p.time(),fontSize=12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AuthorName(p.getString("author"), Modifier.weight(1f))
+                        Text(p.time(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(p.strings("colleges").joinToString("、"){ colleges[it]?:"学院" }.ifEmpty{"全校"}, fontSize = 12.sp)
                     Text("讨论 ${p.optInt("count")}     收藏 ${p.optInt("favorites")}"+
                         if(p.optString("kind")=="story")"     赞 ${p.optInt("likes")}" else "",fontSize=13.sp)
                 }
@@ -253,7 +260,12 @@ private fun ExperiencePicture(b:ExperienceBoard,id:String,local:Boolean=false) {
             }
         } catch(e:CancellationException){ throw e } catch(_:Exception){failed=true}
     }
-    picture?.let { Image(it.asImageBitmap(),"配图",Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height)) }
+    var preview by remember(id) { mutableStateOf(false) }
+    picture?.let { bitmap ->
+        Image(bitmap.asImageBitmap(), "配图", Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
+            .clip(marketRound).clickable(onClickLabel = "放大配图") { preview = true })
+        if (preview) PhotoViewer(1, 0, { preview = false }) { _, modifier -> Image(bitmap.asImageBitmap(), "配图", modifier) }
+    }
         ?: Text(if(failed)"图片暂不可用" else "加载配图…")
 }
 
@@ -265,7 +277,7 @@ private fun WriteExperience(b:ExperienceBoard,d:ExperienceDraft) {
             for (uri in uris.take(9-d.photos.size)) d.photos=d.photos+encodeSharePhoto(context.contentResolver,uri)
         }
     }
-    Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    MarketPanel(Modifier.verticalScroll(rememberScrollState())) {
         if(d.source!=null) Text("经验发布后服务器删除原求助和讨论，完整记录仅保留在本机。请用自己的话补充解决办法。")
         d.base?.optString("reason")?.takeIf{it.isNotBlank()}?.let { Text("退回原因 · $it") }
         OutlinedTextField(d.title,{d.title=it.take(120)},Modifier.fillMaxWidth(),label={Text("标题")},singleLine=true)
@@ -284,7 +296,7 @@ private fun WriteExperience(b:ExperienceBoard,d:ExperienceDraft) {
             TextButton({d.photos=d.photos.filterIndexed { index,_ -> index!=i }}){Text("移除第 ${i+1} 张")}
         }
         if(d.photos.size<9) OutlinedButton({picker.launch("image/*")},enabled=!b.busy){Text("添加配图 · ${d.photos.size}/9")}
-        Button({b.submit(d)},Modifier.fillMaxWidth(),enabled=!b.busy&&d.topics.isNotEmpty()&&d.title.isNotBlank()&&d.body.isNotBlank()) {
+        Button({b.submit(d)},Modifier.fillMaxWidth().mintPress(),enabled=!b.busy&&d.topics.isNotEmpty()&&d.title.isNotBlank()&&d.body.isNotBlank()) {
             Text("提交审核")
         }
         Spacer(Modifier.height(24.dp))
@@ -308,10 +320,13 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
     var target by remember(id){mutableStateOf<String?>(null)}
     var text by remember(id){mutableStateOf("")}
     fun ask(op:String,rid:String?=null){ action=op;target=rid;text="" }
-    LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.weight(1f).clip(marketRound).background(MaterialTheme.colorScheme.surface),
+        verticalArrangement=Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(14.dp)) {
         item {
-            Text(p.getString("title"),fontSize=24.sp,fontWeight=FontWeight.Bold)
-            Text(p.getString("author")+" · "+p.time(),fontSize=13.sp)
+            AuthorName(p.getString("author"), Modifier.fillMaxWidth(), large = true)
+            Text(p.getString("title"), Modifier.padding(vertical = 10.dp), fontSize = 22.sp, lineHeight = 30.sp,
+                fontWeight = FontWeight.Bold)
+            Text(p.time(), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if(p.optLong("updated")!=p.optLong("created")) Text("编辑于 "+p.time("updated"),fontSize=12.sp)
             Text(p.strings("categories").joinToString(" · ")+"  /  "+
                 p.strings("colleges").joinToString("、"){b.colleges[it]?:"指定学院"}.ifEmpty{"全校"},
@@ -330,12 +345,6 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
             } else {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     if(public) {
-                        if(!help) TextButton({b.act("like",enabled=!p.getBoolean("liked"))}){
-                            Text((if(p.getBoolean("liked")) "已赞 " else "赞 ")+p.getInt("likes"))
-                        }
-                        TextButton({b.act("favorite",enabled=!p.getBoolean("favorited"))}){
-                            Text((if(p.getBoolean("favorited"))"已收藏 " else "收藏 ")+p.getInt("favorites"))
-                        }
                         if(help&&mine) TextButton({b.act("solve",enabled=!solved)}){
                             Text(if(solved)"重新打开问题" else "标记已解决")
                         }
@@ -385,9 +394,21 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
             }
         }
     }
-    if(public) Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        OutlinedButton({ask("reply")},Modifier.weight(1f),enabled=!b.busy){Text(if(help)"写回答" else "写评论")}
-        if(help && label!=null) Button({b.convert(p)},Modifier.weight(1f),enabled=!b.busy){Text(label)}
+    if (public) Row(Modifier.fillMaxWidth().padding(vertical = 7.dp).background(
+        MaterialTheme.colorScheme.surface.copy(.94f), marketRound).padding(horizontal = 8.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilledTonalButton({ ask("reply") }, Modifier.weight(1f).mintPress(), enabled = !b.busy,
+            contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (help) "写回答" else "写评论") }
+        if (help && label != null) Button({ b.convert(p) }, Modifier.weight(1f).mintPress(), enabled = !b.busy,
+            contentPadding = PaddingValues(horizontal = 8.dp)) { Text(label) }
+        Row(Modifier.widthIn(max = 165.dp).horizontalScroll(rememberScrollState())) {
+            if (!help) ShareReaction(Art.mint_heart, "点赞", p.getInt("likes"), p.getBoolean("liked"), !b.busy) {
+                b.act("like", enabled = !p.getBoolean("liked"))
+            }
+            ShareReaction(Art.mint_star, "收藏", p.getInt("favorites"), p.getBoolean("favorited"), !b.busy) {
+                b.act("favorite", enabled = !p.getBoolean("favorited"))
+            }
+        }
     }
     if(b.prompt) AlertDialog(onDismissRequest={b.prompt=false},title={Text("问题解决了！")},
         text={Text("愿意把解决办法整理成经验，帮助遇到同样问题的同学吗？")},

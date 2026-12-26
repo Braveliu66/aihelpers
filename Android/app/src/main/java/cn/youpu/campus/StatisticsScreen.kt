@@ -10,7 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -35,7 +36,7 @@ internal fun StatisticsSummary(journal: JournalSession, wide: Boolean, open: () 
         journal.attempt { value = journal.read { week.dates().sumOf { count(it) } } }
     }
     val c = MaterialTheme.colorScheme
-    StatCard("学习统计",Modifier.clickable(onClick=open)) {
+    StatCard("学习统计",Modifier.mintPress().clickable(onClick=open)) {
         val days = values
         Text(days?.let { durationText(it.sumOf { day -> day.ms }) } ?: "—",
             style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,color=c.primary)
@@ -87,41 +88,47 @@ internal fun StatisticsScreen(model: CampusModel, journal: JournalSession, close
             }
         }
     }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(c.primaryContainer.copy(alpha=.35f),
-        c.surfaceContainerLow,c.surfaceContainerLow))).safeDrawingPadding(),horizontalAlignment=Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max=680.dp).fillMaxSize().padding(horizontal=16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(close) { Text("返回") }
-                Text("数据统计",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+    Column(Modifier.fillMaxSize().background(c.background).safeDrawingPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+            MintTopBar("数据统计", close) {
                 if (tab !in listOf("课业","成绩") && range.last < today) TextButton({
                     if(mode=="自定义") mode="周"
                     anchor=today.toEpochDay()
-                }) { Text("回到今天") }
+                }) { Text("今天") }
             }
-            StatsTabs(listOf("总览","专注","待办与目标","复盘","课业","成绩","使用情况"),tab) { tab=it }
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                StatsTabs(listOf("总览","专注","待办与目标","复盘","课业","成绩","使用情况"), tab) { tab = it }
+            }
             if (tab !in listOf("课业","成绩")) {
-                StatsTabs(listOf("日","周","月","年","自定义"),mode) {
-                    if(it=="自定义") custom()
-                    else {
-                        anchor=if(range.last==today) today.toEpochDay() else range.last.toEpochDay()
-                        mode=it
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    StudySegments(listOf("日","周","月","年","自定义"),mode) {
+                        if(it=="自定义") custom()
+                        else {
+                            anchor=if(range.last==today) today.toEpochDay() else range.last.toEpochDay()
+                            mode=it
+                        }
                     }
                 }
-                Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                    TextButton({
+                Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().padding(horizontal = 12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+                    IconButton({
                         anchor = if (mode=="自定义") period.previous().first.toEpochDay() else period.first.minusDays(1).toEpochDay()
                         until = period.first.minusDays(1).toEpochDay()
-                    }) { Text("上一段") }
+                    }, Modifier.mintPress()) {
+                        Icon(painterResource(R.drawable.mint_chevron_right), "上一段", Modifier.size(18.dp).rotate(180f))
+                    }
                     Text(if(range.days==1) day.toString() else "${range.first} – ${range.last}",Modifier.weight(1f).clickable { custom() },
                         style=MaterialTheme.typography.labelLarge,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                    TextButton({
+                    IconButton({
                         anchor=period.last.plusDays(1).toEpochDay()
                         until=minOf(today,period.last.plusDays(period.days.toLong())).toEpochDay()
-                    },enabled=period.last<today) { Text("下一段") }
+                    }, Modifier.mintPress(), enabled = period.last < today) {
+                        Icon(painterResource(R.drawable.mint_chevron_right), "下一段", Modifier.size(18.dp))
+                    }
                 }
             }
             key(tab) {
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(vertical=8.dp),
+                Column(Modifier.fillMaxWidth().weight(1f).mintEnter(tab).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     when(tab) {
                         "课业","成绩" -> SchoolStatistics(model,journal.owner,tab=="成绩")
@@ -138,17 +145,16 @@ internal fun StatisticsScreen(model: CampusModel, journal: JournalSession, close
 @Composable
 internal fun StatHeadline(title: String, value: String, previous: String, items: List<Pair<String,String>>) {
     val c = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(c.primary,c.primary.copy(alpha=.9f))),
-        RoundedCornerShape(24.dp)).padding(20.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        Text(title,color=c.onPrimary.copy(alpha=.88f),style=MaterialTheme.typography.labelLarge)
-        Text(value,color=c.onPrimary,fontSize=30.sp,fontWeight=FontWeight.Bold)
-        Text(previous,color=c.onPrimary.copy(alpha=.9f),style=MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(6.dp))
-        HorizontalDivider(color=c.onPrimary.copy(alpha=.2f))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            for ((label,count) in items) Column(Modifier.weight(1f)) {
-                Text(count,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=c.onPrimary)
-                Text(label,style=MaterialTheme.typography.labelMedium,color=c.onPrimary.copy(alpha=.85f))
+    Column(Modifier.fillMaxWidth().background(c.surface, RoundedCornerShape(22.dp)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(title, color = c.primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(value, color = c.onSurface, fontSize = 33.sp, lineHeight = 41.sp, fontWeight = FontWeight.Bold)
+        StatHint(previous)
+        HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = .5.dp, color = c.onSurface.copy(alpha = .1f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, count) in items) Column(Modifier.weight(1f)) {
+                Text(count, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                StatHint(label)
             }
         }
     }

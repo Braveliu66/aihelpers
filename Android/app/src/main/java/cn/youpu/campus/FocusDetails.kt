@@ -1,5 +1,6 @@
 package cn.youpu.campus
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -9,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -30,9 +30,9 @@ internal fun durationText(ms: Long): String {
 private fun NumberSetting(title: String, value: Int, max: Int, unit: String, change: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
-        IconButton({ change(value - 1) }, enabled = value > 1, modifier = Modifier.semantics { contentDescription = "减少$title" }) { Text("−", fontSize = 22.sp) }
+        IconButton({ change(value - 1) }, enabled = value > 1, modifier = Modifier.mintPress().semantics { contentDescription = "减少$title" }) { Text("−", fontSize = 22.sp) }
         Text("$value $unit", fontWeight = FontWeight.Bold)
-        IconButton({ change(value + 1) }, enabled = value < max, modifier = Modifier.semantics { contentDescription = "增加$title" }) { Text("＋", fontSize = 20.sp) }
+        IconButton({ change(value + 1) }, enabled = value < max, modifier = Modifier.mintPress().semantics { contentDescription = "增加$title" }) { Text("＋", fontSize = 20.sp) }
     }
     Slider(value.toFloat(), { change(it.roundToInt()) }, valueRange = 1f..max.toFloat(),
         modifier = Modifier.fillMaxWidth().height(35.dp).semantics { contentDescription = title })
@@ -41,43 +41,43 @@ private fun NumberSetting(title: String, value: Int, max: Int, unit: String, cha
 @Composable
 internal fun FocusSettings(initial: FocusPrefs, notify: Boolean, exact: Boolean, permissions: () -> Unit, save: (FocusPrefs) -> Unit) {
     var p by remember { mutableStateOf(initial) }
-    val c = MaterialTheme.colorScheme
-    Column(Modifier.widthIn(max = 580.dp).padding(horizontal = 20.dp)) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("运行模式", fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Mode.entries.forEach { mode ->
-                    FilterChip(selected = p.mode == mode, onClick = { p = p.copy(mode = mode) }, label = { Text(mode.title) })
+    Column(Modifier.widthIn(max = 580.dp).fillMaxWidth().padding(horizontal = 16.dp).mintEnter("专注设置")) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCard("运行模式") {
+                StudySegments(Mode.entries.map { it.title }, p.mode.title) { title ->
+                    p = p.copy(mode = Mode.entries.first { it.title == title })
+                }
+                StatHint(when (p.mode) {
+                    Mode.SINGLE -> "专注后自动休息，休息结束后停止。"
+                    Mode.MANUAL -> "每段结束后，等你手动开始下一段。"
+                    Mode.GROUP -> "自动交替专注与休息，长休息结束后停止。"
+                })
+            }
+            StatCard("时长与目标") {
+                NumberSetting("专注", p.focus, 180, "分钟") { p = p.copy(focus = it) }
+                NumberSetting("短休息", p.short, 60, "分钟") { p = p.copy(short = it) }
+                NumberSetting("长休息", p.long, 120, "分钟") { p = p.copy(long = it) }
+                NumberSetting("长休息间隔", p.every, 12, "轮") { p = p.copy(every = it) }
+                NumberSetting("每日目标", p.goal, 24, "个") { p = p.copy(goal = it) }
+                StatHint("修改时长从下一阶段生效。")
+            }
+            StatCard("到点提醒") {
+                StudySegments(Alert.entries.map { it.title }, p.alert.title) { title ->
+                    p = p.copy(alert = Alert.entries.first { it.title == title })
+                }
+                StatHint("提醒遵循系统通知渠道和免打扰设置。")
+                if (!notify || !exact) TextButton(permissions) { Text(if (!notify) "允许发送通知 ›" else "开启准时提醒 ›") }
+                HorizontalDivider(thickness = .5.dp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("专注时保持屏幕常亮", Modifier.weight(1f))
+                    Switch(p.awake, { p = p.copy(awake = it) })
                 }
             }
-            Text(when (p.mode) {
-                Mode.SINGLE -> "专注后自动休息，休息结束后停止。"
-                Mode.MANUAL -> "每段结束后，等你手动开始下一段。"
-                Mode.GROUP -> "自动交替专注与休息，长休息结束后停止。"
-            }, color = c.onSurfaceVariant, fontSize = 14.sp)
-            HorizontalDivider(Modifier.padding(vertical = 6.dp))
-            NumberSetting("专注", p.focus, 180, "分钟") { p = p.copy(focus = it) }
-            NumberSetting("短休息", p.short, 60, "分钟") { p = p.copy(short = it) }
-            NumberSetting("长休息", p.long, 120, "分钟") { p = p.copy(long = it) }
-            NumberSetting("长休息间隔", p.every, 12, "轮") { p = p.copy(every = it) }
-            NumberSetting("每日目标", p.goal, 24, "个") { p = p.copy(goal = it) }
-            Text("修改时长从下一阶段生效。", color = c.onSurfaceVariant, fontSize = 13.sp)
-            HorizontalDivider(Modifier.padding(vertical = 6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("专注时保持屏幕常亮", Modifier.weight(1f))
-                Switch(p.awake, { p = p.copy(awake = it) })
-            }
-            Text("到点提醒", fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Alert.entries.forEach { a ->
-                    FilterChip(selected = p.alert == a, onClick = { p = p.copy(alert = a) }, label = { Text(a.title) })
-                }
-            }
-            Text("提醒遵循系统通知渠道和免打扰设置。", color = c.onSurfaceVariant, fontSize = 13.sp)
-            if (!notify || !exact) TextButton(permissions) { Text(if (!notify) "允许发送通知 ›" else "开启准时提醒 ›") }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(4.dp))
         }
-        Button({ save(p) }, Modifier.padding(vertical = 8.dp).fillMaxWidth().heightIn(min = 52.dp)) { Text("保存设置") }
+        Button({ save(p) }, Modifier.padding(vertical = 8.dp).fillMaxWidth().heightIn(min = 52.dp).mintPress()) {
+            Text("保存设置")
+        }
     }
 }
 
@@ -85,7 +85,7 @@ internal fun FocusSettings(initial: FocusPrefs, notify: Boolean, exact: Boolean,
 internal fun FocusStats(records: List<FocusRecord>, remove: (Long) -> Unit) {
     val c = MaterialTheme.colorScheme
     val zone = ZoneId.systemDefault()
-    val today = LocalDate.now(zone)
+    val today = localToday(zone)
     val days = remember(records, zone) { totals(records, zone) }
     var epoch by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     val selected = LocalDate.ofEpochDay(epoch)
@@ -100,58 +100,62 @@ internal fun FocusStats(records: List<FocusRecord>, remove: (Long) -> Unit) {
         val end = selected.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         records.filter { r -> r.end in start until end || r.spans.any { it.start < end && it.start + it.ms > start } }
     }
-    LazyColumn(Modifier.widthIn(max = 620.dp).fillMaxWidth().padding(horizontal = 20.dp),
+    LazyColumn(Modifier.widthIn(max = 620.dp).fillMaxWidth().padding(horizontal = 16.dp).mintEnter("专注统计"),
         verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
         item {
-            Column(Modifier.background(c.surfaceVariant, RoundedCornerShape(22.dp)).padding(18.dp)) {
-                Text("累计专注    ·    连续 $streak 天", color = c.onSurfaceVariant)
-                Text(durationText(records.sumOf { it.ms }), fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Column(Modifier.fillMaxWidth().background(c.surface, RoundedCornerShape(22.dp)).padding(18.dp)) {
+                Text("累计专注    ·    连续 $streak 天", color = c.primary, fontWeight = FontWeight.SemiBold)
+                Text(durationText(records.sumOf { it.ms }), fontSize = 31.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(14.dp))
                 Text("最近七天", fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.Bottom) {
                     recent.forEach { date ->
                         val ms = days[date]?.ms ?: 0
-                        Column(Modifier.weight(1f).clickable { epoch = date.toEpochDay() }
+                        Column(Modifier.weight(1f).mintPress().clickable { epoch = date.toEpochDay() }
                             .semantics { contentDescription = "$date 专注" + durationText(ms) },
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(if (ms == 0L) "–" else "${ms / 60000}分", fontSize = 11.sp)
-                            Box(Modifier.width(16.dp).height((4 + 60f * ms / peak).dp)
-                                .background(if (ms > 0) c.primary else c.primary.copy(alpha = .18f), CircleShape))
-                            Text(if (date == today) "今天" else "${date.dayOfMonth}", fontSize = 12.sp)
+                            val height by animateDpAsState((4 + 65f * ms / peak).dp)
+                            Box(Modifier.width(18.dp).height(height).background(c.primary.copy(
+                                alpha = if (ms == 0L) .14f else if (selected == date) 1f else .6f), CircleShape))
+                            Text(if (date == today) "今天" else "${date.dayOfMonth}", fontSize = 12.sp,
+                                color = if (selected == date) c.primary else c.onSurfaceVariant)
                         }
                     }
                 }
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ epoch = selected.minusMonths(1).toEpochDay() }) { Text("上月") }
-                Text("${month.year} 年 ${month.monthValue} 月", Modifier.weight(1f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
-                TextButton({ epoch = minOf(today, selected.plusMonths(1)).toEpochDay() },
-                    enabled = month < YearMonth.from(today)) { Text("下月") }
-            }
-            Row {
-                "一二三四五六日".forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Text(it.toString(), color = c.onSurfaceVariant, fontSize = 12.sp)
-                } }
-            }
-            val offset = month.atDay(1).dayOfWeek.value - 1
-            repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
+            Column(Modifier.fillMaxWidth().background(c.surface, RoundedCornerShape(22.dp)).padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ epoch = selected.minusMonths(1).toEpochDay() }) { Text("上月") }
+                    Text("${month.year} 年 ${month.monthValue} 月", Modifier.weight(1f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
+                    TextButton({ epoch = minOf(today, selected.plusMonths(1)).toEpochDay() },
+                        enabled = month < YearMonth.from(today)) { Text("下月") }
+                }
                 Row {
-                    repeat(7) { i ->
-                        val d = week * 7 + i - offset + 1
-                        Box(Modifier.weight(1f).padding(2.dp).heightIn(min = 36.dp), contentAlignment = Alignment.Center) {
-                            if (d in 1..month.lengthOfMonth()) {
-                                val date = month.atDay(d)
-                                val ms = days[date]?.ms ?: 0L
-                                val shape = RoundedCornerShape(10.dp)
-                                val tint = if (ms == 0L) c.surfaceVariant else c.primary.copy(alpha = .14f + .28f * (ms / 7200000f).coerceAtMost(1f))
-                                Box(Modifier.fillMaxWidth().heightIn(min = 36.dp).clip(shape).background(tint)
-                                    .then(if (date == selected) Modifier.border(2.dp, c.primary, shape) else Modifier)
-                                    .clickable(enabled = date <= today) { epoch = date.toEpochDay() }
-                                    .semantics { contentDescription = "$date 专注" + durationText(ms) }, contentAlignment = Alignment.Center) {
-                                    Text("$d", color = if (date > today) c.onSurface.copy(alpha = .4f) else c.onSurface, fontSize = 14.sp)
+                    "一二三四五六日".forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Text(it.toString(), color = c.onSurfaceVariant, fontSize = 12.sp)
+                    } }
+                }
+                val offset = month.atDay(1).dayOfWeek.value - 1
+                repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
+                    Row {
+                        repeat(7) { i ->
+                            val d = week * 7 + i - offset + 1
+                            Box(Modifier.weight(1f).padding(2.dp).heightIn(min = 36.dp), contentAlignment = Alignment.Center) {
+                                if (d in 1..month.lengthOfMonth()) {
+                                    val date = month.atDay(d)
+                                    val ms = days[date]?.ms ?: 0L
+                                    val shape = RoundedCornerShape(10.dp)
+                                    val tint = if (ms == 0L) c.surfaceVariant else c.primary.copy(alpha = .14f + .28f * (ms / 7200000f).coerceAtMost(1f))
+                                    Box(Modifier.fillMaxWidth().heightIn(min = 36.dp).mintPress().clip(shape).background(tint)
+                                        .then(if (date == selected) Modifier.border(2.dp, c.primary, shape) else Modifier)
+                                        .clickable(enabled = date <= today) { epoch = date.toEpochDay() }
+                                        .semantics { contentDescription = "$date 专注" + durationText(ms) }, contentAlignment = Alignment.Center) {
+                                        Text("$d", color = if (date > today) c.onSurface.copy(alpha = .4f) else c.onSurface, fontSize = 14.sp)
+                                    }
                                 }
                             }
                         }
@@ -168,13 +172,14 @@ internal fun FocusStats(records: List<FocusRecord>, remove: (Long) -> Unit) {
         items(items, key = { it.id }) { record ->
             val start = record.spans.first().start
             val cross = Instant.ofEpochMilli(start).atZone(zone).toLocalDate() != Instant.ofEpochMilli(record.end).atZone(zone).toLocalDate()
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(c.surface, RoundedCornerShape(18.dp)).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(timeText(start) + " — " + timeText(record.end) + if (cross) " · 跨日" else "")
                     Text("全程 " + durationText(record.ms) + if (record.complete) " · 已完成" else " · 提前结束",
                         fontSize = 14.sp, color = c.onSurfaceVariant)
                 }
-                TextButton({ delete = record.id }) { Text("删除") }
+                TextButton({ delete = record.id }) { Text("删除", color = c.error) }
             }
         }
         if (records.isNotEmpty()) item { TextButton({ delete = 0 }) { Text("清空本人历史", color = c.error) } }
