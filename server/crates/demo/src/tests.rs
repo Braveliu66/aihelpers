@@ -29,6 +29,12 @@ async fn paired_router_excludes_registration_and_keeps_mobile_login() {
         super::market::Market::offline(db.clone()),
     );
     assert_eq!(check(students.clone(), register).await, 404);
+    assert_eq!(check(students.clone(), "/student/library/").await, 404);
+    assert_eq!(
+        check(students.clone(), "/student/api/v1/library/connect").await,
+        404
+    );
+    assert_eq!(check(paired.clone(), "/api/v1/library/pair").await, 401);
     assert_eq!(check(students.clone(), "/api/v1/health").await, 404);
     assert_eq!(
         check(students.clone(), "/student/api/v1/auth/register").await,

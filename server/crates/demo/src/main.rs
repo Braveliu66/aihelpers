@@ -167,6 +167,15 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
     } else {
         Router::new().route("/api/v1/auth/register", post(auth::register))
     };
+    let private = routes.merge(library::routes()).merge(library_web::routes());
+    shared_api(accounts, market, private)
+}
+
+fn shared_api(
+    accounts: auth::Accounts,
+    market: market::Market,
+    routes: Router<auth::Accounts>,
+) -> Router {
     routes
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/refresh", post(auth::refresh))
@@ -204,8 +213,6 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
         .merge(notices::routes())
-        .merge(library::routes())
-        .merge(library_web::routes())
         .merge(shares::routes())
         .merge(experience::routes())
         .with_state(accounts)
@@ -216,10 +223,10 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
 }
 
 fn student_api(accounts: auth::Accounts, market: market::Market) -> Router {
-    let health = Router::new()
+    let routes = Router::new()
         .route("/api/v1/health", get(paired::health))
-        .with_state(accounts.clone());
-    let app = api_with_market(accounts, market, false).merge(health);
+        .route("/api/v1/auth/register", post(auth::register));
+    let app = shared_api(accounts, market, routes);
     Router::new().nest("/student", app)
 }
 
