@@ -51,7 +51,7 @@ fun Verification(
         if (onBack != null) {
             TextButton(onClick = onBack, enabled = !busy) { Text("‹  返回登录") }
         } else {
-            Text("有谱   /   校园认证", color = colors.primary, fontWeight = FontWeight.Bold)
+            Text("问小懂   /   校园认证", color = colors.primary, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(24.dp))
         Text("选择验证方式", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)

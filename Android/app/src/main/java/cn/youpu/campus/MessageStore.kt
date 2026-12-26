@@ -146,10 +146,10 @@ internal fun displayMessages(app:Application,owner:String,items:List<AppMessage>
             .putExtra("messageOwner",owner).putExtra("messageId",if(batch.size==1) first.id else "")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val tap=PendingIntent.getActivity(app,id,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val hidden=Notification.Builder(app,channel).setSmallIcon(R.drawable.ic_bell).setContentTitle("有谱有新消息").build()
+        val hidden=Notification.Builder(app,channel).setSmallIcon(R.drawable.ic_bell).setContentTitle("问小懂有新消息").build()
         val msg=Notification.Builder(app,channel).setSmallIcon(R.drawable.ic_bell)
             .setContentTitle(if(batch.size==1) first.title else "$name · ${batch.size} 条新消息")
-            .setContentText(if(batch.size==1 && type !in setOf("grade","friend","market","ai","system")) first.body else "打开有谱查看")
+            .setContentText(if(batch.size==1 && type !in setOf("grade","friend","market","ai","system")) first.body else "打开问小懂查看")
             .setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden).build()
         try { if (app.currentMessages(owner)) manager.notify(owner,id,msg) } catch (_:SecurityException) { }

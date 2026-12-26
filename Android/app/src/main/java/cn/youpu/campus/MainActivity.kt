@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
                 if (code in 200..299) "OK ${android.os.SystemClock.elapsedRealtime() - started}ms" else "ERROR HTTP$code"
             } finally { conn.disconnect() }
         } catch (e: Exception) {
-            if (!check) return "请用 USB 连接电脑，完成手机配对后重新打开有谱。已有配对失效时，请在电脑上重新配对。"
+            if (!check) return "请用 USB 连接电脑，完成手机配对后重新打开问小懂。已有配对失效时，请在电脑上重新配对。"
             val causes = generateSequence<Throwable>(e) { it.cause }.take(10).joinToString(" -> ") { cause ->
                 // 仅保留握手诊断，去掉地址、文件路径、证书主体与长标识符。
                 val reason = cause.message.orEmpty().lineSequence().first().substringBefore("CN=")
@@ -108,6 +108,6 @@ class MainActivity : ComponentActivity() {
             "ERROR $causes"
         }
         noBackupFilesDir.resolve("health.txt").writeText(result)
-        return if (result.startsWith("OK ")) "已连接电脑服务。请重新打开有谱。" else "连接失败，请在电脑上检查配对和服务状态。"
+        return if (result.startsWith("OK ")) "已连接电脑服务。请重新打开问小懂。" else "连接失败，请在电脑上检查配对和服务状态。"
     }
 }

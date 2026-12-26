@@ -128,7 +128,7 @@ private fun marketError(e: Exception): String {
     if (e is CancellationException) throw e
     return when ((e as? ApiError)?.status) {
         400, 422 -> "请检查输入内容和图片。"
-        401 -> "请重新登录有谱后进入集市。"
+        401 -> "请重新登录问小懂后进入集市。"
         403 -> "当前无法联系对方或没有操作权限。"
         404 -> "商品已删除或当前不可见。"
         409 -> "状态已更新，请刷新后重试。"
@@ -290,7 +290,7 @@ internal class MarketState(
     internal suspend fun observe(live: LiveUpdates?) {
         if (owner == null || owner == previewOwner) {
             busy = false
-            syncError = "请登录有谱后进入集市。"
+            syncError = "请登录问小懂后进入集市。"
             return
         }
         // 回到前台时等一次短握手，首屏加载同时完成 ready 补查。旧服务或弱网不长等。

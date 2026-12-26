@@ -193,7 +193,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     400 -> "用户名需 3–32 位，密码需 8–128 位。"
                     401 -> if (account == null) "用户名或密码错误" else {
                         logout()
-                        "有谱登录已过期，请重新登录。"
+                        "问小懂登录已过期，请重新登录。"
                     }
                     409 -> "用户名已存在，换一个或直接登录。"
                     429 -> "请求过于频繁，请稍后重试。"
@@ -222,7 +222,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         val current = account
         if (current != null && current.expiresAt <= Instant.now().epochSecond) {
             logout()
-            error = "有谱登录已满一年，请重新登录。"
+            error = "问小懂登录已满一年，请重新登录。"
             return
         }
         if (busy) return
@@ -233,7 +233,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 activate(saved)
                 if (saved.expiresAt <= Instant.now().epochSecond) {
                     logout()
-                    error = "有谱登录已满一年，请重新登录。"
+                    error = "问小懂登录已满一年，请重新登录。"
                     return@run
                 }
                 try {
@@ -540,7 +540,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             delay(remaining)
             if (account === session) {
                 logout()
-                error = "有谱登录已满一年，请重新登录。"
+                error = "问小懂登录已满一年，请重新登录。"
             }
         }
     }

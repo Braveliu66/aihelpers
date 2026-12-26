@@ -88,7 +88,7 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
                     val label = if(success) "已完成" else "未完成"
                     val owner = journal.owner
                     postMessage(application,owner,AppMessage("assistant:"+UUID.randomUUID(),"ai",
-                        "$task$label","打开有谱查看，未自动重复请求。",if(task=="AI 规划") "目标与规划" else "聊一聊"),
+                        "$task$label","打开问小懂查看，未自动重复请求。",if(task=="AI 规划") "目标与规划" else "聊一聊"),
                         quiet=messageForeground==(owner to "assistant") || messageForeground==(owner to "goals"))
                 }
             }

@@ -156,7 +156,7 @@ internal fun ConfirmPrivateExport(session: JournalSession, selected: List<Export
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "text/plain"
                     putExtra(Intent.EXTRA_LOCAL_ONLY,true)
-                    putExtra(Intent.EXTRA_TITLE,"有谱个人资料-${LocalDate.now()}.txt")
+                    putExtra(Intent.EXTRA_TITLE,"问小懂个人资料-${LocalDate.now()}.txt")
                 })
             } catch (_: Exception) { finish("无法打开系统文件选择器，未导出。") }
         }

@@ -160,7 +160,7 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
     }
     FriendPanel {
         FriendTitle("本次分析")
-        FriendChips(mapOf("platform" to "有谱提供","custom" to "自定义模型"),listOf(if (custom) "custom" else "platform")) { custom = it == "custom" }
+        FriendChips(mapOf("platform" to "问小懂提供","custom" to "自定义模型"),listOf(if (custom) "custom" else "platform")) { custom = it == "custom" }
         if (custom) {
             FriendInput("完整 HTTPS 地址（兼容 chat/completions）",endpoint,500) { if (it != endpoint) secret = ""; endpoint = it }
             FriendInput("模型名称",model,100) { model = it }
@@ -173,7 +173,7 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
             }
         }
         val destination = if (custom) "$endpoint · $model · 个人账户付费"
-            else if (provider.isBlank()) "平台模型尚未配置，可手动填写" else "有谱 → $provider · 使用平台额度"
+            else if (provider.isBlank()) "平台模型尚未配置，可手动填写" else "问小懂 → $provider · 使用平台额度"
         FriendHint(destination)
         val parts = input.filterValues { it.isNotBlank() }
         val text = parts.entries.joinToString("\n") { friendSources[it.key.substringBefore('/')] + "：" + it.value.trim() }
