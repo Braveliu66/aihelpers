@@ -15,17 +15,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.platform.LocalDensity
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.youpu.campus.R.drawable as Art
-
-@Composable
-fun springYellow() = if (isSystemInDarkTheme()) Color(0xFF303D24) else Color(0xFFEEF2BD)
 
 @Composable
 fun Glyph(id: Int, label: String? = null, tint: Color = MaterialTheme.colorScheme.primary, size: Int = 20) {
@@ -37,7 +37,7 @@ private const val school = "哈尔滨工业大学（威海）"
 
 @Composable
 private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha = .78f), round)
+    Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, round)
         .padding(horizontal = 14.dp, vertical = 8.dp), content = content)
 }
 
@@ -48,6 +48,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     val journal = remember(owner) { model.journal(owner) }
     JournalErrors(journal)
     LaunchedEffect(owner) { FocusStore.get(context).select(owner) }
+    var toolQuery by rememberSaveable(owner) { mutableStateOf("") }
     var tab by rememberSaveable { mutableIntStateOf(if (model.preview) 1 else 0) }
     var schedule by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
@@ -122,7 +123,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     val academic = !guest && !model.preview && model.academic
     val week = model.weeks.find { it.number == model.currentWeek }
     val status = when {
-        !academic -> "请使用教务账号登录后查看课表"
+        !academic -> "登录教务账号查看课表"
         model.busy -> "正在核对本学期课表…"
         model.error != null -> model.error.orEmpty()
         else -> "课表尚未加载"
@@ -155,6 +156,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             "目标与规划" -> site = "goals"
             "管理关注" -> site = "insights"
             "模型与 API" -> site = "assistant-settings"
+            "记忆管理" -> site = "assistant-memory"
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
             "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
@@ -179,152 +181,151 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     }
     ObserveMessages(model, journal, site)
     ObserveUsage(journal.owner, if (schedule) "课程表" else site.ifEmpty { listOf("首页", "功能", "我的")[tab] })
-    if (site == "home-edit") {
-        key(homeKey) {
-            HomeEditor(home, cancel = { site = "" }) {
-                homePrefs.edit().putString(homeKey, encodeHome(it)).apply()
-                home = it
-                site = ""
-            }
-        }
-        return
+    val route = when {
+        schedule && week != null -> "schedule"
+        dialog == "个人资料明文导出" -> "export"
+        else -> site
     }
-    if (site == "library") {
-        key(homeKey) { LibraryScreen(homeKey, reader != null && !model.preview && !guest) { site = "" } }
-        return
-    }
-    if (site == "statistics") {
-        key(owner) { StatisticsScreen(model, journal) { site = "" } }
-        return
-    }
-    if (site == "messages" || site == "message-settings") {
-        key(owner, site, initialMessage) {
-            MessageScreen(model, journal, initialSettings = site == "message-settings", initialId = initialMessage,
-                close = { initialMessage = null; site = "" }, open = ::openFunction)
-        }
-        return
-    }
-    if (site.startsWith("school/") && reader != null) {
-        key(reader, site) {
-            AcademicScreen(model, reader, site.substringAfter('/'), { site = "" }) {
-                site = ""
-                openSchedule()
-            }
-        }
-        return
-    }
-    if (site == "goals" || site == "insights") {
-        key(owner,site) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding().imePadding()) {
-                if (site == "goals") AgentPlanScreen(journal,{ site = "" })
-                else AgentInsightSettings(model,journal) { site = "" }
-            }
-        }
-        return
-    }
-    if (site == "assistant" || site == "assistant-settings") {
-        key(owner) {
-            AssistantScreen(model, journal, remember { model.assistant(journal) }, site == "assistant-settings") { site = "" }
-        }
-        return
-    }
-    if (site == "friendship") {
-        key(owner) { FriendshipScreen(friend, model, journal) { site = "" } }
-        return
-    }
-    if (site == "review") {
-        key(owner) { JournalScreen(journal) { site = "" } }
-        return
-    }
-    if (site == "tasks") {
-        key(owner) { TaskScreen(journal) { site = "" } }
-        return
-    }
-    if (site == "market" && reader != null && !model.preview) {
-        key(reader) { MarketScreen(model, initialArticle) { site = "" } }
-        return
-    }
-    if (site == "experiences" && reader != null && !model.preview) {
-        key(reader) { ExperienceScreen(model.getApplication(), reader, live, initialPost = initialArticle) { initialArticle = null; site = "" } }
-        return
-    }
-    if (site == "shares" && reader != null) {
-        key(reader) { ShareScreen(model, reader, initialPost = initialArticle) { initialArticle = null; site = "" } }
-        return
-    }
-    if (site == "daily" && daily != null) {
-        key(reader) { DailyScreen(daily) { site = "" } }
-        return
-    }
-    if (site.isNotEmpty() && site != "daily" && site != "market" && !guest) {
-        if (model.campusDenied) {
-            LaunchedEffect(Unit) { site = ""; dialog = "本校学生专享" }
-            return
-        }
-        key(model.reader, site) { FeedScreen(model, site, initialArticle = initialArticle) { initialArticle = null; site = "" } }
-        return
-    }
-    if (schedule && week != null) {
-        ScheduleScreen(model) { schedule = false }
-        return
-    }
-    if (dialog == "个人资料明文导出") {
-        key(journal) {
-            if (journal.canExport) PrivateExportScreen(journal) { dialog = "" }
-            else LaunchedEffect(Unit) { dialog = "" }
-        }
-        return
-    }
-    BackHandler(tab != 0 || guest) { if (tab == 0) leaveGuest() else tab = 0 }
     val colors = MaterialTheme.colorScheme
-    val green = if (isSystemInDarkTheme()) Color(0xFF28472A) else Color(0xFFB8DD96)
-    val brush = if (tab == 0) Brush.linearGradient(listOf(colors.surface, springYellow(), green, colors.secondaryContainer))
-        else Brush.verticalGradient(0f to springYellow(), .24f to colors.background)
-    Column(Modifier.fillMaxSize().background(brush).safeDrawingPadding(),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth().verticalScroll(scroll[tab])
-            .padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(listOf("今天", "功能", "我的")[tab], Modifier.weight(1f), fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                if (tab == 0) TextButton({ openFunction("首页卡片") }) {
-                    Glyph(Art.ic_layout_grid, size = 16)
-                    Text(" 编辑")
+    Box(Modifier.fillMaxSize().background(colors.background).mintEnter(route)) {
+        if (site == "home-edit") {
+            key(homeKey) {
+                HomeEditor(home, cancel = { site = "" }) {
+                    homePrefs.edit().putString(homeKey, encodeHome(it)).apply()
+                    home = it
+                    site = ""
                 }
-                val action = listOf("消息通知", "搜索功能", "应用设置")[tab]
-                IconButton({ openFunction(action) }, Modifier.background(colors.surface.copy(alpha = .8f), CircleShape)) {
-                    val unread = if (tab == 0) messageUnread(journal.owner) else 0
-                    BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) {
-                        Glyph(listOf(Art.ic_bell, Art.ic_search, Art.ic_settings)[tab], action, colors.onSurface)
+            }
+            return@Box
+        }
+        if (site == "library") {
+            key(homeKey) { LibraryScreen(homeKey, reader != null && !model.preview && !guest) { site = "" } }
+            return@Box
+        }
+        if (site == "statistics") {
+            key(owner) { StatisticsScreen(model, journal) { site = "" } }
+            return@Box
+        }
+        if (site == "messages" || site == "message-settings") {
+            key(owner, site, initialMessage) {
+                MessageScreen(model, journal, initialSettings = site == "message-settings", initialId = initialMessage,
+                    close = { initialMessage = null; site = "" }, open = ::openFunction)
+            }
+            return@Box
+        }
+        if (site.startsWith("school/") && reader != null) {
+            key(reader, site) {
+                AcademicScreen(model, reader, site.substringAfter('/'), { site = "" }) {
+                    site = ""
+                    openSchedule()
+                }
+            }
+            return@Box
+        }
+        if (site == "goals" || site == "insights") {
+            key(owner,site) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
+                    if (site == "goals") AgentPlanScreen(journal,{ site = "" })
+                    else AgentInsightSettings(model,journal) { site = "" }
+                }
+            }
+            return@Box
+        }
+        if (site == "assistant" || site == "assistant-settings" || site == "assistant-memory") {
+            key(owner, site) {
+                val start = when (site) {
+                    "assistant-settings" -> "settings"
+                    "assistant-memory" -> "library"
+                    else -> ""
+                }
+                AssistantScreen(model, journal, remember { model.assistant(journal) }, start) { site = "" }
+            }
+            return@Box
+        }
+        if (site == "friendship") {
+            key(owner) { FriendshipScreen(friend, model, journal) { site = "" } }
+            return@Box
+        }
+        if (site == "review") {
+            key(owner) { JournalScreen(journal) { site = "" } }
+            return@Box
+        }
+        if (site == "tasks") {
+            key(owner) { TaskScreen(journal) { site = "" } }
+            return@Box
+        }
+        if (site == "market" && reader != null && !model.preview) {
+            key(reader) { MarketScreen(model, initialArticle) { site = "" } }
+            return@Box
+        }
+        if (site == "experiences" && reader != null && !model.preview) {
+            key(reader) { ExperienceScreen(model.getApplication(), reader, live, initialPost = initialArticle) { initialArticle = null; site = "" } }
+            return@Box
+        }
+        if (site == "shares" && reader != null) {
+            key(reader) { ShareScreen(model, reader, initialPost = initialArticle) { initialArticle = null; site = "" } }
+            return@Box
+        }
+        if (site == "daily" && daily != null) {
+            key(reader) { DailyScreen(daily) { site = "" } }
+            return@Box
+        }
+        if (site.isNotEmpty() && site != "daily" && site != "market" && !guest) {
+            if (model.campusDenied) {
+                LaunchedEffect(Unit) { site = ""; dialog = "本校学生专享" }
+                return@Box
+            }
+            key(model.reader, site) { FeedScreen(model, site, initialArticle = initialArticle) { initialArticle = null; site = "" } }
+            return@Box
+        }
+        if (schedule && week != null) {
+            ScheduleScreen(model) { schedule = false }
+            return@Box
+        }
+        if (dialog == "个人资料明文导出") {
+            key(journal) {
+                if (journal.canExport) PrivateExportScreen(journal) { dialog = "" }
+                else LaunchedEffect(Unit) { dialog = "" }
+            }
+            return@Box
+        }
+        BackHandler(tab != 0 || guest) { if (tab == 0) leaveGuest() else tab = 0 }
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+            val state = scroll[tab]
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val topGap = when (tab) { 0 -> 96.dp; 1 -> 68.dp; else -> 78.dp }
+            Box(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+                Column(Modifier.fillMaxSize().mintEnter(tab).verticalScroll(state)
+                    .padding(horizontal = 18.dp).padding(top = topGap + 42.dp * (fontScale - 1f),
+                        bottom = 106.dp * fontScale), verticalArrangement = Arrangement.spacedBy(if (tab == 1) 9.dp else 13.dp)) {
+                    if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (academic) SyncStatus(model)
+                    if (!guest && model.error != null) Panel {
+                        Text(model.error.orEmpty(), color = colors.error)
+                        if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }
+                    }
+                    when (tab) {
+                        0 -> HomeCards(home, model, journal, week, status, daily, ::openFunction)
+                        1 -> CampusTools(homePrefs, homeKey, week, toolQuery, { toolQuery = it }, ::openFunction)
+                        else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) {
+                            openFunction(if (it == "消息通知") "通知设置" else it)
+                        }
                     }
                 }
+                CampusTitle(tab, state, week, journal.owner, ::openFunction)
             }
-            if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (academic) SyncStatus(model)
-            if (!guest && model.error != null) Panel {
-                Text(model.error.orEmpty(), color = colors.error)
-                if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }
-            }
-            when (tab) {
-                0 -> HomeCards(home, model, journal, week, status, daily, ::openFunction)
-                1 -> Functions(week, ::openSchedule, ::openFunction)
-                else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) {
-                    openFunction(if (it == "消息通知") "通知设置" else it)
-                }
-            }
-        }
-        NavigationBar(containerColor = colors.surface.copy(alpha = .88f), windowInsets = WindowInsets(0),
-            modifier = Modifier.widthIn(max = 640.dp)) {
-            listOf("首页", "功能", "我的").forEachIndexed { index, title ->
-                NavigationBarItem(tab == index, { tab = index }, icon = {
-                    Glyph(listOf(Art.ic_house, Art.ic_layout_grid, Art.ic_user_round)[index],
-                        tint = if (tab == index) colors.primary else colors.onSurfaceVariant, size = 22)
-                }, label = { Text(title) })
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)) {
+                MintNavigation(tab) { tab = it }
             }
         }
     }
-    if (dialog.isEmpty()) return
+    if (dialog.isEmpty() || dialog == "个人资料明文导出") return
+    if (dialog in listOf("应用设置", "隐私与安全", "数据与同步")) {
+        CampusSettings(dialog, model, journal, academic, guest, { dialog = "" }, ::openFunction)
+        return
+    }
+    val offerLogin = dialog == "本校学生专享" || dialog == "教务登录" || (dialog == "课程表" && !academic)
     val exiting = dialog == "退出登录" || dialog == "返回登录"
-    var query by remember(dialog) { mutableStateOf("") }
     AlertDialog(onDismissRequest = { dialog = "" }, title = { Text(dialog) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -334,19 +335,6 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     "经验分享" -> Text("经验分享仅限本校同学，请使用已核验学校身份的账号登录。")
                     "登录后查看" -> Text("登录问小懂后即可查看 AI 日报。")
                     "本校学生专享" -> Text("仅限本校学生查看，请先关联教务身份。可使用哈工大（威海）教务账号或已绑定的问小懂账号登录。")
-                    "搜索功能" -> {
-                        OutlinedTextField(query, { query = it }, placeholder = { Text("搜索校园功能") }, singleLine = true)
-                        val results = tools.filter { (name, _) ->
-                            name.contains(query.trim()) || (name == "个人知识库" && "个人资料库".contains(query.trim()))
-                        }
-                        if (results.isEmpty()) Text("没有匹配的功能")
-                        results.forEach { (name, _) ->
-                            TextButton({
-                                dialog = ""
-                                if (name == "课程表") openSchedule() else openFunction(name)
-                            }) { Text(name) }
-                        }
-                    }
                     "课程表" -> {
                         Text(status)
                         if (academic && !model.busy) TextButton({ dialog = ""; model.advance() }) { Text("重试加载课表") }
@@ -354,25 +342,13 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     "退出登录", "返回登录" -> Text(if (academic) "退出会清除登录凭据。课表等教务资料将加密保留，仅同一教务账号重新登录后可查看。"
                         else "确定返回登录页吗？")
                     "教务登录" -> Text("请先使用教务账号登录，再查看教务数据。")
-                    "应用设置", "隐私与安全", "数据与同步" -> {
-                        if (dialog == "数据与同步") {
-                            CacheSettings(model.getApplication())
-                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                            if (journal.canExport) OutlinedButton({ dialog = "个人资料明文导出" }) {
-                                Text("个人资料明文导出")
-                            } else Text("登录后可导出本机保存的个人资料。")
-                        }
-                        Text(if (academic)
-                            "问小懂手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
-                            else if (guest) "体验模式不读取教务资料。" else "问小懂手机登录有效期为一年。")
-                    }
                     else -> Text("此功能暂未开放。")
                 }
             }
         },
         confirmButton = {
             TextButton({
-                dialog = if (dialog == "本校学生专享") {
+                dialog = if (offerLogin) {
                     if (guest || model.preview) "返回登录" else "退出登录"
                 } else ""
                 if (exiting) when {
@@ -380,69 +356,39 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     model.preview -> model.leavePreview()
                     else -> model.logout()
                 }
-            }) { Text(if (exiting) "确认退出" else if (dialog == "本校学生专享") "切换到教务登录" else "知道了") }
+            }) { Text(if (exiting) "确认退出" else if (offerLogin) "切换到教务登录" else "知道了") }
         },
-        dismissButton = { if (exiting || dialog == "本校学生专享") TextButton({ dialog = "" }) { Text("取消") } })
+        dismissButton = { if (exiting || offerLogin) TextButton({ dialog = "" }) { Text("取消") } })
 }
 
-internal val tools = listOf(
-    "课程表" to Art.ic_calendar_check, "查成绩" to Art.ic_chart_no_axes_column_increasing,
-    "考试安排" to Art.ic_book_marked, "空闲教室" to Art.ic_landmark,
-    "番茄专注" to Art.ic_timer, "每日复盘" to Art.ic_notebook_pen,
-    "个人知识库" to Art.ic_book_marked, "数据统计" to Art.ic_chart_column,
-    "待办清单" to Art.ic_list_checks, "校园知识库" to Art.ic_landmark,
-    "校招信息" to Art.ic_briefcase_business, "校园资讯" to Art.ic_megaphone,
-    "闲置集市" to Art.ic_shopping_bag, "同频交友" to Art.ic_users_round,
-    "好物分享" to Art.ic_gift, "经验分享" to Art.ic_messages_square,
-    "AI 日报" to Art.ic_notebook_pen
-)
-
-private val tones = listOf(0xFF78B643, 0xFFF68C37, 0xFF498DEF, 0xFF8074EC, 0xFFF96858, 0xFFAB80EB)
-
 @Composable
-private fun Functions(week: Week?, schedule: () -> Unit, show: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(round).background(Brush.horizontalGradient(listOf(
-        MaterialTheme.colorScheme.primaryContainer, springYellow()))).clickable { show("教务个人数据") }
-        .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun CampusTitle(tab: Int, scroll: ScrollState, week: Week?, owner: String, show: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val threshold = with(LocalDensity.current) { 20.dp.roundToPx() }
+    val compact by remember(scroll, threshold) { derivedStateOf { scroll.value > threshold } }
+    val collapse by animateFloatAsState(if (compact) 1f else 0f, label = "收起页标题")
+    // 标题覆盖滚动内容时占据命中区域，避免点击穿透到待办或其他卡片。
+    Row(Modifier.fillMaxWidth().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+        .background(c.background.copy(alpha = .97f))
+        .padding(horizontal = 17.dp, vertical = (11f - collapse * 6).dp),
+        verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(week?.let { "教务处 · ${it.term}" } ?: "教务处", fontSize = 14.sp)
-            Text("教务个人数据", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Text(week?.let { "第 ${it.number} 周 · 个人资料与同步管理" } ?: "个人资料、学习进度与同步管理", fontSize = 14.sp)
-        }
-        Glyph(Art.ic_landmark, size = 44)
-        Glyph(Art.ic_chevron_right)
-    }
-    for ((title, range) in listOf("教务查询" to 0..3, "学习与规划" to 4..11, "校园生活" to 12..15)) {
-        Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Column(Modifier.background(MaterialTheme.colorScheme.surface, round).padding(horizontal = 4.dp)) {
-            range.chunked(4).forEachIndexed { row, group ->
-                if (row > 0) HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                Row {
-                    group.forEach { index ->
-                        val (name, icon) = tools[index]
-                        val tone = Color(tones[index % tones.size])
-                        Column(Modifier.weight(1f).clip(round).clickable {
-                            if (index == 0) schedule() else show(name)
-                        }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.background(Brush.linearGradient(listOf(tone.copy(alpha = .6f), tone)),
-                                RoundedCornerShape(9.dp)).padding(4.dp)) {
-                                Glyph(icon, tint = Color.White, size = 23)
-                            }
-                            Text(name, fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 18.sp)
-                        }
-                    }
-                }
+            if (tab == 0 && collapse < 1f) {
+                val date = localToday(beijing)
+                Text(date.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)) +
+                    (week?.let { " · 第${it.number}周" } ?: ""),
+                    Modifier.height((23 * (1 - collapse) * LocalDensity.current.fontScale).dp),
+                    fontSize = 13.sp, lineHeight = 19.sp, color = c.onSurfaceVariant)
             }
-            if (title == "学习与规划") {
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                Row(Modifier.fillMaxWidth().clickable { show("AI 日报") }.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(Art.ic_notebook_pen)
-                    Text("AI 日报", Modifier.weight(1f).padding(start = 10.dp), fontWeight = FontWeight.Bold)
-                    Text("每天 08:30 更新", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Glyph(Art.ic_chevron_right)
-                }
+            Text(listOf("今天", "功能", "我的")[tab], fontSize = (31 - collapse * 11).sp,
+                lineHeight = (41 - collapse * 14).sp, fontWeight = FontWeight.Bold)
+        }
+        if (tab == 0) MintIcon(Art.mint_sliders_horizontal, "编辑首页") { show("首页卡片") }
+        if (tab == 2) MintIcon(Art.mint_settings, "应用设置") { show("应用设置") }
+        else {
+            val unread = messageUnread(owner)
+            BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) {
+                MintIcon(Art.mint_bell, "消息中心") { show("消息中心") }
             }
         }
     }
@@ -452,42 +398,41 @@ private fun Functions(week: Week?, schedule: () -> Unit, show: (String) -> Unit)
 private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, revoked: () -> Unit, show: (String) -> Unit) {
     val account = model.account
     val academic = !guest && !model.preview && model.academic
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(14.dp)) {
-            Glyph(Art.ic_user_round, size = 27)
-        }
+    val c = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().background(c.surface, round).padding(18.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Image(painterResource(Art.wenxiaodong), null, Modifier.size(58.dp).clip(CircleShape))
         Column {
             Text(if (model.preview) "威海校区学生" else if (academic) "教务账号" else account?.username ?: "体验访客", fontSize = 19.sp, fontWeight = FontWeight.Bold)
             Text(if (model.preview) "$school · 仅公开信息" else if (academic) school else if (guest) "尚未登录" else "问小懂账号",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    Column(Modifier.fillMaxWidth().background(springYellow(), round).padding(16.dp)) {
-        Text("✦ AI 用量", fontWeight = FontWeight.Bold)
-        Text("使用自己的 API，费用以模型服务商账单为准", fontSize = 14.sp)
-    }
     val groups = listOf(
-        listOf("教务个人数据" to Art.ic_landmark, "首页卡片" to Art.ic_layout_grid),
-        listOf("我的 AI 伙伴" to Art.ic_bot, "陪伴模式" to Art.ic_heart, "模型与 API" to Art.ic_box, "记忆管理" to Art.ic_database),
-        listOf("数据与同步" to Art.ic_cloud, "消息通知" to Art.ic_bell, "隐私与安全" to Art.ic_shield_check)
+        listOf("教务个人数据" to Art.mint_graduation_cap, "首页卡片" to Art.mint_panels_top_left),
+        listOf("我的 AI 伙伴" to Art.mint_sparkles, "模型与 API" to Art.ic_box, "记忆管理" to Art.mint_bookmark,
+            "目标与规划" to Art.mint_target, "管理关注" to Art.mint_heart),
+        listOf("数据与同步" to Art.mint_cloud, "消息通知" to Art.mint_bell, "隐私与安全" to Art.mint_shield_check)
     )
     for (group in groups) {
         Panel {
             group.forEachIndexed { index, (name, icon) ->
                 if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                Row(Modifier.fillMaxWidth().clickable { show(name) }.heightIn(min = 48.dp),
+                Row(Modifier.fillMaxWidth().mintPress().clickable { show(name) }.heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    val tone = Color(tones[(index * 2) % tones.size])
+                    val tone = c.primary
                     Box(Modifier.background(tone.copy(alpha = .12f), RoundedCornerShape(9.dp)).padding(6.dp)) {
                         Glyph(icon, tint = tone, size = 18)
                     }
                     Text(name, Modifier.weight(1f).padding(start = 10.dp), fontSize = 15.sp)
-                    if (name == "我的 AI 伙伴") Text("🐸 奶蛙", fontSize = 14.sp)
-                    Glyph(Art.ic_chevron_right, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 16)
+                    if (name == "我的 AI 伙伴") Text("奶蛙", fontSize = 14.sp, color = c.onSurfaceVariant)
+                    Glyph(Art.mint_chevron_right, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 16)
                 }
             }
         }
     }
+    Text("使用自己的 API，费用以模型服务商账单为准", style = MaterialTheme.typography.bodySmall,
+        color = c.onSurfaceVariant)
     if (account != null) {
         Text(model.lastCheck?.let { "上次验证　$it" } ?: "尚未核实账号信息")
         OutlinedButton(model::refresh, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("刷新账号信息") }
@@ -497,5 +442,59 @@ private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, rev
     val exit = if (guest) "返回登录" else "退出登录"
     TextButton({ show(exit) }, enabled = academic || !model.busy, modifier = Modifier.fillMaxWidth()) {
         Text(exit, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CampusSettings(title: String, model: CampusModel, journal: JournalSession, academic: Boolean,
+                           guest: Boolean, dismiss: () -> Unit, open: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismissRequest = dismiss, containerColor = c.background,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)
+            .padding(bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(dismiss) { Text("完成") }
+            }
+            when (title) {
+                "应用设置" -> {
+                    AgentGroup {
+                        for (item in listOf("首页卡片", "通知设置", "数据与同步", "隐私与安全", "模型与 API")) {
+                            Row(Modifier.fillMaxWidth().mintPress().clickable { open(item) }.heightIn(min = 46.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(item, Modifier.weight(1f))
+                                Glyph(Art.mint_chevron_right, tint = c.onSurfaceVariant, size = 17)
+                            }
+                        }
+                    }
+                    AgentCaption("外观与动效跟随系统设置")
+                }
+                "数据与同步" -> {
+                    AgentGroup { CacheSettings(model.getApplication()) }
+                    AgentGroup {
+                        if (journal.canExport) TextButton({ open("个人资料明文导出") }) {
+                            Text("个人资料明文导出")
+                        } else AgentCaption("登录后可导出本机保存的个人资料。")
+                    }
+                }
+                else -> {
+                    AgentGroup {
+                        Text("账号与凭据", style = MaterialTheme.typography.titleMedium)
+                        AgentCaption(when {
+                            guest -> "体验模式不读取教务资料。"
+                            academic -> "问小懂手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
+                            else -> "问小懂手机登录有效期为一年。"
+                        })
+                    }
+                    AgentGroup {
+                        Text("奶蛙助手", style = MaterialTheme.typography.titleMedium)
+                        AgentCaption("在模型设置中管理资料发送授权。")
+                        TextButton({ open("模型与 API") }) { Text("模型与 API") }
+                    }
+                }
+            }
+        }
     }
 }

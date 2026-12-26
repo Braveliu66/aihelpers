@@ -18,6 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -82,7 +83,8 @@ internal fun decodeSharePhoto(jpeg: String, thumb: Boolean): Bitmap {
 }
 
 @Composable
-internal fun SharePhoto(board: ShareBoard, id: String, modifier: Modifier, large: Boolean = false) {
+internal fun SharePhoto(board: ShareBoard, id: String, modifier: Modifier, large: Boolean = false,
+                        crop: Boolean = false) {
     var retry by remember(id) { mutableIntStateOf(0) }
     var failed by remember(id) { mutableStateOf(false) }
     val bitmap by produceState<Bitmap?>(null, id, retry, large) {
@@ -98,10 +100,11 @@ internal fun SharePhoto(board: ShareBoard, id: String, modifier: Modifier, large
     }
     val aspect = bitmap?.let { (it.width.toFloat() / it.height).coerceIn(.78f, 1.45f) } ?: 1f
     Box(modifier.then(if (large) Modifier else Modifier.aspectRatio(aspect))
-        .background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        .background(if (large && !crop) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center) {
         bitmap?.let {
             Image(it.asImageBitmap(), "分享图片", Modifier.fillMaxSize(),
-                contentScale = if (large) ContentScale.Fit else ContentScale.Crop)
+                contentScale = if (large && !crop) ContentScale.Fit else ContentScale.Crop)
         }
         if (failed) TextButton({ retry++ }, Modifier.heightIn(min = 42.dp)) { Text("重试") }
     }

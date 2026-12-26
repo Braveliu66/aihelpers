@@ -1,7 +1,9 @@
 package cn.youpu.campus
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -13,7 +15,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -21,6 +26,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.LocalDateTime
+import java.time.ZoneId
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -46,7 +54,7 @@ fun SchoolChallenge(model: CampusModel) {
         Text(model.hint, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(16.dp))
     }
-    val wide = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+    val wide = Modifier.fillMaxWidth().heightIn(min = 52.dp).mintPress()
     when {
         model.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
         model.error != null -> {
@@ -79,128 +87,175 @@ fun SchoolChallenge(model: CampusModel) {
     }
 }
 
-private val shades = listOf(0xFFCCE9D9,0xFFDDE8FD,0xFFFBE3C8,0xFFE6DFF9,0xFFF7DDE3,0xFFCDEBED)
-private val weekdays = listOf("一","二","三","四","五","六","日")
+private val weekdays = "一二三四五六日"
+private val highlight = Color(0xFF108469)
 
 @Composable
 fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
     val weeks = model.weeks
+    if (weeks.isEmpty()) return
     val current = weeks.indexOfFirst { it.number == model.currentWeek }.coerceAtLeast(0)
     val pager = rememberPagerState(initialPage = current) { weeks.size }
-    LaunchedEffect(weeks.size, model.currentWeek) { pager.scrollToPage(current) }
+    LaunchedEffect(weeks.size, current) { pager.scrollToPage(current) }
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
-    val week = weeks[pager.currentPage.coerceIn(weeks.indices)]
+    val page = pager.currentPage.coerceIn(weeks.indices)
+    val week = weeks[page]
     var picking by remember { mutableStateOf(false) }
-    var details by remember { mutableStateOf<List<Lesson>>(emptyList()) }
+    var details by remember(week) { mutableStateOf<List<Lesson>>(emptyList()) }
+    val context = LocalContext.current
+    val owner = model.reader
+    val times = remember(owner) { (1..6).associateWith { slot -> owner?.let { classTimes(context, it, slot) } } }
+    val now by produceState(LocalDateTime.now(ZoneId.of("Asia/Shanghai"))) {
+        while (true) {
+            delay((60 - value.second) * 1000L)
+            value = LocalDateTime.now(ZoneId.of("Asia/Shanghai"))
+        }
+    }
+    val today = weeks[current].onDate(now.toLocalDate())
+    val day = if (today != null) now.dayOfWeek.value else 0
+    val next = nextCourseSlot(today, times, now.toLocalTime())
     BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 10.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("个人课表", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            TextButton(model::refreshSchedule, enabled = !model.busy) { Text("刷新") }
-            TextButton(back) { Text("返回", color = colors.onSurfaceVariant) }
+    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
+        MintTopBar("课表", back) {
+            if (current != page) TextButton({ scope.launch { pager.scrollToPage(current) } }) {
+                Text(if (today == null) "回默认周" else "回本周")
+            }
         }
-        SyncStatus(model)
-        model.error?.let { Text(it, color = colors.error) }
-        Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFF205747)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+            SyncStatus(model)
+            model.error?.let { Text(it, color = colors.error) }
+            if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(week.term + "  ·  威海", color = Color(0xFFC0E4D4), fontSize = 12.sp)
-                    Text("第${week.number}周", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    week.range?.let { Text(it, color = Color.White, fontSize = 14.sp) }
+                Row(Modifier.weight(1f).heightIn(min = 44.dp).mintPress().clickable { picking = true },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("第 ${week.number} 周", fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                    Glyph(R.drawable.mint_chevron_down, "选择教学周", size = 17)
+                    val label = roomWeekTitle(week.number, week.dates)
+                    if (week.range != null) Text(label.substringBefore(" · "), Modifier.padding(start = 8.dp),
+                        color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
                 }
-                TextButton({ scope.launch { pager.scrollToPage(current) } }) {
-                    Text(if (current == pager.currentPage) "本周" else "回本周", color = Color.White)
-                }
-                FilledTonalButton(onClick = { picking = true }, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                    Text("选周 ▾")
-                }
-            }
-        }
-        if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        model.error?.let { Text(it, color = colors.error, fontSize = 12.sp) }
-        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("节", Modifier.width(24.dp), textAlign = TextAlign.Center, color = colors.onSurfaceVariant, fontSize = 12.sp)
-            weekdays.forEachIndexed { i, day ->
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(day, fontWeight = FontWeight.Bold, color = colors.primary)
-                    week.dates.getOrNull(i)?.let { Text(it, fontSize = 11.sp, lineHeight = 14.sp,
-                        maxLines = 1, color = colors.onSurfaceVariant) }
-                }
-            }
-        }
-        HorizontalPager(pager, Modifier.weight(1f), key = { weeks[it].number }) { page ->
-            val selected = weeks[page]
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val rowHeight = (maxHeight/6).coerceAtLeast(80.dp)
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    for (slot in 1..6) Row(Modifier.fillMaxWidth().height(rowHeight)) {
-                        Column(Modifier.width(24.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceAround) {
-                            for (period in (2*slot-1)..(2*slot)) Text("$period", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Row(Modifier.clip(CircleShape).background(colors.onSurface.copy(alpha = .06f))) {
+                    for (step in listOf(-1, 1)) {
+                        val enabled = page + step in weeks.indices
+                        IconButton({ scope.launch { pager.animateScrollToPage(page + step) } },
+                            Modifier.size(44.dp).mintPress(), enabled = enabled) {
+                            Glyph(if (step < 0) R.drawable.mint_chevron_left else R.drawable.mint_chevron_right,
+                                if (step < 0) "上一周" else "下一周",
+                                colors.onSurface.copy(alpha = if (enabled) 1f else .25f), 18)
                         }
-                        for (day in 1..7) {
-                            val lessons = selected.at(day,slot)
-                            val first = lessons.firstOrNull()
-                            val color = if (first == null) colors.surface else
-                                Color(shades[Math.floorMod(first.name.hashCode(),shades.size)])
-                            Surface(Modifier.weight(1f).fillMaxHeight().padding(1.5.dp)
-                                .clickable(enabled = first != null) { details = lessons },
-                                shape = RoundedCornerShape(8.dp), color = color) {
-                                if (first != null) Column(Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("节次", Modifier.width(36.dp), textAlign = TextAlign.Center, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                weekdays.forEachIndexed { i, label ->
+                    val selected = page == current && i + 1 == day
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("周$label", color = if (selected) colors.primary else colors.onSurfaceVariant, fontSize = 12.sp)
+                        week.dates.getOrNull(i)?.let { date ->
+                            Box(Modifier.size(30.dp).background(if (selected) highlight else Color.Transparent, CircleShape),
+                                contentAlignment = Alignment.Center) {
+                                Text(date.substringAfter('/').removePrefix("0"), fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp, color = if (selected) Color.White else colors.onSurface)
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalPager(pager, Modifier.weight(1f), key = { weeks[it].number }) { index ->
+                val selected = weeks[index]
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val rowHeight = (maxHeight / 6).coerceAtLeast(82.dp * LocalDensity.current.fontScale)
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        for (slot in 1..6) {
+                            HorizontalDivider(color = colors.onSurface.copy(alpha = .06f))
+                            Row(Modifier.fillMaxWidth().height(rowHeight - 1.dp)) {
+                                Column(Modifier.width(36.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center) {
-                                    Text(first.name, color = Color(0xFF1C3B35), fontWeight = FontWeight.Bold, fontSize = 11.sp,
-                                        lineHeight = 13.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    val extra = if (lessons.size > 1) "共${lessons.size}门" else first.room
-                                    if (extra.isNotEmpty()) Text(extra, color = Color(0xFF35554E), fontSize = 10.sp, lineHeight = 12.sp,
-                                        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("$slot", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    val time = times[slot]
+                                    Text(if (time != null) "${time.first}\n${time.second}" else "${slot * 2 - 1}–${slot * 2}节",
+                                        fontSize = 10.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
+                                }
+                                for (d in 1..7) {
+                                    val active = index == current && day == d
+                                    val lessons = selected.at(d, slot)
+                                    Box(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 1.5.dp)
+                                        .background(if (active) colors.primaryContainer else Color.Transparent)
+                                        .padding(vertical = 2.dp)) {
+                                        if (lessons.isNotEmpty()) CourseTile(lessons, active && next == slot) { details = lessons }
+                                    }
                                 }
                             }
                         }
                     }
+                    if (selected.lessons.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(16.dp),
+                        color = colors.primaryContainer) { Text("本周无课程安排", Modifier.padding(16.dp)) }
                 }
-                if (selected.lessons.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(16.dp),
-                    color = colors.primaryContainer) { Text("本周无课程安排", Modifier.padding(16.dp)) }
+            }
+            Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("共 ${week.lessons.size} 次课 · 教务核实 ${week.checked}", Modifier.weight(1f),
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                TextButton(model::refreshSchedule, enabled = !model.busy) { Text("刷新") }
             }
         }
-        Text("共 ${week.lessons.size} 次课    ·    教务核实 ${week.checked}", Modifier.fillMaxWidth().padding(vertical = 9.dp),
-            textAlign = TextAlign.Center, fontSize = 12.sp, color = colors.onSurfaceVariant)
     }
-    if (picking) AlertDialog(onDismissRequest = { picking = false }, title = { Text("选择教学周") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                weeks.indices.chunked(2).forEach { group ->
-                    Row(Modifier.fillMaxWidth()) {
-                        for (i in group) TextButton(onClick = {
-                            picking = false
-                            scope.launch { pager.scrollToPage(i) }
-                        }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("第${weeks[i].number}周", fontWeight = if (i == pager.currentPage) FontWeight.Bold else FontWeight.Normal)
-                                weeks[i].range?.let { Text(it, fontSize = 12.sp, color = colors.onSurfaceVariant) }
-                            }
-                        }
-                        repeat(2-group.size) { Spacer(Modifier.weight(1f)) }
+    if (picking) AcademicSheet("选择教学周", { picking = false }) {
+        Text("${week.term} · 威海", color = colors.onSurfaceVariant)
+        weeks.indices.chunked(3).forEach { group ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                group.forEach { i ->
+                    val item = weeks[i]
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                        .background(if (i == page) highlight else colors.onSurface.copy(alpha = .06f))
+                        .mintPress().clickable { picking = false; scope.launch { pager.scrollToPage(i) } }
+                        .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("第${item.number}周", fontWeight = FontWeight.Bold, color = if (i == page) Color.White else colors.onSurface)
+                        item.range?.let { Text(it, fontSize = 11.sp, color = if (i == page) Color.White else colors.onSurfaceVariant) }
                     }
                 }
+                repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
             }
-        }, confirmButton = { TextButton({ picking = false }) { Text("关闭") } })
+        }
+    }
     if (details.isNotEmpty()) {
         val entry = details.first()
-        AlertDialog(onDismissRequest = { details = emptyList() },
-            title = { Text("${week.dates.getOrNull(entry.day-1).orEmpty()} 周${weekdays[entry.day-1]} · 第${entry.slot*2-1}–${entry.slot*2}节",fontSize = 19.sp) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    details.forEach { lesson ->
-                        Text(lesson.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(lesson.teacher.ifBlank { "教师未提供" })
-                        Text(lesson.room.ifBlank { "地点未提供" })
-                    }
-                }
-            },confirmButton = { TextButton({ details = emptyList() }) { Text("关闭") } })
+        val time = times[entry.slot]?.let { " · ${it.first}–${it.second}" }.orEmpty()
+        AcademicSheet("${week.dates.getOrNull(entry.day - 1).orEmpty()} 周${weekdays[entry.day - 1]}", { details = emptyList() }) {
+            Text("第${entry.slot * 2 - 1}–${entry.slot * 2}节$time", color = colors.onSurfaceVariant)
+            details.forEach { lesson ->
+                val (bg, tint) = academicTone(lesson.name.hashCode())
+                Text(lesson.name, Modifier.fillMaxWidth().background(bg, RoundedCornerShape(16.dp)).padding(16.dp),
+                    color = tint, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                LessonInfo(R.drawable.mint_map_pin, lesson.room.ifBlank { "地点未提供" })
+                LessonInfo(R.drawable.mint_user_round, lesson.teacher.ifBlank { "教师未提供" })
+            }
+        }
+    }
+}
+
+@Composable
+private fun LessonInfo(icon: Int, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Glyph(icon, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text)
+    }
+}
+
+@Composable
+private fun CourseTile(lessons: List<Lesson>, active: Boolean, show: () -> Unit) {
+    val lesson = lessons.first()
+    val (bg, tint) = if (active) highlight to Color.White else academicTone(lesson.name.hashCode())
+    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg).mintPress()
+        .clickable(onClick = show).padding(horizontal = 1.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        Text(lesson.name, Modifier.widthIn(max = 31.dp), color = tint, fontWeight = FontWeight.Bold,
+            fontSize = 13.sp, lineHeight = 16.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        val extra = if (lessons.size > 1) "共${lessons.size}门" else lesson.room
+        if (extra.isNotEmpty()) Text(extra, Modifier.padding(top = 4.dp), color = tint, fontSize = 10.sp, lineHeight = 12.sp,
+            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

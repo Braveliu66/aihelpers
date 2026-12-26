@@ -1,6 +1,7 @@
 package cn.youpu.campus
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
@@ -40,10 +41,8 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
     BackHandler { cancel() }
     Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding(),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(cancel) { Text("取消") }
-            Text("编辑首页", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            Button({ save(cards) }) { Text("保存") }
+        MintTopBar("编辑首页", cancel) {
+            Button({ save(cards) }, Modifier.mintPress()) { Text("保存") }
         }
         val scroll = rememberScrollState()
         val bounds = remember(raw) { mutableStateMapOf<String, Rect>() }
@@ -88,7 +87,7 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
             }) {
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(if (origin == null) "长按拖动调整顺序，点击宽度切换半宽或整行。"
+                Text(if (origin == null) "长按拖动排序，点按切换宽度"
                     else "松手放在高亮位置", color = colors.onSurfaceVariant, fontSize = 14.sp)
                 if (cards.isEmpty()) Text("首页还没有卡片，点击下方添加。")
                 HomeGrid(cards) { slot, wide ->
@@ -97,6 +96,7 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
                     val shape = RoundedCornerShape(18.dp)
                     val selected = origin == slot.id
                     val hovered = target == slot.id
+                    val fill by animateColorAsState(if (hovered || selected) colors.primaryContainer else colors.surface, label = "拖动位置")
                     Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[slot.id] = it.boundsInRoot() }
                         .semantics {
                             customActions = listOfNotNull(
@@ -108,8 +108,8 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
                                 } }
                             )
                         }
-                        .background(if (hovered || selected) colors.primaryContainer else colors.surfaceVariant.copy(alpha=.5f), shape)
-                        .border(if (hovered) 2.dp else 1.dp, if (hovered) colors.primary else colors.outlineVariant, shape)
+                        .background(fill, shape)
+                        .border(2.dp, if (hovered) colors.primary else fill, shape)
                         .padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Glyph(info.icon)

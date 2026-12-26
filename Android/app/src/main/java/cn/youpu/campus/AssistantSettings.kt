@@ -1,11 +1,7 @@
 package cn.youpu.campus
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,7 +38,8 @@ internal fun EditorFields(editor: ApiEditor) {
     with(editor) {
         val service = presets.firstOrNull { it.second == base }?.first ?: "自定义"
         Box {
-            OutlinedButton({ expanded = true },Modifier.fillMaxWidth()) {
+            TextButton({ expanded = true },Modifier.fillMaxWidth()) {
+                Text("模型服务",Modifier.weight(1f),color = MaterialTheme.colorScheme.onSurface)
                 Text("$service   ▾")
             }
             DropdownMenu(expanded,{ expanded = false }) {
@@ -82,18 +79,15 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
     var grants by remember(s.shared) { mutableStateOf(s.shared) }
     var message by remember { mutableStateOf("") }
     val colors = MaterialTheme.colorScheme
-    BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(back) { Text("返回") }
-            Text("模型与 API", fontSize = 21.sp, fontWeight = FontWeight.Bold)
-        }
+    AgentPage("模型与 API",back) {
         Text(if (s.guest) "体验模式 · 密钥和聊天仅保留到退出本次体验。" else "密钥仅在本机按账号加密保存。移除密钥不会删除已保存的对话。",
             color = colors.onSurfaceVariant, fontSize = 14.sp)
-        OutlinedButton(costs,Modifier.fillMaxWidth(),enabled = !s.busy) { Text("模型与费用 · 深入规划和后台建议") }
-        EditorFields(main)
-        Text("长对话压缩",fontSize = 19.sp,fontWeight = FontWeight.Bold)
+        FilledTonalButton(costs,Modifier.fillMaxWidth().mintPress(),enabled = !s.busy) {
+            Glyph(R.drawable.mint_chart_column,size = 18)
+            Text("模型与费用",Modifier.padding(start = 8.dp))
+        }
+        AgentGroup { EditorFields(main) }
+        Text("长对话压缩",fontSize = 18.sp,fontWeight = FontWeight.SemiBold)
         Text("发送前预计占用达到 80% 时，保留近期原文，压缩较早内容。仍可翻看全部原文。",fontSize = 14.sp)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             Compression.entries.forEachIndexed { index, value ->
@@ -105,7 +99,7 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
         }
         if (method == Compression.CUSTOM) {
             Text("压缩专用模型",fontWeight = FontWeight.SemiBold)
-            EditorFields(custom)
+            AgentGroup { EditorFields(custom) }
         }
         Text(when (method) {
             Compression.LOCAL -> "在本机截取关键片段，不调用摘要 API。复杂内容可能丢失细节。"
@@ -115,21 +109,19 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
                 "保存后，需要压缩时会将本对话较早的普通问答和已有摘要发送到 ${chatEndpoint(target.base) ?: "所填地址"}$modelLabel，可能单独计费。摘要会发给聊天模型。不含联网和一次性资料。"
             }
         },fontSize = 14.sp,color = colors.onSurfaceVariant)
-        Surface(shape = RoundedCornerShape(16.dp),color = colors.surfaceContainer) {
-            Column(Modifier.padding(14.dp),verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("发送前请核对服务地址",fontWeight = FontWeight.SemiBold)
-                Text("普通问题会带上同地址的普通问答或摘要。模型可按需补查获准的资料，每题最多 4 次问答请求，分次计费。另选的模型压缩单独计费。",fontSize = 14.sp)
-                Text(if (chatEndpoint(main.base) == "$DEEPSEEK/chat/completions" && main.model == FLASH)
-                    "支持快速、深入和单次公开联网查证。搜索结果也会消耗 Token。"
-                    else "当前适配使用标准聊天参数，思考方式由服务商决定。",fontSize = 13.sp,color = colors.primary)
-            }
+        AgentGroup {
+            Text("发送前请核对服务地址",fontWeight = FontWeight.SemiBold)
+            Text("普通问题会带上同地址的普通问答或摘要。模型可按需补查获准的资料，每题最多 4 次问答请求，分次计费。另选的模型压缩单独计费。",fontSize = 14.sp)
+            Text(if (chatEndpoint(main.base) == "$DEEPSEEK/chat/completions" && main.model == FLASH)
+                "支持快速、深入和单次公开联网查证。搜索结果也会消耗 Token。"
+                else "当前适配使用标准聊天参数，思考方式由服务商决定。",fontSize = 13.sp,color = colors.primary)
         }
-        Text("发给聊天模型的资料",fontSize = 19.sp,fontWeight = FontWeight.Bold)
+        Text("发给聊天模型的资料",fontSize = 18.sp,fontWeight = FontWeight.SemiBold)
         Text(if (s.guest) "体验模式下，每次发送资料前都会询问。"
             else "首次在聊天中按类别授权，只发送与问题相关的资料。独立对话每次询问。更换聊天模型或地址并保存后，长期授权会清除。",
             fontSize = 14.sp)
         if (s.shared.isEmpty()) Text("暂无长期授权",fontSize = 14.sp,color = colors.onSurfaceVariant)
-        else if (saved != null) {
+        else if (saved != null) AgentGroup {
             Text("已授权给 ${saved.model}\n${saved.endpoint}\n关闭并保存即可撤销。",fontSize = 14.sp,color = colors.onSurfaceVariant)
             availableSources.filter { it in s.shared }.forEach { source ->
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
@@ -138,12 +130,14 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
                 }
             }
         }
-        Text("本机查询",fontSize = 19.sp,fontWeight = FontWeight.Bold)
-        Text("开启后，从助手手动查询该项可跳过确认。此处的许可仅用于本机查看。",fontSize = 14.sp)
-        availableSources.forEach { source ->
-            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                Text(source.label,Modifier.weight(1f))
-                Switch(source in allowed,{ on -> allowed = if (on) allowed + source else allowed - source })
+        Text("本机查询",fontSize = 18.sp,fontWeight = FontWeight.SemiBold)
+        AgentCaption("开启后，从助手手动查询该项可跳过确认。此处的许可仅用于本机查看。")
+        AgentGroup {
+            availableSources.forEach { source ->
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                    Text(source.label,Modifier.weight(1f))
+                    Switch(source in allowed,{ on -> allowed = if (on) allowed + source else allowed - source })
+                }
             }
         }
         if (message.isNotBlank() || s.error.isNotBlank()) Text(message.ifBlank { s.error },color = colors.error)

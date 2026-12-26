@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -47,52 +49,66 @@ internal fun PrivateExportScreen(session: JournalSession, close: () -> Unit) {
     var confirming by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     BackHandler { close() }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton(close) { Text("返回") }
-            Text("个人资料明文导出",style=MaterialTheme.typography.titleLarge)
-        }
-        Text("逐条选择本机已保存的资料，跨分类保留选择。复盘包含已存入其中的快照，对话包含全部问答。")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            ExportKind.entries.forEach { type ->
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().mintEnter("export"),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        MintTopBar("个人资料明文导出",close)
+        Column(Modifier.widthIn(max = 660.dp).fillMaxSize().padding(horizontal = 16.dp,vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val labels = ExportKind.entries.associate { type ->
                 val n = selected.count { it.kind == type }
-                FilterChip(kind == type, { kind = type }, { Text(type.label + if (n > 0) " ($n)" else "") })
+                type.name to (type.label + if (n > 0) " ($n)" else "")
             }
-        }
-        key(kind) {
-            var rows by remember { mutableStateOf<List<ExportItem>?>(null) }
-            var failed by remember { mutableStateOf(false) }
-            LaunchedEffect(Unit) {
-                try { rows = session.choices(context,kind) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { failed = true }
-            }
-            val list = rows
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    failed -> item { Text("${kind.label}读取或解密失败，该分类未载入。请切换分类重试。") }
-                    list == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    list.isEmpty() -> item { Text("暂无可导出的${kind.label}") }
-                    else -> items(list) { row ->
-                        val checked = row in selected
-                        Row(Modifier.fillMaxWidth().toggleable(checked,role=Role.Checkbox) {
-                            selected = if (it) selected + row else selected - row
-                            message = ""
-                        }.padding(vertical=12.dp), verticalAlignment=Alignment.CenterVertically) {
-                            Checkbox(checked,null)
-                            Text(row.label,Modifier.padding(start=12.dp))
+            LibraryTabs(labels,kind.name) { kind = ExportKind.valueOf(it) }
+            key(kind) {
+                var rows by remember { mutableStateOf<List<ExportItem>?>(null) }
+                var failed by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    try { rows = session.choices(context,kind) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { failed = true }
+                }
+                val list = rows
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AgentCaption("逐条选择本机资料，切换分类会保留选择。复盘包含已保存的快照，对话包含全部问答。")
+                    }
+                    when {
+                        failed -> item { Text("${kind.label}读取或解密失败，该分类未载入。请切换分类重试。") }
+                        list == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        list.isEmpty() -> item {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Glyph(R.drawable.mint_folder_open,size = 34)
+                                Spacer(Modifier.height(10.dp))
+                                AgentCaption("暂无可导出的${kind.label}")
+                            }
                         }
-                        HorizontalDivider()
+                        else -> items(list) { row ->
+                            val checked = row in selected
+                            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).mintPress().clip(RoundedCornerShape(16.dp))
+                                .background(if (checked) colors.primaryContainer else colors.surface)
+                                .toggleable(checked,role=Role.Checkbox) {
+                                    selected = if (it) selected + row else selected - row
+                                    message = ""
+                                }.padding(14.dp), verticalAlignment=Alignment.CenterVertically) {
+                                Checkbox(checked,null)
+                                Text(row.label,Modifier.padding(start=12.dp))
+                            }
+                        }
                     }
                 }
             }
-        }
-        if (message.isNotEmpty()) Text(message)
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton({ selected = emptyList(); message = "" },enabled=selected.isNotEmpty()) { Text("清空选择") }
-            Spacer(Modifier.weight(1f))
-            Button({ confirming = true },enabled=selected.isNotEmpty()) { Text("核对 ${selected.size} 条 · TXT") }
+            if (message.isNotEmpty()) Text(message)
+            Row(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(24.dp)).padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton({ selected = emptyList(); message = "" },Modifier.weight(1f),enabled = selected.isNotEmpty()) {
+                    Text("清空选择")
+                }
+                Button({ confirming = true },Modifier.weight(1.5f).mintPress(),enabled = selected.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
+                    Text("核对 ${selected.size} 条 · TXT")
+                }
+            }
         }
     }
     if (confirming) ConfirmPrivateExport(session,selected) { result ->

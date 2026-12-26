@@ -184,6 +184,10 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         "removed IS NULL AND (day=? OR (day<? AND finished IS NULL)) ORDER BY finished IS NOT NULL,day,rowid LIMIT ?",
         day.toString(),day.toString(),limit.toString())
 
+    fun pendingCount(day: LocalDate) = sql.rawQuery(
+        "SELECT COUNT(*) FROM task WHERE removed IS NULL AND finished IS NULL AND day<=?",
+        arrayOf(day.toString())).use { it.moveToFirst(); it.getInt(0) }
+
     fun pendingOn(days: List<LocalDate>) = tasks(
         "removed IS NULL AND finished IS NULL AND day IN (${days.joinToString { "?" }}) ORDER BY day,rowid",
         *days.map(LocalDate::toString).toTypedArray())

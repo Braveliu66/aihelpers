@@ -54,12 +54,16 @@ internal fun VerifyFriendIdentity(model: CampusModel, onRevoked: () -> Unit = {}
             }
         }
     }
-    OutlinedButton({ show = true; check() }, Modifier.fillMaxWidth(), enabled = !busy) {
+    OutlinedButton({ show = true; check() }, Modifier.fillMaxWidth().heightIn(min = 48.dp).mintPress(), enabled = !busy) {
+        Glyph(R.drawable.mint_graduation_cap)
+        Spacer(Modifier.width(8.dp))
         Text("教务个人资料 · 在读核验")
     }
     if (!show) return
     AlertDialog(
         onDismissRequest = { show = false },
+        containerColor = MaterialTheme.colorScheme.surface,
+        icon = { Glyph(R.drawable.mint_shield_check, size = 26) },
         title = { Text("核验教务个人资料") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -71,12 +75,12 @@ internal fun VerifyFriendIdentity(model: CampusModel, onRevoked: () -> Unit = {}
                 Text(if (model.academic) "使用学号与设备密钥定位已有教务会话。补验不会提交密码、重新登录或同步课表。"
                     else "需已绑定本人教务账号，等待已启用的教务采集服务使用现有会话补验。")
                 if (status?.optBoolean("bound") == true) {
-                    Button({ check(true) }, enabled = !busy && !model.busy) {
+                    Button({ check(true) }, Modifier.fillMaxWidth().mintPress(), enabled = !busy && !model.busy) {
                         Text("授权并核验一次")
                     }
                 }
                 if (status?.optBoolean("authorized") == true) {
-                    TextButton({ check(false) }, enabled = !busy) { Text("撤销并清除核验结果") }
+                    TextButton({ check(false) }, enabled = !busy) { Text("撤销并清除核验结果", color = MaterialTheme.colorScheme.error) }
                 }
             }
         },

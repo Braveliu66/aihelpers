@@ -132,15 +132,23 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { vm.error = friendError(e) }
     }
-    val q = questions ?: return
+    val q = questions
+    if (q == null) {
+        if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
     val tags = q.strings("tags")
     FriendPanel {
-        FriendTitle("从日常中找共同点")
+        FriendTitle("从日常中找共同点", R.drawable.mint_sparkles)
         FriendHint("可以直接在下方手动选标签。只有你选中的片段才会进入预览，确认发送后模型才会收到内容。")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ day = day.minusDays(1) }) { Text("前一天") }
-            Text(day.toString())
-            TextButton({ day = day.plusDays(1) },enabled = day < LocalDate.now()) { Text("后一天") }
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, RoundedCornerShape(16.dp)),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ day = day.minusDays(1) }, Modifier.mintPress()) { Glyph(R.drawable.mint_chevron_left, "前一天") }
+            Text(day.toString(), fontWeight = FontWeight.SemiBold)
+            val enabled = day < LocalDate.now()
+            IconButton({ day = day.plusDays(1) }, Modifier.mintPress(), enabled = enabled) {
+                Glyph(R.drawable.mint_chevron_right, "后一天", MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else .3f))
+            }
         }
         friendSources.forEach { (id,label) ->
             val daily = id in setOf("journal","focus","tasks")
@@ -159,7 +167,7 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
         }
     }
     FriendPanel {
-        FriendTitle("本次分析")
+        FriendTitle("本次分析", R.drawable.mint_shield_check)
         FriendChips(mapOf("platform" to "问小懂提供","custom" to "自定义模型"),listOf(if (custom) "custom" else "platform")) { custom = it == "custom" }
         if (custom) {
             FriendInput("完整 HTTPS 地址（兼容 chat/completions）",endpoint,500) { if (it != endpoint) secret = ""; endpoint = it }
@@ -179,11 +187,12 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
         val text = parts.entries.joinToString("\n") { friendSources[it.key.substringBefore('/')] + "：" + it.value.trim() }
         val selected = parts.keys.map { it.substringBefore('/') }.distinct()
         var confirm by remember(text,destination) { mutableStateOf(false) }
-        Button({ confirm = true },enabled = !vm.busy && text.length in 1..4000 &&
+        Button({ confirm = true }, Modifier.fillMaxWidth().mintPress(), enabled = !vm.busy && text.length in 1..4000 &&
             (if (custom) compatibleModelUrl(endpoint) && secret.isNotBlank() && model.isNotBlank() else provider.isNotBlank())) {
             Text("预览并授权一次（${text.length}/4000）")
         }
-        if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { FriendTitle("确认本次外发") },
+        if (confirm) AlertDialog(onDismissRequest = { confirm = false }, containerColor = MaterialTheme.colorScheme.surface,
+            title = { FriendTitle("确认本次外发", R.drawable.mint_shield_check) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(destination)
@@ -210,7 +219,7 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
             },dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
     }
     FriendPanel {
-        FriendTitle("用于匹配的标签")
+        FriendTitle("用于匹配的标签", R.drawable.mint_heart)
         FriendHint("可逐项修正或取消。对方能看到所用资料类别，只有勾选公开的标签会展示给对方。")
         if (sources.isNotEmpty()) Text("依据 · " + sources.mapNotNull { friendSources[it] }.joinToString("、"))
         var expanded by remember { mutableStateOf("") }
@@ -231,11 +240,11 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
             vm.repo.cache("portrait",card)
             vm.notice = "已确认画像，报名后请在截止前更新"
             done()
-        } },enabled = !vm.busy) { Text("确认用于匹配") }
+        } }, Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(), enabled = !vm.busy) { Text("确认用于匹配") }
         TextButton({ vm.execute {
             vm.repo.request("portrait","PUT",buildPortrait(traitNames.keys.associateWith { emptyList() },emptyList(),emptyList(),rev))
             vm.repo.cache("portrait",JSONObject())
             done()
-        } },enabled = !vm.busy) { Text("撤销画像授权并清空标签") }
+        } }, enabled = !vm.busy) { Text("撤销画像授权并清空标签", color = MaterialTheme.colorScheme.error) }
     }
 }

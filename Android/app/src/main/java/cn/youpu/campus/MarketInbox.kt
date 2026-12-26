@@ -1,6 +1,9 @@
 package cn.youpu.campus
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
+import androidx.compose.ui.draw.rotate
+import cn.youpu.campus.R.drawable as Art
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -84,7 +87,7 @@ internal fun MarketRelations(pages: MarketPages) {
 @Composable
 private fun ContactRow(pages: MarketPages, thread: MarketThread) {
     val preview = pages.market.messages[thread.id]?.lastOrNull()
-    Row(Modifier.fillMaxWidth().clickable { pages.go("chat/" + thread.id) }.padding(vertical = 8.dp),
+    Row(Modifier.fillMaxWidth().mintPress().clickable { pages.go("chat/" + thread.id) }.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
         Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
             contentAlignment = Alignment.Center) {
@@ -109,8 +112,8 @@ private fun MessageGroup(pages: MarketPages, group: List<MarketThread>) {
     val first = group.first()
     val unread = group.sumOf { it.unread }
     val open = pages.expanded == first.item
-    MarketPanel {
-        Row(Modifier.fillMaxWidth().clickable { pages.expanded = if (open) "" else first.item },
+    MarketPanel(Modifier.animateContentSize()) {
+        Row(Modifier.fillMaxWidth().mintPress().clickable { pages.expanded = if (open) "" else first.item },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
             MarketPhoto(pages.market, first.item, first.ended.isEmpty() && first.photo,
                 Modifier.size(48.dp).clip(marketRound))
@@ -119,7 +122,9 @@ private fun MessageGroup(pages: MarketPages, group: List<MarketThread>) {
                 Text((if (first.selling) "我卖的" else "我买的") + " · ${group.size} 人", fontSize = 13.sp)
             }
             if (unread > 0) Badge { Text(unread.toString()) }
-            Text(if (open) "收起 ⌃" else "展开 ⌄", fontSize = 13.sp)
+            Box(Modifier.rotate(if (open) -90f else 90f)) {
+                Glyph(Art.mint_chevron_right, if (open) "收起" else "展开", MaterialTheme.colorScheme.onSurfaceVariant, 17)
+            }
         }
         if (open) group.forEach { thread ->
             HorizontalDivider()
@@ -150,14 +155,14 @@ internal fun MarketInbox(pages: MarketPages) {
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = marketGap) {
         listOf("全部", "我买的", "我卖的", "未读").forEachIndexed { i, title ->
-            FilterChip(tab == i, { pages.tab = i; pages.expanded = null; pages.showEnded = false }, label = { Text(title) })
+            SocialChoice(title, tab == i) { pages.tab = i; pages.expanded = null; pages.showEnded = false }
         }
     }
     var showRequests by remember { mutableStateOf(false) }
     LazyColumn(verticalArrangement = marketGap, contentPadding = PaddingValues(bottom = 16.dp)) {
         if (!market.schoolsReady) item { Text("部分消息服务暂不可用，稍后自动重试。", fontSize = 13.sp) }
         if (requests.isNotEmpty()) item {
-            MarketPanel {
+            MarketPanel(Modifier.animateContentSize()) {
                 TextButton({ showRequests = !showRequests }) {
                     Text("联系申请 · ${requests.size} " + if (showRequests) "⌃" else "⌄")
                 }

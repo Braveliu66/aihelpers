@@ -36,6 +36,13 @@ class JournalTest {
         assertNull(done.mark(false, 456).finished)
     }
 
+    @Test fun deadlinesOnlyOmitTheDateForToday() {
+        val evening = day.atTime(18, 5)
+        assertEquals("18:05", taskDeadlineLabel(evening, day))
+        assertEquals("12/30 18:05", taskDeadlineLabel(evening.minusDays(1), day))
+        assertEquals("2027/1/1 18:05", taskDeadlineLabel(evening.plusDays(1), day))
+    }
+
     @Test fun tomorrowBelongsToTheReviewDateAndRequiresExplicitCurrentTarget() {
         assertEquals(LocalDate.of(2027, 1, 1), tomorrowFor(day, day))
         assertEquals(day.plusDays(1), tomorrowFor(day, day.plusDays(1)))

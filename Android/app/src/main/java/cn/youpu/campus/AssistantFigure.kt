@@ -2,6 +2,8 @@ package cn.youpu.campus
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.*
@@ -13,9 +15,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+private val gradeTabs = linkedMapOf("rank" to "专业排名","average" to "学分绩")
 
 @Composable
 internal fun GradeFigure(chart: GradeChart) {
@@ -40,27 +47,15 @@ internal fun GradeFigure(chart: GradeChart) {
         Surface(Modifier.fillMaxWidth(),shape = RoundedCornerShape(20.dp),
             color = colors.surface,border = BorderStroke(1.dp,colors.outlineVariant.copy(alpha = .7f))) {
             Column(Modifier.padding(vertical = 14.dp)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),verticalAlignment = Alignment.CenterVertically) {
-                    Text(chart.title,Modifier.weight(1f),fontSize = 14.sp,fontWeight = FontWeight.SemiBold)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(chart.title,style = MaterialTheme.typography.titleMedium)
                     if (chart.ranks && chart.averages) {
-                        Row(Modifier.background(colors.onSurface.copy(alpha = .06f),RoundedCornerShape(20.dp)).padding(3.dp)) {
-                            for (tab in listOf(true,false)) {
-                                Surface(onClick = { rank = tab },shape = RoundedCornerShape(18.dp),
-                                    color = if (rank == tab) colors.surface else androidx.compose.ui.graphics.Color.Transparent) {
-                                    Text(if (tab) "专业排名" else "学分绩",Modifier.padding(horizontal = 10.dp,vertical = 7.dp),
-                                        fontSize = 13.sp,color = if (rank == tab) accent else colors.onSurfaceVariant,
-                                        fontWeight = if (rank == tab) FontWeight.Bold else FontWeight.Normal)
-                                }
-                            }
-                        }
+                        LibraryTabs(gradeTabs,if (rank) "rank" else "average") { rank = it == "rank" }
                     } else Text(if (rank) "专业排名" else "学分绩",color = accent,fontSize = 14.sp)
-                }
-                Row(Modifier.padding(start = 15.dp,top = 6.dp,end = 15.dp),verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (!rank) point.average ?: "暂无" else point.rank?.let { "第 " + it + " 名" } ?: "暂无",
-                        fontWeight = FontWeight.Bold,fontSize = 24.sp)
-                    if (rank && point.total != null) Text(" / " + point.total + " 人",fontSize = 13.sp,color = colors.onSurfaceVariant)
-                    Spacer(Modifier.width(10.dp))
-                    Text(point.label,fontSize = 12.sp,color = colors.onSurfaceVariant)
+                    val value = if (rank) point.rank?.let { "第 $it 名" } ?: "暂无" else point.average ?: "暂无"
+                    Text(value,fontWeight = FontWeight.Bold,fontSize = 24.sp,lineHeight = 30.sp)
+                    Text(point.label + if (rank && point.total != null) " · 共 ${point.total} 人" else "",
+                        style = MaterialTheme.typography.bodySmall,color = colors.onSurfaceVariant)
                 }
                 val scroll = rememberScrollState()
                 LaunchedEffect(chart) { scroll.scrollTo(Int.MAX_VALUE) }
@@ -68,7 +63,7 @@ internal fun GradeFigure(chart: GradeChart) {
                 val labelHeight = 24.dp * fontScale
                 val plot = 78.dp
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    val column = maxOf(62.dp * fontScale,maxWidth / values.size)
+                    val column = maxOf(72.dp * fontScale,maxWidth / values.size)
                     Box(Modifier.horizontalScroll(scroll)) {
                         Canvas(Modifier.width(column * values.size).padding(top = labelHeight).height(plot)) {
                             val width = column.toPx()
@@ -99,14 +94,17 @@ internal fun GradeFigure(chart: GradeChart) {
                                 }
                             }
                         }
-                        Row {
+                        Row(Modifier.selectableGroup()) {
                             chart.points.forEachIndexed { i,entry ->
                                 val tick = when {
                                     entry.label.length == 19 && entry.label[4] == '-' -> entry.label.substring(5,10)
                                     entry.label.length >= 5 && entry.label[4] in "春夏秋冬" -> entry.label.substring(2,5)
                                     else -> entry.label.take(4)
                                 }
-                                Column(Modifier.width(column).clickable { selected = i },horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(Modifier.width(column).mintPress()
+                                    .selectable(selected == i,role = Role.RadioButton) { selected = i }
+                                    .semantics { contentDescription = entry.label + " · " + (values[i] ?: "暂无") },
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
                                     Box(Modifier.height(labelHeight + plot + 10.dp)) {
                                         Text(values[i] ?: "—",Modifier.offset(y = plot * (levels[i] ?: .5f)),
                                             fontWeight = FontWeight.SemiBold,fontSize = 12.sp,lineHeight = 16.sp,

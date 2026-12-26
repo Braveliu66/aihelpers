@@ -18,7 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,15 +40,6 @@ private fun message(e: Exception): String {
         404 -> "这条信息已失效或不再公开"
         400 -> "请检查日期或筛选条件"
         else -> "暂时无法加载，请检查网络后重试"
-    }
-}
-
-@Composable
-private fun Heading(title: String, back: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(back) { Box(Modifier.rotate(180f)) { Glyph(Art.ic_chevron_right, "返回") } }
-        Text(title, Modifier.weight(1f), fontSize = 23.sp, fontWeight = FontWeight.Bold)
-        actions()
     }
 }
 
@@ -151,9 +141,9 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
     val warnings = (if (filter.channel.isEmpty()) tabs.filter { it.isNotEmpty() } else listOf(filter.channel)).mapNotNull { key ->
         notices[status[key]]?.let { channels[key] + " · " + it }
     }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to springYellow(),
-        .24f to colors.background)).safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) page@{
+    Column(Modifier.fillMaxSize().background(if (selected == null) colors.background else colors.surface)
+        .safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxSize().mintEnter(selected.orEmpty())) page@{
             selected?.let { id ->
                 FeedDetail(model, id, now, term, ::back) { article ->
                     if (owner != null && term.isNotBlank()) {
@@ -162,22 +152,20 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
                 }
                 return@page
             }
-            Heading(if (jobs) "校招信息" else "校园资讯", close) {
-                IconButton({ search = !search; if (!search) filter = filter.copy(q = "") }) {
-                    Glyph(Art.ic_search, "搜索", colors.onSurface)
+            MintTopBar(if (jobs) "校招信息" else "校园资讯", close) {
+                IconButton({ search = !search; if (!search) filter = filter.copy(q = "") }, Modifier.mintPress()) {
+                    Glyph(if (search) Art.mint_x else Art.mint_search, if (search) "关闭搜索" else "搜索", colors.onSurface)
                 }
-                TextButton({ filters = true }) {
-                    Text(if (filter != filter.resetConditions()) "筛选 ·" else "筛选")
-                }
+                val count = listOf(filter.publisher, filter.degree, filter.major, filter.from, filter.to).count { it.isNotEmpty() }
+                SocialFilter(count) { filters = true }
             }
-            if (search) OutlinedTextField(filter.q, { filter = filter.copy(q = it.take(128)) },
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true,
-                placeholder = { Text(if (jobs) "搜索企业、岗位或专业" else "搜索标题或发布单位") })
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (search) SocialSearch(filter.q, if (jobs) "搜索企业、岗位或专业" else "搜索标题或发布单位",
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), { filter = filter.copy(q = it.take(128)) })
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                .background(colors.surface.copy(.9f), CircleShape).horizontalScroll(rememberScrollState())
+                .padding(horizontal = 5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 for (key in tabs) {
-                    FilterChip(filter.channel == key, { filter = filter.copy(channel = key) },
-                        label = { Text(channels[key] ?: "全部") }, shape = CircleShape)
+                    SocialChoice(channels[key] ?: "全部", filter.channel == key) { filter = filter.copy(channel = key) }
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -242,40 +230,40 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
 internal fun TabOrder(title: String, current: List<String>, defaults: List<String>, label: (String) -> String,
                       cancel: () -> Unit, save: (List<String>) -> Unit) {
     var draft by remember { mutableStateOf(current) }
-    AlertDialog(onDismissRequest = cancel, title = { Text(title) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            draft.forEachIndexed { index, key ->
-                val name = label(key)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text((index + 1).toString(), Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary)
-                    Text(name, Modifier.weight(1f), fontSize = 16.sp)
-                    for (step in listOf(-1, 1)) {
-                        val target = index + step
-                        val up = step < 0
-                        IconButton(onClick = { draft = moveJobTab(draft, index, target) },
-                            enabled = target in draft.indices) {
-                            Box(Modifier.rotate(if (up) -90f else 90f)) {
-                                Glyph(Art.ic_chevron_right, (if (up) "上移" else "下移") + name, LocalContentColor.current)
-                            }
+    SocialSheet(title, cancel, actions = {
+        FilledTonalButton({ draft = defaults }, Modifier.weight(1f).mintPress()) { Text("恢复默认") }
+        Button({ save(draft) }, Modifier.weight(1.5f).mintPress()) { Text("保存") }
+    }) {
+        draft.forEachIndexed { index, key ->
+            val name = label(key)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text((index + 1).toString(), Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary)
+                Text(name, Modifier.weight(1f), fontSize = 16.sp)
+                for (step in listOf(-1, 1)) {
+                    val target = index + step
+                    val up = step < 0
+                    IconButton(onClick = { draft = moveJobTab(draft, index, target) },
+                        enabled = target in draft.indices) {
+                        Box(Modifier.rotate(if (up) -90f else 90f)) {
+                            Glyph(Art.ic_chevron_right, (if (up) "上移" else "下移") + name, LocalContentColor.current)
                         }
                     }
                 }
             }
-            TextButton({ draft = defaults }) { Text("恢复默认") }
         }
-    }, dismissButton = { TextButton(cancel) { Text("取消") } },
-        confirmButton = { Button({ save(draft) }) { Text("保存") } })
+    }
 }
 
 @Composable
 private fun ArticleCard(a: Article, now: Instant, read: Boolean, open: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val label = deadlineLabel(a.until, a.channel == "fair", now)
-    Surface(onClick = open, shape = feedShape, color = c.surface, modifier = Modifier.fillMaxWidth()) {
+    Surface(onClick = open, shape = feedShape, color = c.surface, modifier = Modifier.fillMaxWidth().mintPress()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!read) Box(Modifier.padding(end = 6.dp).size(7.dp).background(c.primary, CircleShape))
-                Text(channels[a.channel].orEmpty(), color = c.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(channels[a.channel].orEmpty(), Modifier.background(c.primaryContainer, CircleShape)
+                    .padding(horizontal = 9.dp, vertical = 3.dp), color = c.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
                 if (label != null) Text(label + "   ", color = if (label.startsWith("已")) c.onSurfaceVariant else c.error, fontSize = 13.sp)
                 Text(a.date.format(DateTimeFormatter.ofPattern("MM-dd")), color = c.onSurfaceVariant, fontSize = 13.sp)
@@ -320,7 +308,7 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
             Toast.makeText(context, "未能保存已读状态", Toast.LENGTH_SHORT).show()
         }
     }
-    Heading(channels[a?.channel] ?: "信息详情", close) {
+    MintTopBar(channels[a?.channel] ?: "信息详情", close) {
         if (a != null && (a.channel == "notice" || !a.body.isNullOrBlank()) && validArticleLink(a.link)) {
             TextButton({ open(a.link) }) { Text("查看原文") }
         }
@@ -340,7 +328,7 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
                     a.date.toString()).joinToString("  ·  "), fontSize = 14.sp, color = c.onSurfaceVariant)
                 deadlineLabel(a.until, a.channel == "fair", now)?.let { Text(it, color = c.primary, fontWeight = FontWeight.Bold) }
                 if (a.channel != "notice" && a.facts.keys.any { it in factNames }) {
-                    Column(Modifier.fillMaxWidth().background(c.surface, feedShape).padding(16.dp),
+                    Column(Modifier.fillMaxWidth().background(c.background, feedShape).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         for ((key, name) in factNames) a.facts[key]?.let { value ->
                             Row {
@@ -371,7 +359,10 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
             }
         }
         if (validArticleLink(a.link)) item {
-            OutlinedButton({ open(a.link) }, Modifier.fillMaxWidth()) { Text("查看原文及附件") }
+            FilledTonalButton({ open(a.link) }, Modifier.fillMaxWidth().mintPress()) {
+                Text("查看原文及附件  ")
+                Glyph(Art.mint_arrow_up_right, size = 17)
+            }
         }
     }
 }
@@ -404,36 +395,8 @@ private fun Filters(model: CampusModel, current: FeedFilter, cancel: () -> Unit,
         }
         return
     }
-    AlertDialog(onDismissRequest = cancel, title = { Text("筛选信息") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (current.site == "employment") {
-                Text("学历", fontWeight = FontWeight.SemiBold)
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (failed) Text("选项加载失败，可重新打开筛选或输入专业关键词。")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (degree in (listOf("") + degrees + value.degree).distinct()) {
-                        FilterChip(value.degree == degree, { value = value.copy(degree = degree) },
-                            label = { Text(degree.ifEmpty { "不限" }) })
-                    }
-                }
-                OutlinedButton({ choosingMajor = true }, Modifier.fillMaxWidth(), enabled = !loading) {
-                    Text("专业", fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(12.dp))
-                    Text(value.major.ifEmpty { "不限" }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Glyph(Art.ic_chevron_right, "选择专业", LocalContentColor.current)
-                }
-                Text("招聘未注明学历或专业时，该项按符合处理。", style = MaterialTheme.typography.bodySmall)
-            }
-            OutlinedTextField(value.publisher, { value = value.copy(publisher = it.take(128)) },
-                label = { Text(if (current.site == "today") "发布单位" else "招聘单位") }, singleLine = true)
-            OutlinedTextField(value.from, { value = value.copy(from = it.trim()) },
-                label = { Text("发布起始日期") }, placeholder = { Text("年-月-日") }, singleLine = true)
-            OutlinedTextField(value.to, { value = value.copy(to = it.trim()) },
-                label = { Text("发布结束日期") }, placeholder = { Text("年-月-日") }, singleLine = true)
-            if (error) Text("请输入正确的日期范围，例如 2026-12-01", color = MaterialTheme.colorScheme.error)
-            TextButton({ value = value.resetConditions(); error = false }) { Text("重置条件") }
-        }
-    }, dismissButton = { TextButton(cancel) { Text("取消") } }, confirmButton = {
+    SocialSheet("筛选信息", cancel, actions = {
+        FilledTonalButton({ value = value.resetConditions(); error = false }, Modifier.weight(1f).mintPress()) { Text("重置条件") }
         Button({
             error = runCatching {
                 val start = value.from.takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) }
@@ -441,30 +404,53 @@ private fun Filters(model: CampusModel, current: FeedFilter, cancel: () -> Unit,
                 require(start == null || end == null || start <= end)
             }.isFailure
             if (!error) apply(value)
-        }) { Text("应用") }
-    })
+        }, Modifier.weight(1.5f).mintPress()) { Text("应用") }
+    }) {
+        if (current.site == "employment") {
+            Text("学历", fontWeight = FontWeight.SemiBold)
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (failed) Text("选项加载失败，可重新打开筛选或输入专业关键词。")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (degree in (listOf("") + degrees + value.degree).distinct()) {
+                    SocialChoice(degree.ifEmpty { "不限" }, value.degree == degree) { value = value.copy(degree = degree) }
+                }
+            }
+            OutlinedButton({ choosingMajor = true }, Modifier.fillMaxWidth(), enabled = !loading) {
+                Text("专业", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(12.dp))
+                Text(value.major.ifEmpty { "不限" }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Glyph(Art.ic_chevron_right, "选择专业", LocalContentColor.current)
+            }
+            Text("招聘未注明学历或专业时，该项按符合处理。", style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(value.publisher, { value = value.copy(publisher = it.take(128)) },
+            label = { Text(if (current.site == "today") "发布单位" else "招聘单位") }, singleLine = true)
+        OutlinedTextField(value.from, { value = value.copy(from = it.trim()) },
+            label = { Text("发布起始日期") }, placeholder = { Text("年-月-日") }, singleLine = true)
+        OutlinedTextField(value.to, { value = value.copy(to = it.trim()) },
+            label = { Text("发布结束日期") }, placeholder = { Text("年-月-日") }, singleLine = true)
+        if (error) Text("请输入正确的日期范围，例如 2026-12-01", color = MaterialTheme.colorScheme.error)
+    }
 }
 
 @Composable
 private fun MajorPicker(majors: List<String>, current: String, cancel: () -> Unit, select: (String) -> Unit) {
     var input by remember { mutableStateOf(current) }
     val keyword = input.trim()
-    AlertDialog(onDismissRequest = cancel, title = { Text("选择专业") }, text = {
-        Column {
-            OutlinedTextField(input, { input = it.take(128) }, label = { Text("专业名称或关键词") }, singleLine = true)
-            TextButton({ select("") }) { Text("不限专业") }
-            val matches = majors.filter { it.contains(keyword, ignoreCase = true) }
-            when {
-                matches.isEmpty() -> Text("暂无对应选项，可直接使用关键词。")
-                else -> LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                    items(matches) { name ->
-                        Text(name, Modifier.fillMaxWidth().clickable { select(name) }.padding(vertical = 14.dp),
-                            color = if (name == current) MaterialTheme.colorScheme.primary else LocalContentColor.current)
-                    }
+    SocialSheet("选择专业", cancel, actions = {
+        Button({ select(keyword) }, Modifier.fillMaxWidth().mintPress(), enabled = keyword.isNotEmpty()) { Text("使用关键词") }
+    }) {
+        OutlinedTextField(input, { input = it.take(128) }, label = { Text("专业名称或关键词") }, singleLine = true)
+        TextButton({ select("") }) { Text("不限专业") }
+        val matches = majors.filter { it.contains(keyword, ignoreCase = true) }
+        when {
+            matches.isEmpty() -> Text("暂无对应选项，可直接使用关键词。")
+            else -> LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                items(matches) { name ->
+                    Text(name, Modifier.fillMaxWidth().mintPress().clickable { select(name) }.padding(vertical = 14.dp),
+                        color = if (name == current) MaterialTheme.colorScheme.primary else LocalContentColor.current)
                 }
             }
         }
-    }, dismissButton = { TextButton(cancel) { Text("取消") } }, confirmButton = {
-        Button({ select(keyword) }, enabled = keyword.isNotEmpty()) { Text("使用关键词") }
-    })
+    }
 }

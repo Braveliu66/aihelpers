@@ -1,5 +1,6 @@
 package cn.youpu.campus
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,9 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDateTime
@@ -27,29 +25,28 @@ private val timeOnly = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
 internal fun AcademicPage(
-    section: String, data: JSONArray, hidden: Boolean,
+    section: String, data: JSONArray, gpa: JSONArray?, hidden: Boolean,
     onHide: (Boolean) -> Unit, onOpen: (String) -> Unit
 ) {
-    if (section !in listOf("hub", "profile") && data.length() == 0) return
+    if (section !in listOf("hub", "profile", "scores") && data.length() == 0) return
     key(section) {
         when (section) {
             "hub" -> Hub(onOpen)
             "exams" -> Exams(data)
-            "scores" -> Scores(data, hidden, onHide, onOpen)
+            "scores" -> Scores(data, gpa, hidden, onHide, onOpen)
             "profile" -> Profile(data.optJSONObject(0)?.optJSONObject("data"))
-            "gpa" -> Gpa(data, hidden, onHide)
+            "gpa" -> Gpa(data, hidden)
             "progress" -> Progress(data)
-            "cet", "innovation" -> Credits(section, data, hidden, onHide)
+            "cet", "innovation" -> Credits(section, data, hidden)
         }
     }
 }
 
 @Composable
-private fun Sheet(onClick: (() -> Unit)? = null, body: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(18.dp))
+private fun Sheet(body: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(22.dp))
         .background(MaterialTheme.colorScheme.surface)
-        .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
-        .padding(16.dp, 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp), content = body)
+        .padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = body)
 }
 
 @Composable
@@ -69,7 +66,7 @@ private fun Heading(title: String, end: String = "", score: Boolean = false) {
 }
 
 @Composable
-private fun Field(label: String, value: String?, score: Boolean = false) {
+internal fun AcademicField(label: String, value: String?, score: Boolean = false) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, Modifier.weight(0.42f), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value ?: "未提供", Modifier.weight(0.58f),
@@ -80,23 +77,16 @@ private fun Field(label: String, value: String?, score: Boolean = false) {
 
 @Composable
 private fun Choices(items: List<String>, selected: String, select: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items.forEach { item -> FilterChip(item == selected, { select(item) }, { Text(item) }) }
-    }
-}
-
-@Composable
-private fun Search(value: String, label: String, change: (String) -> Unit) {
-    OutlinedTextField(value, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
-        shape = RoundedCornerShape(16.dp),
-        trailingIcon = if (value.isEmpty()) null else { { TextButton({ change("") }) { Text("清空") } } })
-}
-
-@Composable
-private fun Privacy(hidden: Boolean, hide: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("隐藏成绩与排名", Modifier.weight(1f))
-        Switch(hidden, hide)
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items.forEach { item ->
+            val active = item == selected
+            val background by animateColorAsState(if (active) colors.primaryContainer else colors.surface)
+            Text(item, Modifier.clip(RoundedCornerShape(18.dp)).background(background).mintPress()
+                .clickable { select(item) }.padding(horizontal = 13.dp, vertical = 11.dp),
+                style = MaterialTheme.typography.labelLarge, color = if (active) colors.primary else colors.onSurfaceVariant,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+        }
     }
 }
 
@@ -120,74 +110,50 @@ private fun Exams(rows: JSONArray) {
     (if (selected == 2) list.reversed() else list).forEach { entry ->
         val d = entry.data
         Sheet {
-            Heading(d.optString("课程名称"), entry.countdown(now))
-            Caption(d.valueOfField("type") ?: d.valueOfField("考试时间段") ?: "类型未提供")
-            Text(if (selected == 1) entry.raw ?: "时间待定"
-                else "${entry.start?.format(shortDate)} – ${entry.end?.format(timeOnly)}",
-                color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
-            Text("${d.valueOfField("考试地点") ?: "考场待定"}   ·   座位 ${d.valueOfField("座位号") ?: "待定"}")
-        }
-    }
-}
-
-
-@Composable
-private fun Scores(data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit, open: (String) -> Unit) {
-    val scores = remember(data) { scoreEntries(data) }
-    val terms = remember(scores) { scores.map { it.term }.distinct() }
-    var selected by remember(terms) { mutableStateOf(terms.firstOrNull()) }
-    var search by remember { mutableStateOf("") }
-    var examOnly by remember { mutableStateOf(false) }
-    val visible = scores.filter { it.matches(selected, search, examOnly) }
-    var limit by remember(selected, search, examOnly) { mutableIntStateOf(20) }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
-        TextButton({ open("gpa") }) { Text("学分绩与排名") }
-        TextButton({ open("cet") }) { Text("四六级") }
-        TextButton({ open("progress") }) { Text("学习进度") }
-    }
-    Privacy(hidden, hide)
-    if (terms.isEmpty()) {
-        Caption("暂无已核实的成绩")
-        return
-    }
-    Choices(listOf("全部学期") + terms, selected ?: "全部学期") { selected = it.takeIf { it in terms } }
-    Search(search, "按课程名称查询") { search = it }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Caption("共 ${visible.size} 条记录")
-        Spacer(Modifier.weight(1f))
-        FilterChip(examOnly, { examOnly = !examOnly }, { Text("仅看考试课") })
-    }
-    if (visible.isEmpty()) Caption("没有符合条件的课程")
-    visible.take(limit).forEach { score ->
-        val c = score.course
-        val mark = c.valueOfField("最终成绩") ?: c.valueOfField("成绩") ?: c.valueOfField("总成绩")
-        var expanded by remember(score) { mutableStateOf(false) }
-        Sheet({ expanded = !expanded }) {
-            Heading(score.name, if (hidden) "•••" else mark ?: "待公布", score = !hidden && mark != null)
-            Caption(listOfNotNull(score.term, score.kind, c.valueOfField("补考重修标记"),
-                c.valueOfField("学生成绩类别")).distinct().joinToString(" · "))
-            Caption("${c.valueOfField("学分") ?: "—"} 学分　考试课：${score.flag}　${if (expanded) "收起" else "查看详情"}")
-            if (expanded) {
-                HorizontalDivider()
-                val marks = listOf("成绩", "总成绩", "最终成绩", "成绩备注")
-                (listOf("开课院系", "课程性质", "课程类别", "参与学分绩") + marks + "成绩提交时间").forEach { label ->
-                    c.valueOfField(label)?.let {
-                        Field(label, if (hidden && label in marks) "•••" else it,
-                            score = !hidden && label in marks && label != "成绩备注")
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AcademicIcon(R.drawable.mint_book_open_check, if (selected == 0) 3 else selected)
+                Column(Modifier.weight(1f)) {
+                    Heading(d.optString("课程名称"), entry.countdown(now))
+                    Caption(d.valueOfField("type") ?: d.valueOfField("考试时间段") ?: "类型未提供")
                 }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Glyph(R.drawable.mint_clock_3, size = 17)
+                Text(if (selected == 1) entry.raw ?: "时间待定"
+                    else "${entry.start?.format(shortDate)} – ${entry.end?.format(timeOnly)}", fontWeight = FontWeight.Medium)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Glyph(R.drawable.mint_map_pin, size = 17)
+                Text("${d.valueOfField("考试地点") ?: "考场待定"}   ·   座位 ${d.valueOfField("座位号") ?: "待定"}")
             }
         }
     }
-    if (visible.size > limit) TextButton({ limit += 20 }) { Text("查看更多成绩") }
 }
+
 
 @Composable
 private fun Hub(open: (String) -> Unit) {
-    listOf("exams" to "考试安排", "rooms" to "空闲教室", "scores" to "查成绩", "schedule" to "课程表",
-        "gpa" to "学分绩与排名", "progress" to "学习进度", "cet" to "四六级成绩",
-        "innovation" to "创新学分", "profile" to "个人信息").forEach { (id, label) ->
-        Sheet({ open(id) }) { Heading(label, "查看  ›") }
+    val entries = listOf("schedule" to R.drawable.mint_calendar_days, "scores" to R.drawable.mint_chart_spline,
+        "exams" to R.drawable.mint_book_open_check, "rooms" to R.drawable.mint_map_pin,
+        "gpa" to R.drawable.mint_chart_spline, "progress" to R.drawable.mint_graduation_cap,
+        "cet" to R.drawable.mint_book_open, "innovation" to R.drawable.mint_graduation_cap,
+        "profile" to R.drawable.mint_user_round)
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.clip(RoundedCornerShape(22.dp)).background(colors.surface)) {
+        entries.forEachIndexed { i, (id, icon) ->
+            if (i > 0) HorizontalDivider(Modifier.padding(start = 68.dp), color = colors.onSurface.copy(alpha = .07f))
+            Row(Modifier.fillMaxWidth().mintPress().clickable { open(id) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AcademicIcon(icon, i)
+                Text(when (id) {
+                    "gpa" -> "学分绩与排名"
+                    "cet" -> "四六级成绩"
+                    else -> schoolTitles.getValue(id)
+                }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Glyph(R.drawable.mint_chevron_right, tint = colors.onSurfaceVariant, size = 16)
+            }
+        }
     }
 }
 
@@ -195,7 +161,7 @@ private fun Hub(open: (String) -> Unit) {
 private fun Profile(data: JSONObject?) {
     Sheet {
         listOf("姓名", "学号", "性别", "学院", "专业", "班级", "年级", "学校", "校区").forEach { label ->
-            Field(label, data?.valueOfField(label))
+            AcademicField(label, data?.valueOfField(label))
         }
     }
     Caption("仅供本人查看。")
@@ -221,20 +187,19 @@ private fun Progress(data: JSONArray) {
             Heading(title ?: "学习进度 · $selected")
             val fields = listOf("是否必修", "要求门数", "已完成门数", "未完成门数", "要求学分", "已完成学分",
                 "未完成学分", "已完成门数|要求门数", "已完成学分|要求学分", "已完成模块数|要求模块数", "模块是否通过")
-            fields.forEach { field -> row.valueOfField(field)?.let { Field(field.replace("|"," / "), it) } }
+            fields.forEach { field -> row.valueOfField(field)?.let { AcademicField(field.replace("|"," / "), it) } }
         }
     }
 }
 
 @Composable
-private fun Credits(section: String, data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit) {
+private fun Credits(section: String, data: JSONArray, hidden: Boolean) {
     val rows = remember(data) { data.objects().mapNotNull { it.optJSONObject("data") } }
     if (rows.isEmpty()) {
         Caption("暂无已核实的记录")
         return
     }
     if (section == "cet") {
-        Privacy(hidden, hide)
         rows.sortedByDescending { it.optString("date") }.forEach { row ->
             Sheet {
                 Heading(row.optString("level"), if (hidden) "•••" else row.valueOfField("score") ?: "未公布",
@@ -254,7 +219,7 @@ private fun Credits(section: String, data: JSONArray, hidden: Boolean, hide: (Bo
                     d.valueOfField("学分")?.let { "$it 学分" }.orEmpty())
                 listOf("学年学期","年度","类别","类别名称","项目类型","成立时间","发表时间","出版年份","发表年份",
                     "结题状态","审核状态").forEach { label ->
-                    d.valueOfField(label)?.let { Field(label, it) }
+                    d.valueOfField(label)?.let { AcademicField(label, it) }
                 }
             }
         }
@@ -262,8 +227,7 @@ private fun Credits(section: String, data: JSONArray, hidden: Boolean, hide: (Bo
 }
 
 @Composable
-private fun Gpa(data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit) {
-    Privacy(hidden, hide)
+private fun Gpa(data: JSONArray, hidden: Boolean) {
     val labels = listOf("累计", "累计历史", "分学期", "分学年", "课程明细")
     var selected by remember { mutableStateOf(labels.first()) }
     Choices(labels, selected) { selected = it }
@@ -283,7 +247,7 @@ private fun Gpa(data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit) {
             Sheet {
                 Heading(snapshot.checked,snapshot.data.valueOfField("average_text")
                     ?: snapshot.data.valueOfField("average") ?: "未提供",score = true)
-                Field("专业排名",schoolRank(snapshot.data))
+                AcademicField("专业排名",schoolRank(snapshot.data))
             }
         }
         return
@@ -302,8 +266,8 @@ private fun Gpa(data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit) {
             Sheet {
                 Heading(row.optString("name"), if (hidden) "•••" else row.optString("score"), score = !hidden)
                 Caption(listOf("term", "nature", "category").mapNotNull { row.valueOfField(it) }.joinToString(" · "))
-                Field("学分", row.valueOfField("credits"))
-                Field("学分绩", if (hidden) "•••" else row.valueOfField("points"))
+                AcademicField("学分", row.valueOfField("credits"))
+                AcademicField("学分绩", if (hidden) "•••" else row.valueOfField("points"))
             }
         }
         return
@@ -311,18 +275,10 @@ private fun Gpa(data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit) {
     if (group == "semester" && !hidden && rows.size > 1) {
         Sheet {
             Heading("学期趋势")
-            val terms = rows.reversed()
-            val averages = trendPoints(terms, false)
-            val ranks = trendPoints(terms, true)
-            val scroll = rememberScrollState()
-            val measurer = rememberTextMeasurer()
-            val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-            val labels = (averages + ranks).flatMap { listOf(it.term, it.label) }
-            val step = with(LocalDensity.current) {
-                (labels.maxOfOrNull { measurer.measure(it, style).size.width } ?: 0).toDp() + 14.dp
-            }
-            Trend(averages, false, scroll, step)
-            Trend(ranks, true, scroll, step)
+            Caption("平均学分绩")
+            AcademicTrend(trendPoints(rows.reversed(), false), false)
+            Caption("专业排名 · 越高越靠前")
+            AcademicTrend(trendPoints(rows.reversed(), true), true)
             Caption("${rows.last().optString("from")} → ${rows.first().optString("from")}，缺失学期不补零。")
         }
     }
@@ -330,53 +286,13 @@ private fun Gpa(data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit) {
         Sheet {
             val title = listOfNotNull(row.valueOfField("from"), row.valueOfField("to")).distinct().joinToString(" – ")
             Heading(title.ifBlank { "累计学分绩" }, if (hidden) "•••" else row.optString("average_text"), score = !hidden)
-            Field("专业排名", if (hidden) "•••" else schoolRank(row))
+            AcademicField("专业排名", if (hidden) "•••" else schoolRank(row))
             if (!hidden) {
-                Field("考试课学分绩之和", row.valueOfField("exam_points"))
-                Field("考试课学分数之和", row.valueOfField("exam_credits"))
-                Field("考查课未通过学分", row.valueOfField("failed_non_exam_credits"))
-                Field("计算学期数", row.valueOfField("calculated_terms"))
+                AcademicField("考试课学分绩之和", row.valueOfField("exam_points"))
+                AcademicField("考试课学分数之和", row.valueOfField("exam_credits"))
+                AcademicField("考查课未通过学分", row.valueOfField("failed_non_exam_credits"))
+                AcademicField("计算学期数", row.valueOfField("calculated_terms"))
                 if (!row.optBoolean("totalsScopeVerified", true)) Caption("合计项按校方原值展示，统计范围待核实。")
-            }
-        }
-    }
-}
-
-@Composable
-private fun Trend(values: List<TrendPoint>, rank: Boolean, scroll: ScrollState, step: androidx.compose.ui.unit.Dp) {
-    if (values.isEmpty()) return
-    val high = values.maxOf { it.value }
-    val low = values.minOf { it.value }
-    val levels = values.map {
-        val fraction = if (high == low) .5 else (it.value - low) / (high - low)
-        (if (rank) fraction else 1 - fraction).toFloat()
-    }
-    val color = if (rank) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-    Caption(if (rank) "专业排名 · 越高越靠前" else "平均学分绩")
-    val textStyle = MaterialTheme.typography.labelLarge
-    val labelSpace = with(LocalDensity.current) { textStyle.lineHeight.toDp() + 10.dp }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val column = maxOf(step, maxWidth / values.size)
-        Box(Modifier.horizontalScroll(scroll)) {
-            Canvas(Modifier.width(column * values.size).padding(top = labelSpace).height(64.dp)) {
-                val points = levels.mapIndexed { i, y -> Offset((i + .5f) * column.toPx(), y * size.height) }
-                points.forEachIndexed { i, point ->
-                    if (i > 0 && termOrder(values[i].term) == termOrder(values[i - 1].term) + 1)
-                        drawLine(color, points[i - 1], point, 2.dp.toPx())
-                    drawCircle(color, 3.5.dp.toPx(), point)
-                }
-            }
-            Row {
-                values.forEachIndexed { i, point ->
-                    Column(Modifier.width(column), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.height(labelSpace + 74.dp)) {
-                            Text(point.label, Modifier.offset(y = 64.dp * levels[i])
-                                .background(MaterialTheme.colorScheme.surface).padding(horizontal = 2.dp),
-                                color = color, style = textStyle, fontWeight = FontWeight.Bold)
-                        }
-                        Text(point.term, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
             }
         }
     }

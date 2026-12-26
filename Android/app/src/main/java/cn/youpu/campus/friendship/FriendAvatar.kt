@@ -7,6 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.OutlinedButton
@@ -59,7 +62,7 @@ internal fun FriendPhotoPicker(vm: FriendshipViewModel, avatar: String, change: 
         }
     }
     OutlinedButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
-        Modifier.fillMaxWidth(), enabled = !vm.busy) {
+        Modifier.fillMaxWidth().mintPress(), enabled = !vm.busy) {
         Text(if (avatar.startsWith(jpegPrefix)) "更换相册头像" else "从相册选择头像")
     }
     FriendHint("照片将居中裁剪。保存时只上传头像缩略图，审核通过后对方才能看到。选回内置头像并保存即可移除照片。")
@@ -70,7 +73,9 @@ internal fun FriendAvatar(avatar: String) {
     val photo = remember(avatar) {
         friendPhotoPayload(avatar)?.let { runCatching { decodeSharePhoto(it, true).asImageBitmap() }.getOrNull() }
     }
-    val modifier = Modifier.padding(end = 12.dp)
-    if (photo != null) Image(photo, "自定义头像", modifier.size(52.dp).clip(CircleShape))
-    else Text(friendIcon(avatar), fontSize = 36.sp, modifier = modifier)
+    Box(Modifier.padding(end = 12.dp).size(54.dp).clip(CircleShape)
+        .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+        if (photo != null) Image(photo, "自定义头像", Modifier.fillMaxSize())
+        else Text(friendIcon(avatar), fontSize = 29.sp)
+    }
 }

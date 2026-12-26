@@ -14,6 +14,8 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.delay
@@ -36,15 +38,15 @@ internal fun CoastDial(t: FocusTimer, now: Moment, visible: Boolean, achievement
     }
     val sky by animateColorAsState(when {
         dark && rest -> Color(0xFF143F52)
-        dark -> Color(0xFF154244)
+        dark -> Color(0xFF103D40)
         rest -> Color(0xFFA9DAE5)
-        else -> Color(0xFFB5DFD2)
+        else -> Color(0xFFB4EADB)
     }, tween(800))
     val horizon by animateColorAsState(when {
         dark && rest -> Color(0xFF37616D)
-        dark -> Color(0xFF876453)
+        dark -> Color(0xFF715152)
         rest -> Color(0xFFE2F8F4)
-        else -> Color(0xFFFFE5BD)
+        else -> Color(0xFFFFEBC8)
     }, tween(800))
     val ink = MaterialTheme.colorScheme.onSurface
     val top = MaterialTheme.colorScheme.background
@@ -59,7 +61,7 @@ internal fun CoastDial(t: FocusTimer, now: Moment, visible: Boolean, achievement
             message = ""
         }
     }
-    BoxWithConstraints(modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(32.dp))) {
+    BoxWithConstraints(modifier.padding(horizontal = 18.dp, vertical = 4.dp).clip(RoundedCornerShape(28.dp))) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -67,6 +69,13 @@ internal fun CoastDial(t: FocusTimer, now: Moment, visible: Boolean, achievement
             val time = wake.floatValue
             val sunColor = Color(0xFFFFB25D)
             drawRect(Brush.verticalGradient(0f to sky, .69f to horizon, 1f to top))
+            if (dark) {
+                for (i in 1..22) {
+                    val star = Offset(w * ((i * 37) % 100) / 100f, h * (.02f + (i * 17 % 19) * .008f))
+                    drawCircle(Color.White.copy(alpha = .45f + .2f * sin(time + i)),
+                        (if (i % 7 == 0) 1.2.dp else .65.dp).toPx(), star)
+                }
+            }
             val rx = w * .423f
             val ry = h * .565f
             val center = Offset(w / 2, sea)
@@ -140,9 +149,17 @@ internal fun CoastDial(t: FocusTimer, now: Moment, visible: Boolean, achievement
                 Status.WAIT -> "下一段 · " + t.phase.title
                 Status.RUN -> t.phase.title + "中"
             }, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
-            AnimatedContent(digits, transitionSpec = { fadeIn(tween(190)) togetherWith fadeOut(tween(125)) }) {
-                Text(it, fontSize = font, lineHeight = font * 1.18f, fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold, letterSpacing = (-2).sp, color = ink, maxLines = 1)
+            Row(Modifier.clearAndSetSemantics { contentDescription = digits }) {
+                for (digit in digits) {
+                    AnimatedContent(digit, transitionSpec = {
+                        (slideInVertically(tween(230)) { -it / 3 } + fadeIn(tween(200))) togetherWith
+                            (slideOutVertically(tween(175)) { it / 3 } + fadeOut(tween(140)))
+                    }, label = "倒计时") {
+                        Text(it.toString(), fontSize = font, lineHeight = font * 1.15f,
+                            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                            color = ink, maxLines = 1)
+                    }
+                }
             }
             Text(if (message.isNotEmpty()) message else if (t.status == Status.PAUSE) "休息一下，随时继续"
                 else "预计 " + timeText(now.wall + left) + " 结束", fontSize = 14.sp, color = ink)

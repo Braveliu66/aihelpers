@@ -1,13 +1,12 @@
 package cn.youpu.campus
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -16,53 +15,44 @@ import java.time.LocalDate
 @Composable
 internal fun AgentHub(s: AssistantSession, back: () -> Unit, page: (String) -> Unit,
     library: (LibraryRequest) -> Unit, lookup: (CampusSource) -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton(back) { Text("返回") }
-            Text("我的 AI 伙伴",fontSize=21.sp,fontWeight=FontWeight.Bold)
+    AgentPage("奶蛙助手",back) {
+        if (s.guest) AgentCaption("体验模式 · 退出后清除本次内容")
+        AgentGroup {
+            HubEntry("目标与规划",R.drawable.mint_target) { page("goals") }
+            HubEntry("拟定计划",R.drawable.mint_calendar_days) { page("planner") }
+            if (!s.guest) HubEntry("主动分析与关注",R.drawable.mint_bell) { page("insights") }
         }
-        Surface(shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.secondaryContainer) {
-            Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("从一个目标开始",fontSize=19.sp,fontWeight=FontWeight.Bold)
-                    Text("整理学习方法，分几步安排待办。",fontSize=14.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Button({ page("goals") }) { Text("目标与规划") }
-                }
-                Image(painterResource(R.drawable.frog),null,Modifier.size(72.dp))
+        AgentGroup {
+            HubEntry("我的记忆",R.drawable.mint_bookmark) { library(LibraryRequest("memory")) }
+            HubEntry("技能库",R.drawable.mint_sparkles) { library(LibraryRequest()) }
+            HubEntry("查找对话",R.drawable.mint_search) { library(LibraryRequest("history")) }
+        }
+        AgentGroup {
+            HubEntry("模型与 API",R.drawable.mint_settings) { page("settings") }
+            HubEntry("模型与费用",R.drawable.mint_chart_column) { page("costs") }
+        }
+        Text("本机查询",fontWeight = FontWeight.SemiBold,fontSize = 18.sp)
+        AgentCaption("不调用模型。缺少缓存时，部分查询需要连接问小懂。")
+        AgentGroup {
+            ToolRegistry.sources.forEach { source ->
+                HubEntry(source.label,detail = ToolRegistry.describe(source)) { lookup(source) }
             }
         }
-        if (s.guest) Text("体验模式 · 退出后清除本次内容",color=MaterialTheme.colorScheme.primary)
-        fun open(name: String) {
-            when(name) {
-                "技能库" -> library(LibraryRequest())
-                "我的记忆" -> library(LibraryRequest("memory"))
-                "查找对话" -> library(LibraryRequest("history"))
-                "拟定计划" -> page("planner")
-                "管理关注" -> page("insights")
-                "模型与费用" -> page("costs")
-                else -> page("settings")
-            }
+    }
+}
+
+@Composable
+private fun HubEntry(title: String, icon: Int? = null, detail: String = "", open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).mintPress().clickable(onClick = open).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (icon != null) Box(Modifier.size(34.dp).background(colors.primaryContainer,RoundedCornerShape(11.dp)),
+            contentAlignment = Alignment.Center) { Glyph(icon,size = 18) }
+        Column(Modifier.weight(1f)) {
+            Text(title,fontWeight = FontWeight.Medium)
+            if (detail.isNotEmpty()) AgentCaption(detail)
         }
-        for (pair in listOf(listOf("技能库","我的记忆"),listOf("查找对话","拟定计划"),
-                listOf("模型与费用","模型与 API"))) {
-            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                pair.forEach { label -> OutlinedButton({ open(label) },Modifier.weight(1f)) { Text(label) } }
-            }
-        }
-        if (!s.guest) FilledTonalButton({ open("管理关注") },Modifier.fillMaxWidth()) { Text("主动分析与关注") }
-        Text("本机查询",fontWeight=FontWeight.Bold,fontSize=18.sp)
-        Text("不调用模型。缺少缓存时，部分查询需要连接问小懂。",fontSize=13.sp)
-        ToolRegistry.sources.forEach { source ->
-            OutlinedCard(onClick={ lookup(source) },modifier=Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
-                    Text(source.label,fontWeight=FontWeight.SemiBold)
-                    Text(ToolRegistry.describe(source),fontSize=13.sp)
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
+        Glyph(R.drawable.mint_chevron_right,tint = colors.onSurfaceVariant,size = 16)
     }
 }
 
@@ -76,7 +66,6 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
     fun valid() = (s.guest || journal.owner == model.reader) && date == LocalDate.now(beijing) &&
         (revision < 0 || model.academicRevision == revision) && version == journal.version
     fun exit() { if (!s.busy) { s.proposal = null; back() } }
-    BackHandler { exit() }
     if (proposal != null) {
         AgentPlanDraft(journal,proposal,::exit,::valid)
         return
@@ -95,13 +84,8 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
             links = journal.read { goalTasks(current.id).filter { it.finished == null }.take(20) }
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton(::exit,enabled=!s.busy) { Text("返回") }
-            Text("拟定计划",fontWeight=FontWeight.Bold,fontSize=21.sp)
-        }
-        Text("可以直接编辑待办，或请模型拆成几步。应用前逐条确认。")
+    AgentPage("拟定计划",::exit) {
+        AgentCaption("自己编辑待办，或请模型拆成几步。应用前逐条确认。")
         OutlinedTextField(text,{ text=it },Modifier.fillMaxWidth(),label={ Text("想完成的事与参考资料") },minLines=3,enabled=!s.busy)
         if (goals.isNotEmpty()) {
             Text("关联目标 · 可选",fontWeight=FontWeight.Bold)
@@ -122,14 +106,14 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
         val material = listOfNotNull(text.trim(),goal?.let { "目标：${it.title}  ${it.standard}" },
             links.takeIf { include && it.isNotEmpty() }?.joinToString("\n",prefix="已有待办（避免重复）\n") { "${it.date} ${it.title}" }).joinToString("\n")
         val ready = valid() && !s.busy && text.isNotBlank()
-        OutlinedButton({ s.proposal = listOf(PlanItem(text.lineSequence().first().take(100),today,goalId=goal?.id)) },
+        FilledTonalButton({ s.proposal = listOf(PlanItem(text.lineSequence().first().take(100),today,goalId=goal?.id)) },
             Modifier.fillMaxWidth(),enabled=ready) { Text("本机编辑草案") }
         if (!valid()) Text("资料或日期已变化，请返回重新核对。",color=MaterialTheme.colorScheme.error)
         if (api != null) {
-            Text("发送预览",fontWeight=FontWeight.Bold)
-            Text("${api.endpoint}\n${api.model} · 仅本次，可能计费。不带历史、不开启搜索。")
-            Surface(color=MaterialTheme.colorScheme.surfaceContainer,shape=MaterialTheme.shapes.large) {
-                Text(material,Modifier.fillMaxWidth().padding(14.dp))
+            AgentGroup {
+                Text("发送预览",fontWeight=FontWeight.Bold)
+                AgentCaption("${api.endpoint}\n${api.model} · 仅本次，可能计费。不带历史、不开启搜索。")
+                if (material.isNotBlank()) Text(material)
             }
             Button({ if (valid()) s.plan(material,goal?.id) },Modifier.fillMaxWidth(),enabled=ready) {
                 Text(if (s.busy) "正在生成…" else "确认发送并生成草案")

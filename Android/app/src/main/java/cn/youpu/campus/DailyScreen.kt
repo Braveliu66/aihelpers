@@ -28,7 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,7 +44,7 @@ internal fun DailyCard(state: DailyState, open: () -> Unit) {
     if (!status.showCard(state.device.pending)) return
     val report = state.report?.takeIf { it.date == status.date }
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface)
+    Column(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(20.dp)).background(colors.surface)
         .clickable(onClick = open).padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Glyph(Art.ic_notebook_pen, size = 18)
@@ -110,14 +111,16 @@ private fun DailyOptions(state: DailyState) {
 private fun Story(item: DailyItem, saved: Boolean, enabled: Boolean, toggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
-    Surface(onClick = { expanded = !expanded }, shape = RoundedCornerShape(18.dp),
-        color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+    val rotation by animateFloatAsState(if (expanded) -90f else 90f, label = "展开日报")
+    Surface(onClick = { expanded = !expanded }, shape = RoundedCornerShape(20.dp),
+        color = colors.surface, modifier = Modifier.fillMaxWidth().mintPress()) {
         Column(Modifier.animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (item.withdrawn) "原内容已撤回" else item.title, Modifier.weight(1f),
                     fontSize = 17.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
-                Box(Modifier.rotate(if (expanded) -90f else 90f)) {
-                    Glyph(Art.ic_chevron_right, if (expanded) "收起" else "展开", colors.primary, 17)
+                Box(Modifier.size(28.dp).background(if (expanded) colors.primaryContainer else colors.background, CircleShape)
+                    .rotate(rotation), contentAlignment = Alignment.Center) {
+                    Glyph(Art.mint_chevron_right, if (expanded) "收起" else "展开", colors.primary, 16)
                 }
             }
             if (expanded) {
@@ -131,8 +134,9 @@ private fun Story(item: DailyItem, saved: Boolean, enabled: Boolean, toggle: () 
                         LinkButton("原文", item.original)
                     }
                     Spacer(Modifier.weight(1f))
-                    if (item.id.isNotEmpty()) TextButton(toggle, enabled = enabled) {
-                        Text(if (saved) "★ 取消收藏" else "☆ 收藏", fontSize = 15.sp)
+                    if (item.id.isNotEmpty()) TextButton(toggle, Modifier.mintPress(), enabled = enabled) {
+                        Glyph(Art.mint_star, tint = if (saved) colors.primary else colors.onSurfaceVariant, size = 17)
+                        Text(if (saved) " 取消收藏" else " 收藏", fontSize = 14.sp)
                     }
                 }
             }
@@ -147,7 +151,7 @@ private fun Stories(state: DailyState, entries: List<DailyItem>, saved: Boolean)
     val favorites = state.favorites
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (saved && favorites?.isEmpty() == true) item { Text("展开日报中的资讯，点「☆ 收藏」即可在这里回看。") }
+        if (saved && favorites?.isEmpty() == true) item { Text("展开日报中的资讯，点「收藏」即可在这里回看。") }
         if (!saved && report != null && entries.isEmpty()) item { Text("本栏今天暂无资讯") }
         items(entries, key = { it.id }) { item ->
             val collected = saved || favorites?.any { it.id == item.id } == true
@@ -159,7 +163,7 @@ private fun Stories(state: DailyState, entries: List<DailyItem>, saved: Boolean)
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 if (report != null) {
                     val finished = maxOf(state.status?.readDate.orEmpty(), state.device.pending) >= report.date
-                    Button({ scope.launch { state.finish(report.date) } }, Modifier.fillMaxWidth(),
+                    Button({ scope.launch { state.finish(report.date) } }, Modifier.fillMaxWidth().mintPress(),
                         enabled = !finished && !state.busy) { Text(if (finished) "已看完" else "看完") }
                     if (!finished) Text("标记整期看完，隐藏首页卡片", fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -188,31 +192,36 @@ internal fun DailyScreen(state: DailyState, close: () -> Unit) {
     val pager = rememberPagerState(pageCount = { tabs.size })
     fun back() { if (saved) saved = false else close() }
     BackHandler { back() }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to springYellow(), .32f to colors.background))
-        .safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally) {
         val width = Modifier.widthIn(max = 640.dp).fillMaxWidth()
-        Row(width.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(::back) { Box(Modifier.rotate(180f)) { Glyph(Art.ic_chevron_right, "返回") } }
-            Column(Modifier.weight(1f)) {
-                Text(if (saved) "我的收藏" else "AI 日报", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                if (!saved) Text(report?.date ?: "每天 08:30", fontSize = 12.sp, color = colors.onSurfaceVariant)
-            }
-            if (!saved) {
-                TextButton({ options = true }, enabled = state.status != null) {
-                    Text(if (state.status?.subscribed == true) "已订阅" else "订阅")
+        Box(width) {
+            MintTopBar(if (saved) "我的收藏" else "AI 日报", ::back) {
+                if (!saved) {
+                    IconButton({ options = true }, Modifier.mintPress(), enabled = state.status != null) {
+                        Glyph(Art.ic_bell, if (state.status?.subscribed == true) "已订阅" else "订阅",
+                            if (state.status?.subscribed == true) colors.primary else LocalContentColor.current, 19)
+                    }
+                    IconButton({ saved = true }, Modifier.mintPress()) {
+                        Glyph(Art.mint_bookmark, "我的收藏", colors.onSurface, 20)
+                    }
                 }
-                TextButton({ saved = true }) { Text("我的收藏") }
-            }
-            TextButton({ scope.launch { state.refresh(detail = true, home = false) } }, enabled = !state.busy) {
-                Text("刷新")
+                TextButton({ scope.launch { state.refresh(detail = true, home = false) } }, enabled = !state.busy) {
+                    Text("刷新")
+                }
             }
         }
         if (state.busy) LinearProgressIndicator(width)
         if (state.error.isNotEmpty()) Text(state.error, Modifier.padding(horizontal = 16.dp), color = colors.error)
         if (saved) {
-            Box(width.weight(1f)) { Stories(state, state.favorites.orEmpty(), true) }
+            Box(width.weight(1f).mintEnter("saved")) { Stories(state, state.favorites.orEmpty(), true) }
         } else {
-            Row(width, verticalAlignment = Alignment.CenterVertically) {
+            Row(width.padding(horizontal = 16.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(report?.date ?: "每天 08:30", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                if (state.status?.subscribed == true) Text("  ·  已订阅", color = colors.primary, fontSize = 13.sp)
+            }
+            Row(width.padding(horizontal = 12.dp).clip(CircleShape).background(colors.surface.copy(.9f)),
+                verticalAlignment = Alignment.CenterVertically) {
                 PrimaryScrollableTabRow(selectedTabIndex = pager.currentPage, modifier = Modifier.weight(1f),
                     edgePadding = 4.dp, containerColor = Color.Transparent, divider = {}) {
                     tabs.forEachIndexed { index, name ->
@@ -236,13 +245,12 @@ internal fun DailyScreen(state: DailyState, close: () -> Unit) {
             }
         }
     }
-    if (options) AlertDialog(onDismissRequest = { options = false }, title = { Text("日报订阅") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("AIHOT · 每天北京时间 08:30 更新")
-                DailyOptions(state)
-            }
-        }, confirmButton = { TextButton({ options = false }) { Text("完成") } })
+    if (options) SocialSheet("日报订阅", { options = false }, actions = {
+        Button({ options = false }, Modifier.fillMaxWidth().mintPress()) { Text("完成") }
+    }) {
+        Text("AIHOT · 每天北京时间 08:30 更新", color = colors.onSurfaceVariant)
+        DailyOptions(state)
+    }
     if (sorting) TabOrder("日报栏目排序", tabs, dailyTabs(null), { it }, { sorting = false }) { order ->
         val selected = tabs[pager.currentPage]
         preferences.edit().putString(device.owner, order.joinToString(",")).apply()

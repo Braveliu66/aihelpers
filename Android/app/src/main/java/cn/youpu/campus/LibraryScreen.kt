@@ -11,8 +11,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +28,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,20 +126,9 @@ internal class LibraryUi(val store: PersonalLibrary, val form: LibraryWorkspace,
 
 @Composable
 internal fun LibraryScreen(owner: String, canSync: Boolean, close: () -> Unit) {
-    val base = MaterialTheme.colorScheme
-    val palette = if (isSystemInDarkTheme()) base.copy(
-        primary = Color(0xFF91E2C8), onPrimary = Color(0xFF073F35), primaryContainer = Color(0xFF21483F),
-        background = Color(0xFF101B19), surface = Color(0xFF192825), surfaceVariant = Color(0xFF21332F),
-        onSurface = Color(0xFFE7F5F0), onSurfaceVariant = Color(0xFFB1C9C2), outlineVariant = Color(0xFF39524B)
-    ) else base.copy(
-        primary = Color(0xFF106C59), onPrimary = Color.White, primaryContainer = Color(0xFFDEF2E9),
-        background = Color(0xFFF5F9F7), surface = Color.White, surfaceVariant = Color(0xFFEDF4F1),
-        onSurface = Color(0xFF1C352F), onSurfaceVariant = Color(0xFF536D65), outlineVariant = Color(0xFFD8E6E0)
-    )
-    MaterialTheme(colorScheme = palette) {
-        Surface(Modifier.fillMaxSize(), color = palette.background, contentColor = palette.onSurface) {
-            LibraryContent(owner, canSync, close)
-        }
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.onSurface) {
+        LibraryContent(owner, canSync, close)
     }
 }
 
@@ -201,25 +187,26 @@ private fun LibraryContent(owner: String, canSync: Boolean, close: () -> Unit) {
         contentAlignment = Alignment.TopCenter) {
         val split = maxWidth >= 840.dp && !ui.settings && form.editing == null
         val selected = form.selected
-        Column(Modifier.widthIn(max = if (split) 1160.dp else 700.dp).fillMaxSize()
-            .padding(horizontal = 16.dp).padding(top = 6.dp)) {
+        Column(Modifier.widthIn(max = if (split) 1160.dp else 700.dp).fillMaxSize()) {
             if (ui.busy || ui.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (ui.error.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+            if (ui.error.isNotBlank()) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(ui.error, Modifier.weight(1f), color = colors.error)
                 TextButton({ ui.error = "" }) { Text("关闭") }
             }
             when {
                 form.editing != null -> KnowledgeEditor(ui, ::back)
-                ui.settings -> LibrarySync(ui, canSync, ::back)
-                else -> Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    if (split || selected == null) Column(Modifier.weight(1f)) {
+                ui.settings -> Column(Modifier.padding(horizontal = 16.dp).mintEnter("sync")) {
+                    LibrarySync(ui, canSync, ::back)
+                }
+                else -> Row {
+                    if (split || selected == null) Column(Modifier.weight(1f).mintEnter("library")) {
                         LibraryList(ui, scroll, ::back) {
                             try { picker.launch(arrayOf("*/*")) }
                             catch (_: ActivityNotFoundException) { ui.error = "未找到系统文件选择器" }
                         }
                     }
                     if (selected != null) key(selected.id) {
-                        Column(Modifier.weight(if (split) 1.2f else 1f)) {
+                        Column(Modifier.weight(if (split) 1.2f else 1f).mintEnter(selected.id)) {
                             KnowledgeReader(ui, selected, ::back) {
                                 form.exporting = it
                                 try { export.launch(it.fileName) }
@@ -265,11 +252,11 @@ private fun LibraryList(ui: LibraryUi, scroll: LazyListState, back: () -> Unit, 
         form.selected = null
         scroll.requestScrollToItem(0)
     }
-    MarketTop("个人知识库", back) {
-        TextButton({ focus.clearFocus(); ui.settings = true },
+    MintTopBar("个人知识库", back) {
+        TextButton({ focus.clearFocus(); ui.settings = true }, Modifier.mintPress(),
             colors = ButtonDefaults.textButtonColors(containerColor = colors.primaryContainer),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-            Glyph(if (status.enabled) Art.ic_cloud else Art.ic_database, size = 16)
+            Glyph(if (status.enabled) Art.mint_cloud else Art.mint_folder_open, size = 16)
             Text("  " + when {
                 !status.enabled -> "仅本机"
                 ui.syncing -> "同步中"
@@ -278,21 +265,16 @@ private fun LibraryList(ui: LibraryUi, scroll: LazyListState, back: () -> Unit, 
                 status.lastSync > 0 -> "已同步"
                 else -> "同步设置"
             }, fontSize = 13.sp)
-            Glyph(Art.ic_chevron_right, size = 15)
+            Glyph(Art.mint_chevron_right, size = 15)
         }
     }
-    OutlinedTextField(form.query, { choose(filter, it.take(200)) }, Modifier.fillMaxWidth().padding(top = 8.dp),
-        shape = RoundedCornerShape(15.dp), placeholder = { Text("搜索标题、标签或正文", fontSize = 15.sp) }, singleLine = true,
-        colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = colors.surface,
-            focusedContainerColor = colors.surface, unfocusedBorderColor = colors.outlineVariant),
-        leadingIcon = { Glyph(Art.ic_search) }, trailingIcon = {
-            if (form.query.isNotEmpty()) TextButton({ choose(filter, "") }) { Text("清空") }
-        }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }))
-    LazyColumn(Modifier.fillMaxSize(), scroll, contentPadding = PaddingValues(bottom = 24.dp),
+    Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        LibrarySearch(form.query, "搜索标题、标签或正文") { choose(filter, it.take(200)) }
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), scroll, contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)) {
         item {
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("file" to "导入文件", "link" to "存链接", "note" to "写笔记").forEach { (type, label) ->
                     Button({
                         focus.clearFocus()
@@ -300,13 +282,12 @@ private fun LibraryList(ui: LibraryUi, scroll: LazyListState, back: () -> Unit, 
                             form.selected = null
                             form.editing = KnowledgeItem(kind = type)
                         }
-                    }, Modifier.weight(1f), enabled = !ui.busy, contentPadding = PaddingValues(4.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = if (type == "file") null else BorderStroke(1.dp, colors.outlineVariant),
+                    }, Modifier.weight(1f).mintPress(), enabled = !ui.busy, contentPadding = PaddingValues(4.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (type == "file") colors.primary else colors.surface,
                             contentColor = if (type == "file") colors.onPrimary else colors.primary)) {
-                        if (type == "file") Glyph(Art.ic_plus, tint = colors.onPrimary, size = 16)
+                        if (type == "file") Glyph(Art.mint_plus, tint = colors.onPrimary, size = 16)
                         else LibrarySymbol(type, colors.primary, 16)
                         Spacer(Modifier.width(4.dp))
                         Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -315,25 +296,17 @@ private fun LibraryList(ui: LibraryUi, scroll: LazyListState, back: () -> Unit, 
             }
         }
         stickyHeader {
-            Row(Modifier.fillMaxWidth().background(colors.background).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(Modifier.fillMaxWidth().background(colors.background).padding(vertical = 4.dp)) {
                 val choices = if (status.conflicts == 0 && filter != "conflict") filters else
                     mapOf("conflict" to "待确认 ${status.conflicts}") + filters
-                choices.forEach { (key, name) ->
-                    val active = filter == key
-                    FilterChip(active, { choose(key) }, {
-                        Text(name, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                    }, shape = RoundedCornerShape(10.dp), border = null,
-                        colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant,
-                            selectedContainerColor = colors.primaryContainer, selectedLabelColor = colors.primary))
-                }
+                LibraryTabs(choices, filter) { choose(it) }
             }
         }
         val list = results
         if (list == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         else if (list.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(vertical = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (query.isNotEmpty()) Glyph(Art.ic_search, size = 36) else LibraryBooks()
+                if (query.isNotEmpty()) Glyph(Art.mint_search, size = 36) else LibraryBooks()
                 Text(when {
                     query.isNotEmpty() -> "没有找到相关资料"
                     filter == "all" -> "还没有资料"
@@ -368,7 +341,7 @@ private fun LibraryList(ui: LibraryUi, scroll: LazyListState, back: () -> Unit, 
 @Composable
 internal fun LibrarySymbol(kind: String, tint: Color, width: Int) {
     if (kind == "note") {
-        Glyph(Art.ic_notebook_pen, tint = tint, size = width)
+        Glyph(Art.mint_notebook_pen, tint = tint, size = width)
         return
     }
     Canvas(Modifier.size(width.dp)) {
@@ -414,7 +387,7 @@ private fun LibraryRow(item: KnowledgeItem, query: String, selected: Boolean, op
         "link" -> if (dark) Color(0xFF9BCAFF) else Color(0xFF316DB6)
         else -> colors.primary
     }
-    Surface(onClick = open, shape = RoundedCornerShape(15.dp),
+    Surface(onClick = open, modifier = Modifier.mintPress(), shape = RoundedCornerShape(18.dp),
         color = if (selected) colors.primaryContainer else colors.surface,
         border = if (selected) BorderStroke(1.dp, colors.primary) else null) {
         Row(Modifier.fillMaxWidth().padding(start = 13.dp, top = 13.dp, bottom = 13.dp),
@@ -448,10 +421,12 @@ private fun LibraryRow(item: KnowledgeItem, query: String, selected: Boolean, op
                 Text(label, color = if (item.conflict) colors.error else tint, style = MaterialTheme.typography.labelMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (!item.deleted && !item.conflict) IconButton(star) {
-                Glyph(Art.ic_heart, if (item.favorite) "取消收藏" else "收藏",
+            if (!item.deleted && !item.conflict) IconButton(star, Modifier.mintPress()) {
+                Glyph(Art.mint_heart, if (item.favorite) "取消收藏" else "收藏",
                     if (item.favorite) colors.error else colors.onSurfaceVariant.copy(alpha = .68f))
-            } else Glyph(Art.ic_chevron_right)
+            } else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Glyph(Art.mint_chevron_right, tint = colors.onSurfaceVariant, size = 16)
+            }
         }
     }
 }

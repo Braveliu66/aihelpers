@@ -52,47 +52,49 @@ internal fun AgentPlanScreen(journal: JournalSession, back: () -> Unit, initialT
         PlanHistory(journal) { history = false }
         return
     }
-    PlanPage("目标与规划",back) {
+    AgentPage("目标与规划",back) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ edit = fresh() }) { Text("新建目标") }
-            OutlinedButton({ history = true }) { Text("调整记录") }
+            Button({ edit = fresh() },Modifier.mintPress()) { Text("新建目标") }
+            FilledTonalButton({ history = true },Modifier.mintPress()) { Text("调整记录") }
         }
-        if (journal.owner == GUEST) Text("体验模式 · 退出后清除本次记录")
+        if (journal.owner == GUEST) AgentCaption("体验模式 · 退出后清除本次记录")
         if (goals == null) LinearProgressIndicator()
-        if (goals?.isEmpty() == true) Text("从一个目标开始，例如六级听力或实习申请。可以拆成子目标和阶段，关联已有待办。")
+        if (goals?.isEmpty() == true) AgentCaption("从一个目标开始，例如六级听力或实习申请。可以拆成子目标和阶段，关联已有待办。")
         val all = goals.orEmpty()
         for (goal in all) {
             val tasks = linked[goal.id].orEmpty()
             val parent = all.find { it.id == goal.parentId }
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (parent != null) Text(parent.title + if (goal.stage) " · 阶段" else " · 子目标",
-                        color = MaterialTheme.colorScheme.primary)
-                    Text(goal.title,fontWeight = FontWeight.Bold,fontSize = 19.sp)
-                    Text("${priorities[goal.priority-1]} · ${goal.status}  " +
-                        listOfNotNull(goal.start?.let { "$it 起" },goal.end?.let { "$it 止" }).joinToString(" "))
-                    if (goal.standard.isNotBlank()) Text("衡量标准 · ${goal.standard}")
-                    Text("结果 · ${goal.result.ifBlank { "未测" }}")
-                    Text("投入 · " + if (goal.minutes > 0) "${goal.minutes} 分钟" else "尚未记录")
-                    if (!goal.stage) {
-                        val stages = all.filter { it.parentId == goal.id && it.stage }
-                        if (stages.isNotEmpty()) Text("已完成阶段 · ${stages.count { it.status == "已完成" }} / ${stages.size}")
-                    }
-                    Text("关联待办 · " + if (tasks.isEmpty()) "暂无" else "已完成 ${tasks.count { it.finished != null }} / ${tasks.size}")
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton({ edit = goal }) { Text("编辑") }
-                        TextButton({ connect = goal }) { Text("关联待办") }
-                        TextButton({ draft = listOf(PlanItem("",today,goalId=goal.id)) }) { Text("新增待办") }
-                        if (!goal.stage) {
-                            TextButton({ edit = fresh(parent=goal.id) }) { Text("加子目标") }
-                            TextButton({ edit = fresh(parent=goal.id,stage=true) }) { Text("加阶段") }
-                        }
-                    }
-                    val active = tasks.filter { it.finished == null }
-                    if (active.isNotEmpty()) OutlinedButton({
-                        draft = active.map { PlanItem(it.title,maxOf(today,it.date),it) }
-                    }) { Text("调整未完成待办 · ${active.size} 条") }
+            AgentGroup {
+                if (parent != null) Text(parent.title + if (goal.stage) " · 阶段" else " · 子目标",
+                    color = MaterialTheme.colorScheme.primary)
+                Text(goal.title,fontWeight = FontWeight.Bold,fontSize = 19.sp)
+                Text("${priorities[goal.priority-1]} · ${goal.status}  " +
+                    listOfNotNull(goal.start?.let { "$it 起" },goal.end?.let { "$it 止" }).joinToString(" "))
+                if (goal.standard.isNotBlank()) Text("衡量标准 · ${goal.standard}")
+                if (goal.result.isNotBlank()) Text("结果 · ${goal.result}")
+                if (goal.minutes > 0) AgentCaption("投入 · ${goal.minutes} 分钟")
+                if (!goal.stage) {
+                    val stages = all.filter { it.parentId == goal.id && it.stage }
+                    if (stages.isNotEmpty()) Text("已完成阶段 · ${stages.count { it.status == "已完成" }} / ${stages.size}")
                 }
+                if (tasks.isNotEmpty()) {
+                    val finished = tasks.count { it.finished != null }
+                    AgentCaption("关联待办 · 已完成 $finished / ${tasks.size}")
+                    LinearProgressIndicator(progress = { finished.toFloat() / tasks.size },modifier = Modifier.fillMaxWidth())
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton({ edit = goal }) { Text("编辑") }
+                    TextButton({ connect = goal }) { Text("关联待办") }
+                    TextButton({ draft = listOf(PlanItem("",today,goalId=goal.id)) }) { Text("新增待办") }
+                    if (!goal.stage) {
+                        TextButton({ edit = fresh(parent=goal.id) }) { Text("加子目标") }
+                        TextButton({ edit = fresh(parent=goal.id,stage=true) }) { Text("加阶段") }
+                    }
+                }
+                val active = tasks.filter { it.finished == null }
+                if (active.isNotEmpty()) OutlinedButton({
+                    draft = active.map { PlanItem(it.title,maxOf(today,it.date),it) }
+                }) { Text("调整未完成待办 · ${active.size} 条") }
             }
         }
     }
@@ -103,7 +105,7 @@ private fun GoalEditor(journal: JournalSession, initial: AgentGoal, old: AgentGo
     var value by remember(initial) { mutableStateOf(initial) }
     var minutes by remember(initial) { mutableStateOf(initial.minutes.takeIf { it > 0 }?.toString().orEmpty()) }
     val kind = when { value.stage -> "阶段"; value.parentId != null -> "子目标"; else -> "目标" }
-    PlanPage((if (old == null) "新建" else "编辑") + kind,back) {
+    AgentPage((if (old == null) "新建" else "编辑") + kind,back) {
         OutlinedTextField(value.title,{ value = value.copy(title=it) },Modifier.fillMaxWidth(),label = { Text("${kind}名称") })
         OutlinedTextField(value.standard,{ value = value.copy(standard=it) },Modifier.fillMaxWidth(),label = { Text("衡量标准") })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -148,9 +150,9 @@ private fun GoalLinks(journal: JournalSession, goal: AgentGoal, current: List<Lo
             tasks = journal.read { (today(today) + upcoming(today) + finishedTasks()).distinctBy { it.id } }
         }
     }
-    PlanPage("关联待办",back) {
+    AgentPage("关联待办",back) {
         Text(goal.title,fontWeight = FontWeight.Bold)
-        Text("同一待办可以关联多个目标，完成状态共用。勾选后立即保存。")
+        AgentCaption("同一待办可以关联多个目标，完成状态共用。勾选后立即保存。")
         if (tasks?.isEmpty() == true) Text("还没有待办，可返回目标页新增。")
         val ids = current.map { it.id }.toSet()
         for (task in tasks.orEmpty().sortedByDescending { it.id in ids }) {
@@ -170,19 +172,17 @@ private fun PlanHistory(journal: JournalSession, back: () -> Unit) {
     LaunchedEffect(journal,journal.version) {
         journal.attempt { records = journal.read { planReceipts() } }
     }
-    PlanPage("调整记录",back) {
-        Text("最近 30 天可撤销的批次。任务有后续改动时会保留现状。")
+    AgentPage("调整记录",back) {
+        AgentCaption("最近 30 天可撤销的批次。任务有后续改动时会保留现状。")
         if (records?.isEmpty() == true) Text("暂时没有调整记录。")
         for (receipt in records.orEmpty()) {
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(formatter.format(Instant.ofEpochMilli(receipt.time)),fontWeight = FontWeight.Bold)
-                    for (change in receipt.changes) {
-                        val old = change.before?.let { "${it.date} ${it.title} → " } ?: "新增 · "
-                        Text(old + "${change.after.date} ${change.after.title}")
-                    }
-                    TextButton({ undo = receipt },enabled = !journal.writing) { Text("撤销此批次") }
+            AgentGroup {
+                Text(formatter.format(Instant.ofEpochMilli(receipt.time)),fontWeight = FontWeight.Bold)
+                for (change in receipt.changes) {
+                    val old = change.before?.let { "${it.date} ${it.title} → " } ?: "新增 · "
+                    Text(old + "${change.after.date} ${change.after.title}")
                 }
+                TextButton({ undo = receipt },enabled = !journal.writing) { Text("撤销此批次") }
             }
         }
     }

@@ -6,13 +6,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -62,15 +60,8 @@ class MainActivity : ComponentActivity() {
             if (pairing.value == null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.visibility(true)
         }
         setContent {
-            val colors = if (isSystemInDarkTheme()) darkColorScheme(
-                primary = Color(0xFFAFE0C8), primaryContainer = Color(0xFF273F35),
-                background = Color(0xFF151B19), surface = Color(0xFF202825)
-            ) else lightColorScheme(
-                primary = Color(0xFF347A29), primaryContainer = Color(0xFFE1F2D4),
-                background = Color(0xFFF3F5EF), onSurfaceVariant = Color(0xFF52635D),
-                surfaceVariant = Color(0xFFF0F3E8), surface = Color.White, onSurface = Color(0xFF22311E)
-            )
-            MaterialTheme(colorScheme = colors) {
+            MintTheme {
+                val colors = MaterialTheme.colorScheme
                 Surface(color = colors.background) {
                     val message = pairing.value
                     if (message == null) CampusScreen(model)

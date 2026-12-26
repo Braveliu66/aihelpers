@@ -9,8 +9,8 @@ import androidx.compose.ui.unit.dp
 import cn.youpu.campus.R.drawable as Art
 
 internal data class HomeSlot(val id: String, val wide: Boolean = true, val links: List<String> = emptyList())
-internal val defaultHome = listOf(HomeSlot("daily"), HomeSlot("tasks"), HomeSlot("course", false),
-    HomeSlot("goals", false), HomeSlot("ai"))
+internal val defaultHome = listOf(HomeSlot("course"), HomeSlot("tasks"), HomeSlot("ai"),
+    HomeSlot("goals"), HomeSlot("daily"))
 
 internal data class HomeInfo(val name: String, val icon: Int, val hint: String)
 internal val homeLibrary = linkedMapOf(

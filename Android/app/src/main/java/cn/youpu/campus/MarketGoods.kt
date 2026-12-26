@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -122,7 +123,7 @@ internal fun MarketPublish(pages: MarketPages) {
     val cents = marketCents(price)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp), verticalArrangement = marketGap) {
         MarketPanel {
-            photo?.let { MarketPhoto(market, "", true, Modifier.fillMaxWidth().height(180.dp), it, true) }
+            photo?.let { MarketPhoto(market, "", true, Modifier.fillMaxWidth().height(180.dp).clip(marketRound), it, true) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
                     enabled = !encoding) {
@@ -131,10 +132,10 @@ internal fun MarketPublish(pages: MarketPages) {
                 if (photo != null) TextButton({ photo = null }) { Text("移除") }
             }
             MarketField("商品标题", title, 60) { title = it }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MarketMenus("分类 · $category ▾", marketCategories) { category = it }
-                MarketMenus("成色 · $condition ▾", marketConditions) { condition = it }
-            }
+            Text("商品分类", fontWeight = FontWeight.SemiBold)
+            CategoryChips(marketCategories, category) { category = it }
+            Text("成色", fontWeight = FontWeight.SemiBold)
+            CategoryChips(marketConditions, condition) { condition = it }
             MarketField("价格（元）", price, 10, numeric = true) { price = it }
             if (price.isNotEmpty() && cents == null) Text("请输入不超过七位整数、两位小数的金额", color = MaterialTheme.colorScheme.error)
             MarketField("使用情况、配件与瑕疵（选填）", description, 1000, lines = 5) { description = it }
@@ -153,7 +154,7 @@ internal fun MarketPublish(pages: MarketPages) {
                     "scope" to if (city) "city" else "campus")
                 photo?.let { body.put("photo", Base64.getEncoder().encodeToString(it)) }
                 market.action(body) { pages.browse("mine") }
-            }, Modifier.fillMaxWidth(), enabled = !encoding && !market.busy && title.isNotBlank() &&
+            }, Modifier.fillMaxWidth().mintPress(), enabled = !encoding && !market.busy && title.isNotBlank() &&
                 place.isNotBlank() && cents != null) { Text("确认发布") }
         }
     }
@@ -192,43 +193,55 @@ internal fun MarketDetails(pages: MarketPages, id: String) {
     val mine = goods.seller.id == market.me?.id
     val contact = related.find { !it.selling && it.state != "closed" }
     var asking by remember { mutableStateOf(false) }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp), verticalArrangement = marketGap) {
-        MarketPanel {
-            if (goods.photo) MarketPhoto(market, id, true, Modifier.fillMaxWidth().height(270.dp), full = true)
-            Text(goods.title, fontWeight = FontWeight.Bold, fontSize = 21.sp)
-            Text("¥" + marketPrice(goods.price), color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold, fontSize = 26.sp)
-            Text(listOf(goods.category, goods.condition, if (goods.reserved) "已预留" else "在售",
-                if (goods.scope == "city") "威海同城" else "仅本校").joinToString(" · "))
-            if (goods.description.isNotBlank()) Text(goods.description)
-            Text("面交 · " + goods.place)
-            Text(marketTime(goods.createdAt) + " 发布", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        MarketPanel {
-            Text(goods.seller.name + " · " + goods.seller.identity, fontWeight = FontWeight.Bold)
-            if (goods.seller.school.isNotBlank()) Text(goods.seller.school)
-            if (mine) {
-                TextButton({ pages.go("inbox") }) { Text("查看购买申请与聊天") }
-                if (goods.reserved) TextButton({ market.action(marketOp("release", "item" to id)) },
-                    enabled = !market.busy) { Text("取消预留") }
-                Row {
-                    TextButton({ pages.removal = id to "sold" }) { Text("标记售出") }
-                    TextButton({ pages.removal = id to "withdraw" }) { Text("下架") }
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ market.action(marketOp("favorite", "item" to id, "favorite" to !goods.favorite)) {
-                        item = goods.copy(favorite = !goods.favorite)
-                        if (market.scope == "favorites" && goods.favorite) pages.back()
-                    } }, enabled = !market.busy) { Text(if (goods.favorite) "取消收藏" else "收藏") }
-                    Button({ if (contact != null) pages.go("chat/" + contact.id) else asking = true },
-                        Modifier.weight(1f), enabled = !market.busy && (contact != null || !goods.reserved)) {
-                        Text(if (contact != null) "查看对话" else if (goods.reserved) "已预留" else "我想要")
+    var viewer by remember { mutableStateOf(false) }
+    if (goods.photo && viewer) PhotoViewer(1, 0, { viewer = false }) { _, modifier ->
+        MarketPhoto(market, id, true, modifier, full = true)
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+            verticalArrangement = marketGap) {
+            if (goods.photo) MarketPhoto(market, id, true, Modifier.fillMaxWidth().aspectRatio(4f / 3f)
+                .clip(marketRound).clickable(onClickLabel = "放大商品图片") { viewer = true }, full = true)
+            MarketPanel {
+                PriceLabel("¥" + marketPrice(goods.price), if (goods.reserved) "已预留" else "在售", detail = true)
+                Text(goods.title, fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 28.sp)
+                Text(listOf(goods.category, goods.condition, if (goods.scope == "city") "威海同城" else "仅本校")
+                    .joinToString(" · "), color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
+                if (goods.description.isNotBlank()) Text(goods.description, lineHeight = 25.sp)
+                Text("面交 · " + goods.place)
+                Text(marketTime(goods.createdAt) + " 发布", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            MarketPanel {
+                AuthorName(goods.seller.name, Modifier.fillMaxWidth(), large = true)
+                Text(goods.seller.identity, fontSize = 14.sp)
+                if (goods.seller.school.isNotBlank()) Text(goods.seller.school)
+                if (mine) {
+                    if (goods.reserved) TextButton({ market.action(marketOp("release", "item" to id)) },
+                        enabled = !market.busy) { Text("取消预留") }
+                    Row {
+                        TextButton({ pages.removal = id to "sold" }) { Text("标记售出") }
+                        TextButton({ pages.removal = id to "withdraw" }) { Text("下架") }
                     }
-                }
-                Row {
+                } else Row {
                     TextButton({ pages.report = "item" to id }) { Text("举报商品") }
                     MarketPeerMenu(pages, goods.seller)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(.94f), marketRound)
+            .padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
+            if (mine) Button({ pages.go("inbox") }, Modifier.weight(1f).mintPress()) { Text("查看购买申请与聊天") }
+            else {
+                TextButton({ market.action(marketOp("favorite", "item" to id, "favorite" to !goods.favorite)) {
+                    item = goods.copy(favorite = !goods.favorite)
+                    if (market.scope == "favorites" && goods.favorite) pages.back()
+                } }, Modifier.mintPress(), enabled = !market.busy) {
+                    Glyph(Art.mint_star, tint = if (goods.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                    Text(if (goods.favorite) " 取消收藏" else " 收藏")
+                }
+                Button({ if (contact != null) pages.go("chat/" + contact.id) else asking = true },
+                    Modifier.weight(1f).mintPress(), enabled = !market.busy && (contact != null || !goods.reserved)) {
+                    Text(if (contact != null) "查看对话" else if (goods.reserved) "已预留" else "我想要")
                 }
             }
         }
