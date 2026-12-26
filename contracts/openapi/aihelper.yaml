@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: 有谱账号、教务、校园信息、AI 日报、好物分享、闲置集市、经验分享与同频交友
+  title: 问小懂账号、教务、校园信息、AI 日报、好物分享、闲置集市、经验分享与同频交友
   version: 0.15.0
   description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份或已核验的本人教务直登平台会话。短期课表票据只读课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
 externalDocs:
@@ -15,10 +15,15 @@ servers:
       port:
         default: "18765"
         description: 本地服务端口或配对时指定的 TCP 隧道远程端口
+  - url: https://{host}:{port}/student
+    description: 学生测试入口，按配置启用。仅验证服务器证书，注册和教务直登均不要求已有账号，业务请求仍按原权限校验。
+    variables:
+      host: {default: student.example.org}
+      port: {default: "443"}
 paths:
   /api/v1/health:
     get:
-      summary: 仅双向 TLS 入口检查 API 和主库，不返回运行环境信息
+      summary: 个人配对和学生入口检查 API 和主库，不返回运行环境信息
       responses:
         '200':
           description: 服务可用
@@ -1346,7 +1351,7 @@ paths:
                 type: object
                 required: [state]
                 properties:
-                  state: {type: string, enum: [queued, login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录并正在核对课表，ready 才可读。schedule_failed 不撤销门户登录。}
+                  state: {type: string, enum: [queued, login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录门户。identityVerified 为真后可用平台会话读取本人已有快照。短期票据仍须 ready 才可读课表。schedule_failed 不撤销门户登录或已换取的平台会话。}
                   step: {type: string, enum: [browser, homepage, vpn, form, submitted], description: login 时可选的浏览器进度。旧客户端继续按 state 处理。}
                   position: {type: integer, minimum: 1, description: queued 时在等待队列中的位置}
                   hint: {type: string, description: 校方验证页的用户名回显}
@@ -1532,7 +1537,7 @@ paths:
   /api/v1/auth/register:
     post:
       operationId: register
-      description: 仅原有本地入口开放。双向 TLS 入口不提供此路由。
+      description: 本地和已启用的学生入口开放。个人配对入口不提供此路由。
       requestBody: {$ref: '#/components/requestBodies/Credentials'}
       responses:
         '200': {$ref: '#/components/responses/Session'}

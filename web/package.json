@@ -1,0 +1,32 @@
+{
+  "name": "wenxiaodong-student-design",
+  "version": "1.0.0",
+  "description": "问小懂学生端交互原型",
+  "scripts": {
+    "test": "python smoke.py",
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "student": "tsc && vite build --mode student",
+    "start": "node serve.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "dompurify": "^3.5.2",
+    "katex": "^0.19.2",
+    "lucide-react": "^1.96.0",
+    "marked": "^18.4.4",
+    "pdfjs-dist": "^5.4.624",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "sharp": "^0.34.5",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vite-plugin-singlefile": "^2.3.4"
+  },
+  "private": true
+}

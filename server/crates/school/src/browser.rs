@@ -158,7 +158,11 @@ impl Profile {
         }
         config = match mode {
             // 手机登录沿用浏览器的系统代理、证书校验和跳转行为。
-            Mode::Mobile => config.respect_https_errors(),
+            Mode::Mobile => config.respect_https_errors().args([
+                "disable-background-timer-throttling",
+                "disable-renderer-backgrounding",
+                "disable-backgrounding-occluded-windows",
+            ]),
             Mode::Walk => config.arg((
                 "disable-features",
                 "HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",

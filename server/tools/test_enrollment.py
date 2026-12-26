@@ -29,7 +29,12 @@ class EnrollmentReport(unittest.TestCase):
                 page.goto("https://fanruan.hitwh.edu.cn/example")
                 self.assertEqual(page.evaluate(script), {
                     "学号": "fixture", "性别": "女", "学籍状态": "在读", "年级": "2026", "学院": "示例学院"})
+                identity = script.replace("/*identity*/false", "true")
+                self.assertEqual(page.evaluate(identity), {"学号": "fixture"})
                 page.locator("tr[hidden]").evaluate("el => el.hidden=false")
                 self.assertIsNone(page.evaluate(script))
+                self.assertEqual(page.evaluate(identity), {"学号": "fixture"})
+                page.set_content(html.replace('性 别', '学号'))
+                self.assertIsNone(page.evaluate(identity))
                 page.set_content(html.replace('colspan="2">女', 'colspan="1">女'))
                 self.assertIsNone(page.evaluate(script))

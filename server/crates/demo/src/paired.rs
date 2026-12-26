@@ -1,7 +1,9 @@
-//! 只有专用配对 CA 签发的设备证书可在此入口通过 TLS 握手。
+//! 默认强制设备证书。启用学生测试后，在 TLS 层按证书验证结果选择互斥的路由。
 use super::auth::Accounts;
+use axum::Router;
 use axum::{Json, extract::State, http::StatusCode};
 use axum_server::tls_rustls::RustlsConfig;
+use axum_server::{accept::Accept, tls_rustls::RustlsAcceptor};
 use rustls::{
     RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, pem::PemObject},
@@ -14,6 +16,7 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
+use tokio::net::TcpStream;
 
 pub async fn health(State(state): State<Accounts>) -> Result<Json<serde_json::Value>, StatusCode> {
     match tokio::time::timeout(
@@ -58,8 +61,12 @@ pub fn load(
         reason = "沿用 USB 服务现有的 rustls ring 提供者，未支持后量子算法"
     )]
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
-    let verifier =
-        WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone()).build()?;
+    let builder = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone());
+    let verifier = if students_enabled(container) {
+        builder.allow_unauthenticated().build()?
+    } else {
+        builder.build()?
+    };
     let certs = CertificateDer::pem_file_iter(dir.join("server.pem"))?.collect::<Result<_, _>>()?;
     let key = PrivatePkcs8KeyDer::from_pem_file(dir.join("key.pem"))?;
     let mut config = ServerConfig::builder_with_provider(provider)
@@ -71,6 +78,41 @@ pub fn load(
         (host, 18772).into(),
         RustlsConfig::from_config(config.into()),
     )))
+}
+
+pub fn students_enabled(container: bool) -> bool {
+    !container && std::env::var("YOUPU_STUDENT_ACCESS").as_deref() == Ok("1")
+}
+
+#[derive(Clone)]
+pub struct Gateway {
+    pub tls: RustlsAcceptor,
+    pub students: Option<Router>,
+}
+
+impl Accept<TcpStream, Router> for Gateway {
+    type Stream = <RustlsAcceptor as Accept<TcpStream, Router>>::Stream;
+    type Service = Router;
+    type Future = futures_util::future::BoxFuture<'static, std::io::Result<(Self::Stream, Router)>>;
+
+    fn accept(&self, stream: TcpStream, private: Router) -> Self::Future {
+        let handshake = self.tls.accept(stream, private);
+        let students = self.students.clone();
+        Box::pin(async move {
+            let (tls, private) = handshake.await?;
+            let has_device = tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .is_some_and(|chain| !chain.is_empty());
+            let app = if has_device {
+                private
+            } else {
+                students.ok_or(std::io::ErrorKind::PermissionDenied)?
+            };
+            Ok((tls, app))
+        })
+    }
 }
 
 #[test]
