@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { BrowseCache } from './browseCache'
 import { type Host } from './shared'
 
 export type LiveHost = Host & { live: true; username: string; query: string }
@@ -37,24 +38,53 @@ export class ApiError extends Error {
   }
 }
 export const sessionKey = 'wxd:session'
-const pending = new Map<string, Promise<unknown>>()
-const cache = new Map<string, { tag: string; data: unknown; size: number }>()
+const pending = new Map<string, ReturnType<typeof send>>()
+const cache = new BrowseCache()
+let generation = 0
+const revisions = new Map<string, number>()
+let cacheSession: string | null = null
+export function responseBytes() { return cache.bytes }
+function session() {
+  const sid = sessionStorage.getItem(sessionKey)
+  if (cacheSession !== sid) {
+    clearResponses()
+    cacheSession = sid
+  }
+  return sid
+}
+function invalidate(path: string) {
+  const module = path.split('?')[0].split('/')[1]
+  revisions.set(module, (revisions.get(module) ?? 0) + 1)
+  cache.purge(path)
+  for (const key of pending.keys()) {
+    if (key.split('?')[0].split('/')[1] === module) pending.delete(key)
+  }
+}
 export function clearResponses() {
+  generation++
+  revisions.clear()
   cache.clear()
   pending.clear()
 }
 async function send(path: string, init: RequestInit, photo = false) {
-  const sid = sessionStorage.getItem(sessionKey)
+  const sid = session()
+  const epoch = generation
+  const module = path.split('?')[0].split('/')[1]
+  const revision = revisions.get(module)
+  const current = () => epoch === generation && revisions.get(module) === revision
+  const started = Date.now()
   const headers = new Headers(init.headers)
   headers.set('X-Student-Web', '1')
   if (sid) headers.set('X-Web-Session', sid)
   if (init.body) headers.set('Content-Type', 'application/json')
-  const previous = !photo && !init.method ? cache.get(path) : undefined
-  if (previous) headers.set('If-None-Match', previous.tag)
+  const previous = sid && !init.method ? cache.get(path) : undefined
+  const schedule = path === '/school/schedule/snapshot'
+  if (previous && !schedule) headers.set('If-None-Match', previous.tag)
+  const url = schedule && previous ? path + '?version=' + previous.tag : path
   const timeout = AbortSignal.timeout(18000)
   let res: Response
   try {
-    res = await fetch('/student/api/v1' + path, {
+    res = await fetch('/student/api/v1' + url, {
       ...init,
       headers,
       cache: 'no-store',
@@ -68,37 +98,43 @@ async function send(path: string, init: RequestInit, photo = false) {
     )
   }
   if (sid !== sessionStorage.getItem(sessionKey)) throw new ApiError(401)
-  if (res.status === 304 && previous) return previous.data
+  if (res.status === 304) {
+    if (!previous || !current()) throw new ApiError(409)
+    if (path === '/friendship/status') {
+      const serverTime = Number(res.headers.get('x-youpu-time'))
+      if (!Number.isSafeInteger(serverTime) || serverTime <= 0) throw new ApiError(502)
+      return { ...(previous.data as object), serverTime }
+    }
+    return previous.data
+  }
   if (!res.ok) {
-    cache.delete(path)
+    if (res.status === 403 || res.status === 404) invalidate(path)
     if (res.status === 401 && sid) {
       clearResponses()
       window.dispatchEvent(new Event('expired'))
     }
     throw new ApiError(res.status)
   }
+  if (init.method && init.method !== 'GET') invalidate(path)
   if (res.status === 204) return undefined
-  if (photo && res.headers.get('content-type')?.startsWith('image/')) return res.blob()
-  const data = await res.json()
-  const tag = res.headers.get('etag')
-  if (tag && !photo && !init.method) {
+  const data = photo && res.headers.get('content-type')?.startsWith('image/')
+    ? await res.blob() : await res.json()
+  if (sid !== sessionStorage.getItem(sessionKey)) throw new ApiError(401)
+  // The snapshot API omits weeks on an authorized version match.
+  if (schedule && data.weeks === null) {
+    if (!previous || !current() || previous.tag !== data.version) throw new ApiError(409)
+    return previous.data
+  }
+  const tag = schedule ? (/^[a-f0-9]{64}$/.test(data.version) ? data.version : null) : res.headers.get('etag')
+  if (sid && tag && !init.method && !current()) throw new ApiError(409)
+  if (sid && tag && !init.method) {
     const size = Number(res.headers.get('content-length') || 0)
-    if (size > 0 && size <= 512000) {
-      cache.delete(path)
-      let total = size
-      for (const item of cache.values()) total += item.size
-      for (const [key, item] of cache) {
-        if (total <= 3000000 && cache.size < 32) break
-        cache.delete(key)
-        total -= item.size
-      }
-      cache.set(path, { tag, data, size })
-    }
+    cache.put(path, tag, data, size, started)
   }
   return data
 }
 export async function imageUrl(path: string) {
-  const data = await send(path, {}, true)
+  const data = await sharedRead(path, true)
   const blob =
     data instanceof Blob
       ? data
@@ -107,9 +143,13 @@ export async function imageUrl(path: string) {
 }
 export function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.method || init.signal) return send(path, init)
+  return sharedRead(path, false) as Promise<T>
+}
+function sharedRead(path: string, photo: boolean) {
+  session()
   const current = pending.get(path)
-  if (current) return current as Promise<T>
-  const next = send(path, init).finally(() => {
+  if (current) return current
+  const next = send(path, {}, photo).finally(() => {
     if (pending.get(path) === next) pending.delete(path)
   })
   pending.set(path, next)

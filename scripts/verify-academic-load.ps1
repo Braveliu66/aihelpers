@@ -1,5 +1,6 @@
 # 本地路由压测，不读取开发库，不运行教务采集器。
-param([switch]$Campus, [switch]$Friendship, [ValidateSet(100, 1000, 10000)][int]$MatchN=1000)
+param([switch]$Campus, [switch]$Friendship, [ValidateSet(100, 1000, 10000)][int]$MatchN=1000,
+    [ValidateRange(0,1800)][int]$RefreshSeconds=0, [switch]$Redis)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($Campus -and $Friendship) { throw 'Run one workload at a time.' }
@@ -9,7 +10,19 @@ $oldPassword = $env:POSTGRES_PASSWORD
 $oldMatchN = $env:YOUPU_MATCH_N
 $name = 'youpu-load-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
 $started = $false
+$oldRedis = $env:YOUPU_REDIS_URL
+$oldSeconds = $env:YOUPU_LOAD_SECONDS
+$redisStarted = $false
 try {
+    $env:YOUPU_REDIS_URL = $null
+    $env:YOUPU_LOAD_SECONDS = $null
+    if ($PSBoundParameters.ContainsKey('RefreshSeconds')) { $env:YOUPU_LOAD_SECONDS = "$RefreshSeconds" }
+    if ($Redis) {
+        docker run --rm -d --name "$name-cache" --memory=256m --cpus=0.5 -p 127.0.0.1::6379 redis:7-alpine redis-server --save '' --appendonly no --maxmemory 128mb --maxmemory-policy allkeys-lfu | Out-Null
+        $redisStarted = $true
+        $cachePort = (docker port "$name-cache" 6379/tcp).Split(':')[-1]
+        $env:YOUPU_REDIS_URL = "redis://127.0.0.1:$cachePort/"
+    }
     $env:POSTGRES_PASSWORD = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
     docker run --rm -d --name $name --memory=3g --cpus=4 -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=aihelper_load postgres:19-alpine | Out-Null
     $started = $true
@@ -30,9 +43,15 @@ try {
         Where-Object { $_ -notmatch '^GET /api/' }
     docker stats --no-stream --format 'Container memory at finish {{.MemUsage}}' $name
 } finally {
+    $env:YOUPU_REDIS_URL = $oldRedis
+    $env:YOUPU_LOAD_SECONDS = $oldSeconds
     $env:DATABASE_URL = $oldDb
     $env:POSTGRES_PASSWORD = $oldPassword
     $env:YOUPU_MATCH_N = $oldMatchN
     if ($started) { docker stop $name | Out-Null }
+    if ($redisStarted) {
+        try { docker exec "$name-cache" redis-cli INFO stats | Select-String 'keyspace_hits|keyspace_misses|total_commands_processed' }
+        finally { docker stop "$name-cache" | Out-Null }
+    }
     Pop-Location
 }

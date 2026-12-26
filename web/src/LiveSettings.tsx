@@ -1,11 +1,16 @@
 import { useState } from 'react'
 import { Download, LogOut, RefreshCw, HardDrive, UserCircle, CloudCheck } from 'lucide-react'
-import { type LiveHost, clearResponses, useQuery, request } from './client'
+import { type LiveHost, clearResponses, responseBytes, useQuery, request } from './client'
 import { useLocal, storageKey } from './shared'
 import { exportCopy } from './Tools'
 import { clearLibraryFiles } from './Library'
 import { logout } from './Access'
 const tabs = ['账号与身份', '设备', '消息订阅', '隐私授权', '数据同步', '缓存', '导出', '外观']
+function sizeLabel(bytes: number) {
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB'
+  return (bytes / 1048576).toFixed(2) + ' MB'
+}
 export function LiveSettings({
   host: h,
   durable,
@@ -24,6 +29,7 @@ export function LiveSettings({
   )
   const health = useQuery<{ ok: boolean }>(h.online && tab === '数据同步' ? '/health' : null)
   const [confirm, show] = useState(false)
+  const [, refreshSize] = useState(0)
   async function change(action: () => Promise<void>) {
     working(true)
     try {
@@ -177,10 +183,11 @@ export function LiveSettings({
               className="btn"
               onClick={() => {
                 clearResponses()
+                refreshSize((n) => n + 1)
                 h.toast('已清除本次会话的请求缓存')
               }}
             >
-              清除网络缓存
+              清除本页网络缓存（{sizeLabel(responseBytes())} / 500 MB）
             </button>
             <button className="btn" onClick={() => show(true)}>
               移除此账号的本机资料库

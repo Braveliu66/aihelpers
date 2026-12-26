@@ -10,6 +10,7 @@ class ApiError(val status: Int) : Exception()
 class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
     constructor(app: Application) : this(lazy { CampusTransport.load(app) })
     private val transport by transport
+    internal val cacheScope get() = transport.cacheScope
 
     private suspend fun request(path: String, body: JSONObject? = null, token: String? = null) =
         JSONObject(raw(path, body, token))
@@ -30,7 +31,13 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
                 connection.setFixedLengthStreamingMode(payload.size)
                 connection.outputStream.use { it.write(payload) }
             }
-            if (connection.responseCode == 304 && cached != null) return@withContext cached.body
+            if (connection.responseCode == 304 && cached != null) {
+                if (path == "friendship/status") {
+                    val now = connection.getHeaderField("X-Youpu-Time")?.toLongOrNull() ?: throw ApiError(502)
+                    return@withContext JSONObject(cached.body).put("serverTime", now).toString()
+                }
+                return@withContext cached.body
+            }
             if (connection.responseCode !in 200..299) throw ApiError(connection.responseCode)
             connection.getHeaderField("ETag")?.let(received)
             connection.inputStream.bufferedReader().use { it.readText() }.ifBlank { "{}" }

@@ -23,6 +23,7 @@ STOP = STATE / "stop"
 API = STATE / "youpu-demo.exe"
 DB = "youpu-campus-v2-db-1"
 RELAY = "youpu-market-relay-db-1"
+CACHE = "youpu-campus-v2-cache-1"
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 DOCKER = Path(os.environ["ProgramFiles"]) / "Docker/Docker/Docker Desktop.exe"
 LAUNCHER = Path(os.environ["ProgramFiles"]) / "SakuraFrpLauncher/SakuraLauncher.exe"
@@ -81,10 +82,10 @@ def verify_entry(remote):
     return round(1000 * (time.monotonic() - start))
 
 
-def endpoint(name):
-    port = command("docker", "port", name, "5432")
+def endpoint(name, internal="5432"):
+    port = command("docker", "port", name, internal)
     if not port.startswith("127.0.0.1:") or not port[10:].isdigit():
-        raise RuntimeError("DB port not private")
+        raise RuntimeError("Port not private")
     return port
 
 
@@ -102,6 +103,14 @@ def start_api(data):
     env = {k: v for k, v in os.environ.items() if not k.startswith("YOUPU_")}
     if STUDENTS.is_file():
         env["YOUPU_STUDENT_ACCESS"] = "1"
+    if (STATE / "cache.enabled").is_file():
+        try:
+            if command("docker", "inspect", "-f", "{{.State.Running}}", CACHE) != "true":
+                command("docker", "start", CACHE)
+            env["YOUPU_REDIS_URL"] = f"redis://{endpoint(CACHE, '6379')}/"
+            logging.info("Redis configured for campus data")
+        except (OSError, RuntimeError, sp.SubprocessError):
+            logging.warning("Redis unavailable, starting with in-process cache only")
     env.update(YOUPU_USB="1", YOUPU_PUBLIC_DIR=str(PAIR),
                DATABASE_URL=f"postgres://postgres:{main}@{endpoint(DB)}/youpu_campus",
                YOUPU_MARKET_KEY=(local / "market-relay/payload-key").read_text().strip(),

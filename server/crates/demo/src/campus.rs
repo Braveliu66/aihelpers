@@ -16,14 +16,18 @@ const DB: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 
 // Direct accounts can precede the first schedule sync. A later revocation or
 // reassignment overrides that verification. Marketplace trial grants never apply.
-async fn authorize(state: &Accounts, h: &HeaderMap) -> Result<(), StatusCode> {
+pub(crate) async fn authorize(
+    state: &Accounts,
+    h: &HeaderMap,
+) -> Result<(uuid::Uuid, i64), StatusCode> {
     let key = bearer(h)?;
     let school = mobile::schedule_owner(state, &key);
-    let allowed: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM academic.verification_subject v WHERE v.account=a.id)
+    let allowed: Option<(bool,uuid::Uuid,i64)> = sqlx::query_as(
+        "SELECT ok, stamp, floor(extract(epoch FROM now())*1000)::bigint FROM campus.browse_version,
+         (SELECT EXISTS (SELECT FROM academic.verification_subject v WHERE v.account=a.id) AS ok
          FROM app_session s JOIN app_account a ON a.id=s.account_id
          WHERE s.digest=$1 AND s.expires_at>now() AND NOT a.disabled
-         UNION ALL SELECT active AND school='hitwh' FROM school_identity WHERE id=$2",
+         UNION ALL SELECT active AND school='hitwh' FROM school_identity WHERE id=$2) auth WHERE kind='feed'",
     )
     .bind(key)
     .bind(school)
@@ -31,8 +35,8 @@ async fn authorize(state: &Accounts, h: &HeaderMap) -> Result<(), StatusCode> {
     .await
     .map_err(|_| DB)?;
     match allowed {
-        Some(true) => Ok(()),
-        Some(false) => Err(StatusCode::FORBIDDEN),
+        Some((true, stamp, now)) => Ok((stamp, now)),
+        Some((false, ..)) => Err(StatusCode::FORBIDDEN),
         None => Err(StatusCode::UNAUTHORIZED),
     }
 }

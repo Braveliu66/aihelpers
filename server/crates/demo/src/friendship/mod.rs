@@ -32,6 +32,9 @@ const CONFLICT: StatusCode = StatusCode::CONFLICT;
 const FORBIDDEN: StatusCode = StatusCode::FORBIDDEN;
 const MISSING: StatusCode = StatusCode::NOT_FOUND;
 fn db_error(e: sqlx::Error) -> StatusCode {
+    if matches!(e, sqlx::Error::PoolTimedOut) {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     if let sqlx::Error::Database(ref err) = e {
         if err.is_unique_violation() {
             return CONFLICT;

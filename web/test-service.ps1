@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # 从当前检出的提交构建学生服务，所有证书、配置和数据只属于本次测试。
-param([switch]$HealthOnly, [switch]$MarketChat)
+param([switch]$HealthOnly, [switch]$MarketChat, [switch]$WorkingTree)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -45,6 +45,14 @@ Push-Location $PSScriptRoot
 try {
     git -C $root archive --format=tar --output="$work/backend.tar" $commit server scripts/pair.py infra/compose.yaml
     tar -xf "$work/backend.tar" -C $work
+    if ($WorkingTree) {
+        # Only the current source and lockfile. Never copy private runtime settings or targets.
+        foreach ($file in git -C $root ls-files --cached --others --exclude-standard -- server/crates server/migrations server/Cargo.toml server/Cargo.lock infra/compose.yaml) {
+            $dest = Join-Path $work $file
+            New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $root $file) -Destination $dest -Force
+        }
+    }
     $paired = Join-Path $work 'server/crates/demo/src/paired.rs'
     $source = Get-Content -LiteralPath $paired -Raw -Encoding utf8
     if (!$source.Contains('(host, 18772)')) { throw 'Unexpected student server address' }
@@ -74,6 +82,7 @@ try {
         DATABASE_URL = "postgres://postgres:$($env:YOUPU_TEST_PASSWORD)@$address/aihelper_test"
         YOUPU_USB = '1'; YOUPU_CONTAINER = '0'; YOUPU_STUDENT_ACCESS = '1'; YOUPU_PUBLIC_DIR = $profilePath
         YOUPU_CAMPUS_WORKER = '0'; YOUPU_ACADEMIC_WORKER = '0'; YOUPU_SCHOOL_PROBE = '0'
+        YOUPU_REDIS_URL = ''
         YOUPU_MARKET_RELAYS = '{}'; YOUPU_PORTRAIT_URL = ''; YOUPU_PORTRAIT_KEY = ''
     }
     $gatewayRoot = $PSScriptRoot

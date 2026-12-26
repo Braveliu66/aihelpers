@@ -70,7 +70,7 @@ impl FromRequestParts<Accounts> for Reader {
                 WHEN a.school_subject IS NOT NULL THEN
                   CASE WHEN NOT EXISTS (SELECT FROM school_identity i
                      WHERE i.school='hitwh' AND (NOT i.active OR i.account_id<>a.id)
-                       AND sha256(convert_to('hitwh:'||i.student,'UTF8'))=a.school_subject)
+                       AND i.browse_subject=a.school_subject)
                     THEN 'hitwh' END
                 WHEN b.active THEN b.school
                 WHEN a.password_hash IS NOT NULL THEN t.school END

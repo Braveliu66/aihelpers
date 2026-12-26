@@ -40,6 +40,7 @@ internal class DeviceIdentity(private val key: PrivateKey, private val cert: X50
 }
 
 internal class CampusTransport(endpoint: String, authority: X509Certificate, identity: DeviceIdentity?) {
+    val cacheScope = readOwner("endpoint", endpoint)
     private val base = campusBase(endpoint)
     private val tls: SSLSocketFactory
     init {
