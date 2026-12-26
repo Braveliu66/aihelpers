@@ -1,5 +1,6 @@
 """Windows per-user supervisor for the existing daily DBs and the paired API."""
 import argparse
+import http.client
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -17,6 +18,7 @@ import winreg
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".local/private"
 PAIR = STATE / "phone"
+STUDENTS = STATE / "student.enabled"
 STOP = STATE / "stop"
 API = STATE / "youpu-demo.exe"
 DB = "youpu-campus-v2-db-1"
@@ -53,11 +55,20 @@ def listen(port):
 
 
 def verify_entry(remote):
-    # Check the actual server identity, then require a TLS rejection with NO device key.
+    # A connection without a device certificate must never reach the private router.
     host, port = (PAIR / "endpoint.txt").read_text().split(":")
     target = (host, int(port)) if remote else ("127.0.0.1", 18772)
     ctx = ssl.create_default_context(cafile=str(PAIR / "ca.pem"))
     start = time.monotonic()
+    if STUDENTS.is_file():
+        for path, expected in (("/api/v1/health", 404), ("/student/api/v1/health", 200)):
+            with socket.create_connection(target, 8) as conn, ctx.wrap_socket(conn, server_hostname=host) as tls:
+                tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                with http.client.HTTPResponse(tls) as response:
+                    response.begin()
+                    if response.status != expected:
+                        raise RuntimeError("Student access check failed")
+        return round(1000 * (time.monotonic() - start))
     try:
         with socket.create_connection(target, 8) as conn, ctx.wrap_socket(conn, server_hostname=host) as tls:
             # Let TLS 1.3 return its client-auth alert before sending any application data.
@@ -89,6 +100,8 @@ def start_api(data):
     main = (local / "campus-v2/database-password").read_text().strip()
     relay = (local / "market-relay/app-password").read_text().strip()
     env = {k: v for k, v in os.environ.items() if not k.startswith("YOUPU_")}
+    if STUDENTS.is_file():
+        env["YOUPU_STUDENT_ACCESS"] = "1"
     env.update(YOUPU_USB="1", YOUPU_PUBLIC_DIR=str(PAIR),
                DATABASE_URL=f"postgres://postgres:{main}@{endpoint(DB)}/youpu_campus",
                YOUPU_MARKET_KEY=(local / "market-relay/payload-key").read_text().strip(),
@@ -200,7 +213,8 @@ def main():
             print(name, command("docker", "inspect", "-f", "{{.State.Health.Status}}", name))
     elif opt.action == "check":
         for remote in (False, True):
-            print("remote" if remote else "local", "certificate verified, unpaired rejected in", verify_entry(remote), "ms")
+            mode = "private rejected, student ready" if STUDENTS.is_file() else "unpaired rejected"
+            print("remote" if remote else "local", "certificate verified,", mode, "in", verify_entry(remote), "ms")
 
 
 if __name__ == "__main__":

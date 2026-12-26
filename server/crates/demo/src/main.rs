@@ -201,6 +201,14 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
         .layer(middleware::from_fn(monitor))
 }
 
+fn student_api(accounts: auth::Accounts, market: market::Market) -> Router {
+    let health = Router::new()
+        .route("/api/v1/health", get(paired::health))
+        .with_state(accounts.clone());
+    let app = api_with_market(accounts, market, false).merge(health);
+    Router::new().nest("/student", app)
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usb = std::env::var("YOUPU_USB").as_deref() == Ok("1");
@@ -229,7 +237,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let accounts = auth::Accounts::new(db.clone(), usb || public.is_some());
     if let Some((addr, tls)) = public {
         let app = api_with_market(accounts.clone(), market.clone(), true);
-        let serve = axum_server::tls_rustls::bind_rustls(addr, tls).serve(app.into_make_service());
+        let gateway = paired::Gateway {
+            tls: axum_server::tls_rustls::RustlsAcceptor::new(tls),
+            students: paired::students_enabled(container)
+                .then(|| student_api(accounts.clone(), market.clone())),
+        };
+        let serve = axum_server::bind(addr)
+            .acceptor(gateway)
+            .serve(app.into_make_service());
         println!("Youpu mTLS https://{addr}");
         if container {
             return Ok(serve.await?);
