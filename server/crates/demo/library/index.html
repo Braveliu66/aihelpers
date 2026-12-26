@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>个人知识库 · 问小懂</title>
+  <link rel="stylesheet" href="/library/library.css">
+  <script type="module" src="/library/library.js"></script>
+</head>
+<body>
+<svg class="sprites" aria-hidden="true"><defs>
+  <symbol id="i-books" viewBox="0 0 24 24"><path d="M4 4v16M8 4v16M12 5l5-1 3 15-5 1Z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v10l-6 6H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 21v-6h6M8 8h8M8 12h5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M9 8 7 8a5 5 0 0 0 0 10h3M14 6h3a5 5 0 1 1 0 10h-2M8 12h8"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 0 1-1-10A7 7 0 0 1 19 10a4 4 0 0 1-1 8z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 3 6 6.5 1-4.7 4.5L18 21l-6-3-6 3 1.2-6.5L2.5 10 9 9z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18m-15 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 16 12-12 4 4-12 12H4zm10-10 4 4"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3M6 9l6-6 6 6M4 16v5h16v-5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v13M6 10l6 6 6-6M4 16v5h16v-5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M21 12H3m7 7-7-7 7-7"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 0 1 15-3M20 19v-6h-6m6 0a8 8 0 0 1-15 3"/></symbol>
+  <symbol id="i-local" viewBox="0 0 24 24"><path d="M3 4h18v13H3zM12 17v4M8 21h8"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M10 5H4v15h15v-6M14 4h6v6M20 4l-9 9"/></symbol>
+</defs></svg>
+<template id="cover">
+  <svg class="landscape" viewBox="0 0 330 136" aria-hidden="true">
+    <circle cx="226" cy="46" r="29" fill="#f6d994"/>
+    <path fill="#d9eae2" d="M0 108 Q38 86 60 91T110 71 Q158 24 190 57T254 50T330 42V136H0Z"/>
+    <path fill="#badbd0" d="M0 126Q56 81 111 102T201 85T275 70Q305 76 330 62V136H0Z"/>
+    <path fill="#85bfaf" d="M81 136Q106 108 169 110T248 101Q276 93 330 85V136Z"/>
+    <path fill="#488e7d" d="M152 136Q182 118 233 119T330 99V136Z"/>
+    <g fill="#346f64">
+      <path id="pine" d="M263 117v-8h-10l7-11h-5l8-13h-4l6-15 7 15h-4l8 13h-6l9 11h-12v8Z"/>
+      <path d="M284 117v-13h-13l11-17h-7l9-14h-6l9-21 9 21h-6l10 14h-7l12 17h-15v13ZM305 117v-7h-9l7-11h-4l6-10h-4l6-13 6 13h-3l6 10h-5l7 11h-9v7Z"/>
+    </g>
+    <path d="M143 32q5-1 9 4 2-6 8-7m7-7q4-2 7 2 2-5 6-6m-62 26q3-1 5 2 2-4 6-4" fill="none" stroke="#6a9f92" stroke-width="1.6" stroke-linecap="round"/>
+  </svg>
+</template>
+<header>
+  <div class="brand"><b><svg aria-hidden="true"><use href="#i-books"/></svg></b>问小懂<span>个人知识库</span></div>
+  <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="query" type="search" maxlength="200" placeholder="搜标题、标签、笔记或文件正文" aria-label="搜索资料"><kbd>/</kbd></label>
+  <button id="connection"><svg aria-hidden="true"><use href="#i-cloud"/></svg><span>仅本机</span></button>
+</header>
+<main>
+  <aside>
+    <nav id="filters" aria-label="资料分类"></nav>
+    <section id="tagSection" hidden>
+      <h3>我的标签</h3>
+      <div id="tagList"></div>
+    </section>
+    <div id="storage">
+      <strong id="space"></strong>
+      <progress id="usage" hidden aria-label="云端原件已用空间"></progress>
+      <p id="spaceHint"></p>
+      <button id="pairButton" class="outline"></button>
+    </div>
+  </aside>
+  <section id="catalog">
+    <div class="line">
+      <h1 id="heading">全部资料</h1><span id="count"></span>
+      <select aria-label="排序" id="sort">
+        <option value="latest">最近更新</option>
+        <option value="name">按名称</option>
+      </select>
+    </div>
+    <div class="actions">
+      <button id="addNote" class="primary"><svg aria-hidden="true"><use href="#i-plus"/></svg>写笔记</button>
+      <button id="addLink" class="outline"><svg aria-hidden="true"><use href="#i-link"/></svg>存链接</button>
+      <button id="addFile" class="outline"><svg aria-hidden="true"><use href="#i-upload"/></svg>导入文件</button>
+      <input id="files" type="file" multiple hidden>
+    </div>
+    <div id="list" aria-label="资料列表"></div>
+    <div id="empty" hidden>
+      <svg class="books" viewBox="0 0 200 145" aria-hidden="true">
+        <ellipse cx="99" cy="123" rx="79" ry="11" fill="#dceddf"/>
+        <g transform="rotate(-11 90 75)">
+          <rect x="36" y="19" width="99" height="104" rx="10" fill="#9de1cd" stroke="#5eae9f"/>
+          <path d="M52 19v104" stroke="#5eae9f"/>
+          <path d="M65 19h14v31l-7-5-7 5z" fill="#fff4ba"/>
+          <rect x="40" y="111" width="95" height="12" rx="6" fill="white" stroke="#5eae9f"/>
+        </g>
+        <g transform="rotate(11 134 76)">
+          <rect x="83" y="34" width="77" height="87" rx="7" fill="#fff" stroke="#89bcac"/>
+          <path d="M96 55h46M96 67h33M96 80h41M96 93h24" stroke="#9fcebf" stroke-width="4" stroke-linecap="round"/>
+        </g>
+        <circle cx="152" cy="104" r="18" fill="#16745e"/>
+        <path d="M144 104h16M152 96v16" stroke="white" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      <h2></h2><p></p>
+    </div>
+    <div id="listHint"></div>
+  </section>
+  <article id="detail" hidden></article>
+</main>
+<div id="drop" hidden>松开鼠标，将文件存入当前资料库</div>
+<dialog id="editor">
+  <form id="editorForm">
+    <div class="line"><h2></h2><button type="button" class="close" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <label id="urlField">网址<input id="url" type="url" maxlength="2048" placeholder="https://"></label>
+    <label>标题<input id="title" maxlength="200" placeholder="添加标题"></label>
+    <label id="noteField"><span>笔记</span><textarea id="note" maxlength="32000" rows="8"></textarea></label>
+    <label>标签<input id="tags" maxlength="300" placeholder="用空格或逗号分隔，例如 高数 期末复习"></label>
+    <footer><button type="button" class="close">取消</button><button class="primary" id="save">保存</button></footer>
+  </form>
+</dialog>
+<dialog id="settings">
+  <div class="line"><h2>连接手机</h2><button class="close" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <form id="pairForm">
+    <p>在手机「个人知识库」中生成配对码。配对后，这个标签页会打开手机账号的资料库，自动同步目录、标签、链接、笔记和回收站。</p>
+    <label>一次性配对码<input id="code" autocomplete="off" maxlength="18" spellcheck="false" placeholder="12 位配对码" required></label>
+    <label class="check"><input type="checkbox" id="includeLocal">将本机库中未删除的资料复制到此账号并同步</label>
+    <p>默认不上传文件原件。可在配对后单独开启。只在自己的电脑上连接，关闭标签页后需重新配对。</p>
+    <footer><button type="button" class="close">取消</button><button class="primary" id="pair">配对并同步</button></footer>
+  </form>
+  <section id="paired" hidden>
+    <p id="summary"></p>
+    <div class="actions"><button id="syncNow" class="outline"><svg aria-hidden="true"><use href="#i-sync"/></svg>立即同步</button><button id="pause" class="outline"></button></div>
+    <hr>
+    <label class="check"><input type="checkbox" id="uploadFiles">同步本账号在这台电脑上的全部文件原件</label>
+    <p>开启后会上传已有和新增原件，其他设备按需下载。关闭后停止后续上传，保留已上传的文件。</p>
+    <button id="copyLocal">复制本机资料到当前账号</button>
+    <p>断开后回到本机库。已下载资料和待同步修改留在浏览器内，重新配对同一账号后可继续访问。</p>
+    <footer><button id="disconnect" class="danger">断开电脑</button><button id="apply" class="primary">完成</button></footer>
+  </section>
+</dialog>
+<div id="notice" role="status" hidden></div>
+</body>
+</html>

@@ -3,6 +3,8 @@ mod campus;
 mod daily;
 mod experience;
 mod friendship;
+mod library;
+mod library_web;
 mod market;
 mod metrics;
 mod mobile;
@@ -14,6 +16,8 @@ use sqlx::PgPool;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod auth_tests;
+#[cfg(test)]
+mod library_tests;
 #[cfg(test)]
 mod load;
 use axum::{
@@ -137,6 +141,14 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *tx)
             .await?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('library.space') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/028_library.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await
 }
 
@@ -192,6 +204,8 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
         .merge(notices::routes())
+        .merge(library::routes())
+        .merge(library_web::routes())
         .merge(shares::routes())
         .merge(experience::routes())
         .with_state(accounts)
