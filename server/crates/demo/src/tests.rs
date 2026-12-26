@@ -24,6 +24,25 @@ async fn paired_router_excludes_registration_and_keeps_mobile_login() {
         app.oneshot(req).await.unwrap().status()
     };
     let register = "/api/v1/auth/register";
+    let students = super::student_api(
+        super::auth::Accounts::new(db.clone(), true),
+        super::market::Market::offline(db.clone()),
+    );
+    assert_eq!(check(students.clone(), register).await, 404);
+    assert_eq!(check(students.clone(), "/api/v1/health").await, 404);
+    assert_eq!(
+        check(students.clone(), "/student/api/v1/auth/register").await,
+        400
+    );
+    assert_eq!(
+        check(students.clone(), "/student/api/v1/school/login").await,
+        422
+    );
+    assert_eq!(check(students, "/student/api/v1/me").await, 405);
+    assert_eq!(
+        check(paired.clone(), "/student/api/v1/auth/register").await,
+        404
+    );
     assert_eq!(check(local.clone(), register).await, 400);
     assert_eq!(check(paired.clone(), register).await, 404);
     assert_eq!(check(paired.clone(), "/api/v1/auth/login").await, 400);
@@ -458,7 +477,10 @@ async fn check_feed(db: &PgPool, token: &str) {
     )
     .await;
     assert_eq!(keys["items"].as_array().unwrap().len(), 1);
-    assert_eq!(keys["items"][0], json!({"id":id,"revision":1}));
+    assert_eq!(
+        keys["items"][0],
+        json!({"id":id,"revision":1,"channel":"job"})
+    );
     check_job_filters(db, token).await;
     call(db, "campus/articles?site=unknown", None, token, 400).await;
     let empty = call(db, "campus/articles?site=today", None, token, 200).await;
@@ -637,4 +659,43 @@ async fn notices_read_scope_and_state() {
         call(&db, "message-states", None, stranger, 200).await["items"],
         json!([])
     );
+    // 不让通知测试的 1 分钱好物进入下一项分享筛选测试。
+    sqlx::query("DELETE FROM sharing.post WHERE author=(SELECT id FROM app_account WHERE username='readera')")
+        .execute(&db).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn student_registration_and_account_login() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    super::init(&db).await.unwrap();
+    let app = super::student_api(
+        super::auth::Accounts::new(db.clone(), true),
+        super::market::Market::offline(db),
+    );
+    for (path, status) in [("register", 200), ("register", 409), ("login", 200)] {
+        let req = Request::post(format!("/student/api/v1/auth/{path}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"username":"student-test","password":"fixture-password-X"}).to_string(),
+            ))
+            .unwrap();
+        let reply = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(reply.status(), status);
+        if status == 200 {
+            let body = to_bytes(reply.into_body(), 65536).await.unwrap();
+            let session: Value = serde_json::from_slice(&body).unwrap();
+            let req = Request::get("/student/api/v1/me")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", session["token"].as_str().unwrap()),
+                )
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 200);
+        }
+    }
 }
