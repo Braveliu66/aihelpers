@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from time import perf_counter
 import subprocess
 from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
@@ -175,10 +176,12 @@ def run(browser):
         auth('测试同学',password='invalid-pass')
         expect(page.get_by_role('alert')).to_contain_text('不正确')
         sql(Path('test-fixtures.sql').read_text(encoding='utf-8-sig'))
+        started=perf_counter()
         auth('测试同学')
         expect(page.locator('.agenda')).to_contain_text('高等数学')
         expect(page.locator('.feed-grid')).to_contain_text('关于期末考试安排的通知')
         expect(page.locator('.feed-grid')).to_contain_text('本地日报')
+        print('Login to home content (ms)',round(1000*(perf_counter()-started)),flush=True)
         shot('home')
         assert not any('/libraryPdf-' in url.path or '/libraryPreview-' in url.path for url in requests)
         assert not any('/campus/articles/' in url.path for url in requests)
@@ -201,6 +204,13 @@ def run(browser):
         expect(page.locator('dialog')).to_contain_text('晚上九点')
         page.keyboard.press('Escape')
         go('个人设置')
+        click('缓存')
+        clear_cache=page.get_by_role('button',name=re.compile('清除本页网络缓存'))
+        expect(clear_cache).to_contain_text('500 MB')
+        expect(clear_cache).not_to_contain_text('（0 B / 500 MB）')
+        shot('cache')
+        clear_cache.click()
+        expect(clear_cache).to_contain_text('（0 B / 500 MB）')
         click('消息订阅')
         page.get_by_role('switch',name='订阅 AI 日报').click()
         expect(page.get_by_role('switch',name='订阅 AI 日报')).to_be_checked()
@@ -209,8 +219,12 @@ def run(browser):
         go('首页')
         expect(page.locator('.feed-grid')).to_contain_text('关于期末考试安排的通知')
         go('校园')
+        started=perf_counter()
         go('首页')
         expect(page.locator('.feed-grid')).to_contain_text('关于期末考试安排的通知')
+        print('Return to home content (ms)',round(1000*(perf_counter()-started)),flush=True)
+        expect(page.locator('.agenda')).to_contain_text('高等数学')
+        assert any(url.path.endswith('/school/schedule/snapshot') and url.query.startswith('version=') for url in requests)
         assert any(status==304 for path,status in states if path.endswith('/campus/articles')), states[-10:]
         for label,path in [('闲置集市','market/items'),('好物与美食','shares'),('经验分享与求助','experiences'),('同频交友','friendship/status')]:
             with page.expect_response(lambda r: urlsplit(r.url).path=='/student/api/v1/'+path) as response:
@@ -219,6 +233,16 @@ def run(browser):
                 else:
                     click(label)
             assert response.value.status in (200,304), label
+            tag = response.value.headers.get('etag')
+            assert tag, label
+        for label,path in [('闲置集市','market/items'),('好物与美食','shares'),('经验分享与求助','experiences'),('同频交友','friendship/status')]:
+            started=perf_counter()
+            with page.expect_response(lambda r: urlsplit(r.url).path=='/student/api/v1/'+path) as response:
+                click(label)
+            assert response.value.status==304, (label,response.value.status)
+            if path=='friendship/status':
+                assert int(response.value.headers['x-youpu-time'])>0
+            print('Revalidated',path,round(1000*(perf_counter()-started)),'ms',flush=True)
         go('资料库')
         page.locator('main .tabs').get_by_text('笔记',exact=True).click()
         click('新建笔记')

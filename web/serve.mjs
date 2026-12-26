@@ -216,6 +216,7 @@ async function proxy(req, res) {
   const { code, body, headers } = result
   if (code === 401 && active) sessions.delete(id)
   if (code >= 400) return reply(code, {})
+  if (headers['x-youpu-time']) res.setHeader('X-Youpu-Time', headers['x-youpu-time'])
   if (code === 304) return res.writeHead(304, { etag: headers.etag }).end()
   if (code < 200 || code >= 300) return reply(502, {})
   if (login || start) {

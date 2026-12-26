@@ -28,6 +28,7 @@ const INVALID: StatusCode = StatusCode::BAD_REQUEST;
 
 #[derive(Clone)]
 pub struct Accounts {
+    pub(crate) browse: Arc<crate::browse::Browse>,
     pub(crate) db: PgPool,
     pub(crate) mobile: crate::mobile::Sessions,
     pub(crate) allow_mobile_login: bool,
@@ -38,6 +39,7 @@ pub struct Accounts {
 impl Accounts {
     pub fn new(db: PgPool, allow_mobile_login: bool) -> Self {
         Self {
+            browse: Arc::new(crate::browse::Browse::new()),
             db,
             mobile: Default::default(),
             allow_mobile_login,

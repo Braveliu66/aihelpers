@@ -25,9 +25,11 @@ pub async fn verification(State(state): State<Accounts>, headers: HeaderMap) -> 
            'authorized',e.account IS NOT NULL, 'verified',f.account IS NOT NULL,
            'gender',f.gender, 'pending',coalesce(e.subject=v.subject AND e.requested_at>now()-interval '15 minutes',false))
          FROM app_session s JOIN app_account a ON s.account_id=a.id AND NOT a.disabled
-         LEFT JOIN academic.verification_subject v ON v.account=a.id
+         LEFT JOIN LATERAL (SELECT account,subject FROM academic.verification_subject
+                            WHERE account=a.id LIMIT 1) v ON true
          LEFT JOIN academic.enrollment_verification e ON e.account=a.id
-         LEFT JOIN academic.friendship_identity f ON f.account=a.id
+         LEFT JOIN LATERAL (SELECT account,gender FROM academic.friendship_identity
+                            WHERE account=a.id LIMIT 1) f ON true
          WHERE s.digest=$1 AND s.expires_at>now()",
     )
     .bind(bearer(&headers)?).fetch_optional(&state.db).await.map_err(|_|SERVER)?
@@ -145,6 +147,7 @@ pub(crate) async fn schedule_identity(
     let row:Option<(Option<i64>,)>=sqlx::query_as(
         "SELECT i.id FROM app_session s JOIN app_account a ON a.id=s.account_id AND NOT a.disabled
          LEFT JOIN school_identity i ON i.active AND i.school='hitwh' AND
+         ((s.school_login AND i.id=s.school_owner) OR (NOT s.school_login AND i.account_id=a.id)) AND
          ($2::bytea IS NULL OR (s.school_login AND s.school_device=$2)) AND
          (CASE WHEN s.school_login THEN s.school_owner=i.id AND
              (i.account_id=a.id OR (i.account_id IS NULL AND a.school_subject=sha256(convert_to('hitwh:'||i.student,'UTF8'))))

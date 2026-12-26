@@ -1,5 +1,13 @@
 name: youpu-campus-v2
 services:
+  cache:
+    profiles: ["cache"]
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lfu"]
+    mem_limit: 256m
+    cpus: 0.5
+    ports:
+      - "127.0.0.1::6379"
   db:
     image: postgres:19-alpine
     environment:

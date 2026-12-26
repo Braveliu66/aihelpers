@@ -10,19 +10,60 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.nio.ByteBuffer
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Base64
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
-internal data class ContentPage(val tag: String, val body: String) {
-    fun encode() = "$tag\n$body".toByteArray()
+internal const val CACHE_MB = 500
+internal const val CACHE_BYTES = CACHE_MB * 1024L * 1024L
+private const val DAY = 86_400_000L
+private val china = ZoneId.of("Asia/Shanghai")
+internal fun expiresAt(path: String, created: Long): Long {
+    val route = path.substringBefore('?')
+    return when {
+        route == "campus/job-options" -> Instant.ofEpochMilli(created).atZone(china)
+            .plusMonths(1).toInstant().toEpochMilli()
+        route.startsWith("campus/articles/") -> created + 3 * DAY
+        route == "campus/sources" -> created + 5_000L
+        route == "school/rooms" || route.startsWith("ai-daily/") -> created + DAY
+        else -> created + 7 * DAY
+    }
+}
+
+internal fun memoryOnly(path: String) = path.startsWith("friendship/") ||
+    path.startsWith("market/inbox") || path.startsWith("notices") || path.startsWith("message-states")
+
+internal data class ContentPage(val tag: String, val body: String, val created: Long = System.currentTimeMillis()) {
+    fun valid(path: String, now: Long) = now >= created && now < expiresAt(path, created)
+    fun encode() = "$created\n$tag\n$body".toByteArray()
+
+    // Store original JPEG bytes, without Base64 overhead or re-encoding.
+    fun jpeg(): ByteArray {
+        val bytes = Base64.getDecoder().decode(JSONObject(body).getString("jpeg"))
+        require(bytes.isNotEmpty())
+        return ByteBuffer.allocate(bytes.size + 8).putLong(created).put(bytes).array()
+    }
 
     companion object {
+        fun fromJpeg(bytes: ByteArray): ContentPage {
+            require(bytes.size > 8)
+            val created = ByteBuffer.wrap(bytes).long
+            val jpeg = Base64.getEncoder().encodeToString(bytes.copyOfRange(8, bytes.size))
+            return ContentPage("", JSONObject().put("jpeg", jpeg).toString(), created)
+        }
+
         fun decode(bytes: ByteArray): ContentPage {
-            val raw = bytes.decodeToString()
+            val encoded = bytes.decodeToString()
+            val created = encoded.substringBefore('\n').toLong()
+            val raw = encoded.substringAfter('\n')
             val tag = raw.substringBefore('\n')
-            require(tag.startsWith('"') && tag.endsWith('"'))
+            require(tag.removePrefix("W/").startsWith('"') && tag.endsWith('"'))
             val body = raw.substringAfter('\n')
             JSONObject(body)
-            return ContentPage(tag, body)
+            return ContentPage(tag, body, created)
         }
     }
 }
@@ -30,10 +71,16 @@ internal data class ContentPage(val tag: String, val body: String) {
 internal fun contentModule(path: String): String? {
     val route = path.substringBefore('?')
     return when {
-        route == "market/items" -> "market"
+        route == "market/items" || route == "market/inbox" -> "market"
         route == "shares" || route.matches(Regex("shares/[^/]+")) -> "shares"
         route == "experiences" || route == "experiences/me" -> "experiences"
         route.startsWith("campus/") -> "campus"
+        route in setOf("notices","message-states") -> route
+        route in setOf("ai-daily/latest","ai-daily/subscription","ai-daily/favorites") -> "ai-daily"
+        route.startsWith("friendship/") && (route.substringAfter('/') in setOf(
+            "status","profile","activities","answers","portrait","questions","history",
+            "relationships","conversations","blocks","reports"
+        ) || route.matches(Regex("friendship/rounds/[^/]+/(result|registration)"))) -> "friendship"
         else -> null
     }
 }
@@ -42,14 +89,16 @@ internal data class ContentSize(val images: Long, val pages: Long) {
     val total get() = images + pages
 }
 
-internal class ContentFiles(private val root: File, private val limit: Long = 300L * 1024 * 1024) {
-    fun entry(owner: String, path: String, image: Boolean): File {
+internal class ContentFiles(private val root: File, private val limit: Long = CACHE_BYTES) {
+    fun entry(owner: String, path: String, image: Boolean, service: String = ""): File {
         val module = path.substringBefore('?').substringBefore('/')
-        val name = readOwner("content", path) + if (image) ".jpg" else ".page"
+        val name = readOwner("content", "$service:$path") + if (image) ".jpg" else ".page"
         return File(root, "${readOwner("content", owner)}/$module/$name")
     }
 
     private fun files() = root.walkTopDown().filter { it.isFile }.toList()
+
+    fun modules() = files().groupBy { it.parentFile!!.name }.mapValues { (_, list) -> list.sumOf { it.length() } }
 
     fun size(): ContentSize {
         val (images, pages) = files().partition { it.extension == "jpg" }
@@ -68,6 +117,11 @@ internal class ContentFiles(private val root: File, private val limit: Long = 30
     }
 
     fun clear(owner: String?, module: String?) {
+        require(module == null || module.matches(Regex("[a-z-]+")))
+        if (owner == null && module != null) {
+            root.listFiles()?.forEach { File(it, module).deleteRecursively() }
+            return
+        }
         val target = if (owner == null) root else File(root, readOwner("content", owner))
         (if (module == null) target else File(target, module)).deleteRecursively()
     }
@@ -76,11 +130,16 @@ internal class ContentFiles(private val root: File, private val limit: Long = 30
 // Only a successful current-session list/detail can authorize an immutable photo.
 // The grant is never persisted, including across process restarts.
 internal class PhotoAccess {
+    private var owner: String? = null
     private val grants = mutableMapOf<String, Set<String>>()
 
-    @Synchronized fun remember(path: String, result: JSONObject) {
+    @Synchronized fun remember(account: String, path: String, result: JSONObject) {
         val module = contentModule(path) ?: return
-        if (module == "campus") return
+        if (module !in setOf("shares","experiences","market") || path.startsWith("market/inbox")) return
+        if (account != owner) {
+            grants.clear()
+            owner = account
+        }
         val items = if (result.has("items")) result.rows("items") else listOf(result)
         grants[path] = buildSet {
             for (row in items) {
@@ -91,7 +150,7 @@ internal class PhotoAccess {
         }
     }
 
-    @Synchronized fun allows(path: String) = grants.values.any { path in it }
+    @Synchronized fun allows(account: String, path: String) = account == owner && grants.values.any { path in it }
     @Synchronized fun reset() = grants.clear()
 }
 
@@ -101,13 +160,26 @@ internal object ContentCache {
     private val pages = object : LruCache<String, ContentPage>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ContentPage) = value.body.length * 2 + 128
     }
-    private val pictures = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    // Propagate the original JPEG timestamp through the caller's suspend decoder.
+    private class ImageRead(val path: String) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ImageRead>
+        var created: Long? = null
+    }
+    private data class Picture(val value: Bitmap, val created: Long)
+    private val pictures = object : LruCache<String, Picture>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Picture) = value.value.allocationByteCount
     }
     @Volatile private var generation = 0L
-    private fun files(app: Application) = ContentFiles(File(app.cacheDir, "content-v1"))
+    private fun files(app: Application): ContentFiles {
+        // Version 1 did not record the absolute expiry or service. Only browser cache lived here.
+        val legacy = File(app.cacheDir, "content-v1")
+        if (legacy.exists()) legacy.deleteRecursively()
+        return ContentFiles(File(app.cacheDir, "content-v2"))
+    }
 
     suspend fun size(app: Application) = withContext(Dispatchers.IO) { disk.withLock { files(app).size() } }
+
+    suspend fun modules(app: Application) = withContext(Dispatchers.IO) { disk.withLock { files(app).modules() } }
 
     suspend fun clear(app: Application, owner: String? = null, module: String? = null) =
         withContext(Dispatchers.IO) {
@@ -127,48 +199,70 @@ internal object ContentCache {
         null // Eviction, key loss and ENOSPC must not prevent a network read.
     }
 
-    suspend fun read(app: Application, owner: String, path: String, image: Boolean,
+    suspend fun read(app: Application, owner: String, service: String, path: String, image: Boolean,
                      fetch: suspend (ContentPage?, (String) -> Unit) -> String): JSONObject = withContext(Dispatchers.IO) {
         val files = files(app)
-        val file = files.entry(owner, path, image)
+        val file = files.entry(owner, path, image, service)
+        val volatile = memoryOnly(path) || owner == previewOwner
         val key = file.path
         val epoch = generation
         val encrypted = EncryptedFile(app, "content-" + readOwner("content", owner), file)
         requests[key.hashCode() and 63].withLock {
             val cached = disk.withLock {
                 optional {
-                    file.setLastModified(System.currentTimeMillis())
-                    if (image) {
-                        encrypted.read()?.let {
-                            require(it.isNotEmpty())
-                            ContentPage("", Base64.getEncoder().encodeToString(it))
+                    val page = pages.get(key) ?: if (volatile) null else encrypted.read()?.let {
+                        if (image) ContentPage.fromJpeg(it) else ContentPage.decode(it)
+                    }
+                    when {
+                        page == null -> null
+                        !page.valid(path, System.currentTimeMillis()) -> {
+                            pages.remove(key)
+                            if (!volatile) file.delete()
+                            null
                         }
-                    } else pages.get(key) ?: encrypted.read()?.let(ContentPage::decode)?.also { pages.put(key, it) }
+                        else -> {
+                            if (!volatile) file.setLastModified(System.currentTimeMillis())
+                            if (!image) pages.put(key, page)
+                            page
+                        }
+                    }
                 }
             }
-            if (image && cached != null) return@withLock JSONObject().put("jpeg", cached.body)
+            val picture = coroutineContext[ImageRead]?.takeIf { image && it.path == path }
+            if (image && cached != null) {
+                picture?.created = cached.created
+                return@withLock JSONObject(cached.body)
+            }
             var tag: String? = null
+            val created = System.currentTimeMillis()
             val body = fetch(cached) { tag = it }
             val result = JSONObject(body)
+            picture?.created = created
             if (image || tag != null) disk.withLock {
                 if (epoch == generation) optional {
-                    val data = if (image) Base64.getDecoder().decode(result.getString("jpeg"))
-                    else ContentPage(requireNotNull(tag), body).also { pages.put(key, it) }.encode()
-                    file.parentFile?.mkdirs()
-                    encrypted.write(data)
-                    files.trim()
+                    val page = ContentPage(tag.orEmpty(), body, created)
+                    if (!image) pages.put(key, page)
+                    if (!volatile) {
+                        file.parentFile?.mkdirs()
+                        encrypted.write(if (image) page.jpeg() else page.encode())
+                        files.trim()
+                    }
                 }
             }
             result
         }
     }
 
-    suspend fun bitmap(owner: String, path: String, thumb: Boolean, decode: suspend () -> Bitmap): Bitmap {
-        val key = "$owner:$path:$thumb"
+    suspend fun bitmap(owner: String, service: String, path: String, thumb: Boolean, decode: suspend () -> Bitmap): Bitmap {
+        val key = "$service:$owner:$path:$thumb"
         val epoch = generation
-        pictures.get(key)?.let { return it }
-        val bitmap = decode()
-        disk.withLock { if (generation == epoch) pictures.put(key, bitmap) }
+        val now = System.currentTimeMillis()
+        pictures.get(key)?.takeIf { now >= it.created && now < expiresAt(path, it.created) }?.let { return it.value }
+        val read = ImageRead(path)
+        val bitmap = withContext(read) { decode() }
+        read.created?.let { created ->
+            disk.withLock { if (generation == epoch) pictures.put(key, Picture(bitmap, created)) }
+        }
         return bitmap
     }
 }

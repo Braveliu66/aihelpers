@@ -37,11 +37,26 @@ pub(super) async fn status(State(s): State<Market>, h: HeaderMap) -> Reply {
     'serverTime',floor(extract(epoch FROM now())*1000)::bigint,'roundId',r.id::text,
     'cutoffAt',(extract(epoch FROM r.cutoff)*1000)::bigint,'revealAt',(extract(epoch FROM r.reveal_at)*1000)::bigint,
     'registered',EXISTS(SELECT FROM friendship.registration WHERE round_id=r.id AND account=$1),
-    'unread',(SELECT count(*) FROM friendship.delivery d JOIN friendship.active_thread t ON t.id=d.thread
-    WHERE d.recipient=$1 AND NOT d.seen AND d.status IN ('waiting','purge','done')))
-    FROM friendship.round r LEFT JOIN academic.friendship_identity i ON i.account=$1
+    'unread',CASE WHEN EXISTS(SELECT FROM friendship.delivery d WHERE d.recipient=$1
+        AND NOT d.seen AND d.status IN ('waiting','purge','done')) THEN NULL ELSE 0 END)
+    FROM friendship.round r LEFT JOIN LATERAL (SELECT account,gender,grade,college
+        FROM academic.friendship_identity WHERE account=$1 LIMIT 1) i ON true
     LEFT JOIN friendship.profile p ON p.account=$1 WHERE r.id=$2::text::date")
     .bind(id).bind(round).fetch_one(&s.db).await.map_err(db_error)?;
+    // Avoid planning the active-thread view on every idle poll. When there is
+    // pending mail the same authorization predicate must still filter the count.
+    if v["unread"].is_null() {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM friendship.delivery d
+            JOIN friendship.active_thread t ON t.id=d.thread
+            WHERE d.recipient=$1 AND NOT d.seen AND d.status IN ('waiting','purge','done')",
+        )
+        .bind(id)
+        .fetch_one(&s.db)
+        .await
+        .map_err(db_error)?;
+        v["unread"] = json!(count);
+    }
     let last = if v["eligible"] == true {
         sqlx::query_scalar::<_, Value>(&format!("{HISTORY} LIMIT 1"))
             .bind(id)

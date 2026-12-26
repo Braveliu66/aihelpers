@@ -185,8 +185,13 @@ paths:
       operationId: "friendStatus"
       summary: "查询资格与本周状态，时间为 Unix 毫秒"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304':
+          description: 交友状态未变。复用本地副本时以 X-Youpu-Time 更新 serverTime。
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}, X-Youpu-Time: {$ref: '#/components/headers/ServerClock'}}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}, X-Youpu-Time: {$ref: '#/components/headers/ServerClock'}}
           description: "查询资格与本周状态，时间为 Unix 毫秒"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendStatus"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -195,8 +200,11 @@ paths:
       operationId: "friendProfile"
       summary: "读取交友卡"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "读取交友卡"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendProfile"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -220,8 +228,11 @@ paths:
       operationId: "friendActivities"
       summary: "读取活动偏好"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "读取活动偏好"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendActivities"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -238,8 +249,10 @@ paths:
       operationId: "friendAnswers"
       summary: "读取问答"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
-        '200': {description: "读取问答",content: {"application/json":{schema: {$ref: "#/components/schemas/FriendAnswers"}}}}
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '200': {headers: {ETag: {$ref: '#/components/headers/ContentTag'}}, description: "读取问答",content: {"application/json":{schema: {$ref: "#/components/schemas/FriendAnswers"}}}}
         default: {$ref: "#/components/responses/FriendError"}
     put:
       operationId: "friendSaveAnswers"
@@ -254,8 +267,11 @@ paths:
       operationId: "friendPortrait"
       summary: "读取本人确认的画像"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "读取本人确认的画像"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendPortrait"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -272,8 +288,11 @@ paths:
       operationId: "friendQuestions"
       summary: "读取当前版本题库、活动和可用标签"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "读取当前版本题库、活动和可用标签"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendQuestions"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -308,9 +327,11 @@ paths:
       operationId: "friendRegistration"
       summary: "本人报名，未报名返回空对象"
       security: [{session: []}]
-      parameters: [{name: "id",in: "path",required: true,schema: {type: "string",format: "date"}}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}, {name: "id",in: "path",required: true,schema: {type: "string",format: "date"}}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "本人报名，未报名返回空对象"
           content:
             application/json: {schema: {anyOf: [{$ref: "#/components/schemas/FriendRegistration"},{type: "object",maxProperties: 0}]}}
@@ -339,9 +360,11 @@ paths:
       operationId: "friendResult"
       summary: "仅向本人返回已揭晓匹配卡"
       security: [{session: []}]
-      parameters: [{name: "id",in: "path",required: true,schema: {type: "string",format: "date"}}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}, {name: "id",in: "path",required: true,schema: {type: "string",format: "date"}}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "仅向本人返回已揭晓匹配卡"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendResult"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -350,8 +373,11 @@ paths:
       operationId: "friendHistory"
       summary: "查询本人已截止的匹配历史"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "查询本人已截止的匹配历史"
           content:
             application/json:
@@ -391,8 +417,11 @@ paths:
       operationId: "friendRelationships"
       summary: "本人关系与邀约"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "本人关系与邀约"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendConversations"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -401,8 +430,11 @@ paths:
       operationId: "friendConversations"
       summary: "会话和未读数量"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "会话和未读数量"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendConversations"}}}
         default: {$ref: "#/components/responses/FriendError"}
@@ -532,8 +564,11 @@ paths:
       operationId: getNotices
       security: [{session: []}]
       description: 仅返回本人未撤回且仍可见的通知。普通通知保留 90 天，收藏仍受授权约束。已删除仅返回空正文状态。互动为仍可见的最近 90 天至多 500 条，不含私密正文。
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 当前可见通知及互动摘要
           content:
             application/json:
@@ -591,8 +626,11 @@ paths:
     get:
       operationId: listMessageStates
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 按账号隔离的其他消息去标识状态，不含业务内容
           content:
             application/json:
@@ -669,8 +707,11 @@ paths:
       operationId: "friendBlocks"
       summary: "本人的黑名单"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "本人的黑名单"
           content:
             application/json:
@@ -719,8 +760,11 @@ paths:
       operationId: "friendReports"
       summary: "本人举报处理情况"
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: "本人举报处理情况"
           content:
             application/json:
@@ -879,8 +923,10 @@ paths:
       operationId: experiencePhoto
       security: [{session: []}]
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200': {$ref: '#/components/responses/SharePhoto'}
         '401': {description: 未登录}
         '403': {description: 无有效本校身份}
@@ -911,9 +957,12 @@ paths:
       operationId: marketPhoto
       security: [{session: []}]
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 已重编码并清除定位等元数据的商品图
           content:
             application/json:
@@ -928,8 +977,11 @@ paths:
     get:
       operationId: marketInbox
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 本人消息目录，不含正文。按 item 分组，mode 非 normal 或 blocked 时不进常规列表。仅本人 me 含 showGender。
           content:
             application/json:
@@ -1084,7 +1136,9 @@ paths:
       operationId: getSharePhoto
       security: [{session: []}]
       description: 使用图片 UUID，按所属分享核对学校权限。
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200': {$ref: '#/components/responses/SharePhoto'}
         '400': {description: 参数或内容无效}
         '401': {description: 登录已失效}
@@ -1173,8 +1227,11 @@ paths:
       operationId: getLatestAiDaily
       description: 登录后阅读，未订阅也可用。仅返回符合来源时效的版本。
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 当期状态和有效日报
           content:
             application/json:
@@ -1189,7 +1246,9 @@ paths:
     get:
       operationId: getAiDailySubscription
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200': {$ref: '#/components/responses/AiDailyReader'}
         '401': {description: 需要有谱会话}
     put:
@@ -1233,8 +1292,11 @@ paths:
     get:
       operationId: listAiDailyFavorites
       security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}]
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 本人收藏，最近收藏在前。撤回后不返回原内容。
           content:
             application/json:
@@ -1289,6 +1351,7 @@ paths:
         - {in: query, name: cursor, description: 上一页 nextCursor, schema: {type: string, format: uuid}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
+        '503': {description: 查询暂时繁忙，请稍后重试}
         '304': {$ref: '#/components/responses/ContentUnchanged'}
         '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
@@ -1321,6 +1384,7 @@ paths:
         - {in: query, name: from, description: 发布日期起（含）, schema: {type: string, format: date}}
         - {in: query, name: to, description: 发布日期止（含）, schema: {type: string, format: date}}
       responses:
+        '503': {description: 查询暂时繁忙，请稍后重试}
         '304': {$ref: '#/components/responses/ContentUnchanged'}
         '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
@@ -1352,6 +1416,7 @@ paths:
         - {$ref: '#/components/parameters/ContentVersion'}
         - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
       responses:
+        '503': {description: 查询暂时繁忙，请稍后重试}
         '304': {$ref: '#/components/responses/ContentUnchanged'}
         '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
@@ -1376,6 +1441,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/ContentVersion'}
       responses:
+        '503': {description: 查询暂时繁忙，请稍后重试}
         '304': {$ref: '#/components/responses/ContentUnchanged'}
         '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
@@ -1397,6 +1463,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/ContentVersion'}
       responses:
+        '503': {description: 查询暂时繁忙，请稍后重试}
         '304': {$ref: '#/components/responses/ContentUnchanged'}
         '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
@@ -1527,6 +1594,7 @@ paths:
       description: 只读数据库。已绑定账号或教务直登平台会话仅查询本人及所属校区，短期流程票据仅可读 schedule。jobs 返回最近 100 个任务，rooms 返回校区共享批次或 null，其余栏目返回本人记录数组。profile 在 data 中与学院一起返回性别（男或女），缺失时为 null 或省略，无需另行授权。schedule 周表的 data.dates 是周一至周日的七个月日字符串（MM/DD）。总表和未核实日期的旧记录不含此字段。
       security: [{session: []}]
       parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
         - name: section
           in: path
           required: true
@@ -1548,7 +1616,10 @@ paths:
           description: 仅 rooms 支持，教学楼原名，可与 week 一同传入。
           schema: {type: string, minLength: 1, maxLength: 256}
       responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '503': {description: 空教室查询暂时繁忙}
         '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
           description: 最近核实的结果，不直接访问教务网站
           content:
             application/json:
@@ -1706,6 +1777,9 @@ paths:
         '401': {description: 缺少令牌或格式错误}
 components:
   headers:
+    ServerClock:
+      description: 当前服务器时间，Unix 毫秒。
+      schema: {type: integer, format: int64}
     ContentTag:
       description: 当前用户可见响应的版本标识，按账号及完整查询条件隔离。
       schema: {type: string}
@@ -2355,6 +2429,7 @@ components:
             properties:
               id: {type: string, format: uuid}
     SharePhoto:
+      headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
       description: JPEG 图片
       content:
         application/json:
@@ -2370,6 +2445,7 @@ components:
           schema:
             type: object
     AiDailyReader:
+      headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
       description: 本人日报状态。日期均按北京时间。仅当已订阅、今日已出刊且尚未看完时提醒。
       content:
         application/json:

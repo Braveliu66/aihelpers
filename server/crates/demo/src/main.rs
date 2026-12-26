@@ -1,4 +1,5 @@
 mod auth;
+mod browse;
 mod campus;
 mod daily;
 mod experience;
@@ -30,8 +31,7 @@ use axum::{
 use axum_server::tls_rustls::RustlsConfig;
 use std::{net::Ipv4Addr, time::Instant};
 
-// Only finite JSON reads participate. Always run the handler (including its
-// visibility checks) before comparing the exact representation for this viewer.
+// Only finite reads participate. Check the current viewer before returning 304.
 async fn conditional_content(request: Request, next: Next) -> Response {
     use axum::{
         body::{Body, to_bytes},
@@ -40,44 +40,68 @@ async fn conditional_content(request: Request, next: Next) -> Response {
     };
     use sha2::{Digest, Sha256};
     let path = request.uri().path();
-    if request.method() != Method::GET
-        || !(path.starts_with("/api/v1/campus/")
-            || matches!(
-                path,
-                "/api/v1/market/items"
-                    | "/api/v1/shares"
-                    | "/api/v1/experiences"
-                    | "/api/v1/experiences/me"
-            )
-            || (path.starts_with("/api/v1/shares/") && path.matches('/').count() == 4))
-    {
+    let relative = path.strip_prefix("/api/v1/").unwrap_or("");
+    if request.method() != Method::GET || !browse::conditional(relative) {
         return next.run(request).await;
     }
+    let timed = relative == "friendship/status";
     let previous = request.headers().get(header::IF_NONE_MATCH).cloned();
     let response = next.run(request).await;
     if response.status() != StatusCode::OK {
         return response;
     }
+    if let Some(tag) = response.headers().get(header::ETAG).cloned() {
+        return check_tag(response, previous.as_ref(), tag.to_str().unwrap());
+    }
     let (mut parts, body) = response.into_parts();
     let Ok(bytes) = to_bytes(body, usize::MAX).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let tag = format!(r#""{:x}""#, Sha256::digest(&bytes));
+    // The clock advances even when the authorized profile and matching status do not.
+    let tag = if timed {
+        let Ok(mut data) =
+            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)
+        else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let Some(clock) = data.remove("serverTime").and_then(|v| v.as_i64()) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        parts.headers.insert("x-youpu-time", clock.into());
+        format!(
+            r#"W/"{:x}""#,
+            Sha256::digest(serde_json::to_vec(&data).unwrap())
+        )
+    } else {
+        format!(r#""{:x}""#, Sha256::digest(&bytes))
+    };
     parts.headers.insert(header::ETAG, tag.parse().unwrap());
-    if previous
-        .as_ref()
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|s| {
-            s.split(',')
-                .map(str::trim)
-                .any(|t| t == "*" || t.trim_start_matches("W/") == tag)
-        })
-    {
-        parts.status = StatusCode::NOT_MODIFIED;
-        parts.headers.remove(header::CONTENT_LENGTH);
-        return Response::from_parts(parts, Body::empty());
+    check_tag(
+        Response::from_parts(parts, Body::from(bytes)),
+        previous.as_ref(),
+        &tag,
+    )
+}
+
+fn check_tag(
+    mut response: Response,
+    previous: Option<&axum::http::HeaderValue>,
+    tag: &str,
+) -> Response {
+    use axum::{
+        body::Body,
+        http::{StatusCode, header},
+    };
+    if previous.and_then(|h| h.to_str().ok()).is_some_and(|s| {
+        s.split(',')
+            .map(str::trim)
+            .any(|t| t == "*" || t.trim_start_matches("W/") == tag.trim_start_matches("W/"))
+    }) {
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        *response.body_mut() = Body::empty();
     }
-    Response::from_parts(parts, Body::from(bytes))
+    response
 }
 
 async fn monitor(request: Request, next: Next) -> Response {
@@ -101,12 +125,14 @@ async fn monitor(request: Request, next: Next) -> Response {
     );
     if let Some(route) = route {
         metrics::record(route.as_str(), response.status(), start.elapsed());
-        println!(
-            "{method} {} {} {}ms",
-            route.as_str(),
-            response.status().as_u16(),
-            start.elapsed().as_millis()
-        );
+        if !cfg!(test) {
+            println!(
+                "{method} {} {} {}ms",
+                route.as_str(),
+                response.status().as_u16(),
+                start.elapsed().as_millis()
+            );
+        }
     }
     response
 }
@@ -146,6 +172,14 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
         .await?
     {
         sqlx::raw_sql(include_str!("../../../migrations/028_library.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('campus.browse_version') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/029_browse_cache.sql"))
             .execute(&mut *tx)
             .await?;
     }
@@ -215,9 +249,10 @@ fn shared_api(
         .merge(notices::routes())
         .merge(shares::routes())
         .merge(experience::routes())
-        .with_state(accounts)
+        .with_state(accounts.clone())
         .merge(friendship::routes(market.clone()))
         .merge(market.routes())
+        .layer(middleware::from_fn_with_state(accounts, browse::shared))
         .layer(middleware::from_fn(conditional_content))
         .layer(middleware::from_fn(monitor))
 }
@@ -239,7 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some()
         && std::env::var("YOUPU_SCHOOL_PROBE").as_deref() == Ok("1");
     let public = paired::load(container, usb, probe, std::env::var_os("YOUPU_PUBLIC_DIR"))?;
-    let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+    let db = database(&std::env::var("DATABASE_URL")?).await?;
     init(&db).await?;
     let market = if probe {
         market::Market::offline(db.clone())
@@ -275,6 +310,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         serve_local(db, accounts, market, usb, probe).await?;
     }
     Ok(())
+}
+
+async fn database(url: &str) -> Result<PgPool, sqlx::Error> {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(12)
+        .acquire_timeout(std::time::Duration::from_millis(500))
+        // Avoid a second database round trip on every hot identity lookup.
+        .test_before_acquire(false)
+        .before_acquire(|conn, meta| {
+            Box::pin(async move {
+                if meta.idle_for >= std::time::Duration::from_secs(1) {
+                    sqlx::Connection::ping(conn).await?;
+                }
+                Ok(true)
+            })
+        })
+        .connect(url)
+        .await
 }
 
 async fn serve_local(

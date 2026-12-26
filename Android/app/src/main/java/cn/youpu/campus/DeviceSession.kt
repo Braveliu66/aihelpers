@@ -1,6 +1,7 @@
 package cn.youpu.campus
 
 import android.app.Application
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,6 +53,7 @@ internal class DeviceSession(private val app: Application) {
     }
 
     fun select(owner: String?) {
+        photos.reset()
         active.edit().putString("owner", owner).apply()
     }
 
@@ -68,6 +70,7 @@ internal class DeviceSession(private val app: Application) {
     }
 
     suspend fun remove(owner: String): Account? = lock.withLock {
+        photos.reset()
         ContentCache.clear(app, owner)
         val file = vault(owner)
         val previous = try { file.load() } finally { file.forget() }
@@ -116,37 +119,55 @@ internal class DeviceSession(private val app: Application) {
     }
 
     private val photos = PhotoAccess()
+    private suspend fun cacheScope() = withContext(kotlinx.coroutines.Dispatchers.IO) { api.cacheScope }
+    private val checks = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+    // Only overlapping calls for this token share a check. Never reuse a completed grant.
+    private suspend fun verifyCampus(token: String) {
+        val mine = CompletableDeferred<Unit>()
+        val prior = synchronized(checks) { checks.putIfAbsent(token, mine) }
+        if (prior != null) return prior.await()
+        try {
+            requireCampusBinding(api.authenticated("school/profile/verification", "GET", null, token))
+            mine.complete(Unit)
+        } catch (e: Throwable) {
+            mine.completeExceptionally(e)
+            throw e
+        } finally {
+            synchronized(checks) { checks.remove(token) }
+        }
+    }
 
     suspend fun picture(owner: String, path: String, thumb: Boolean,
                         decode: suspend () -> android.graphics.Bitmap): android.graphics.Bitmap {
         assertActive(owner)
-        val result = if (photos.allows(path)) ContentCache.bitmap(owner, path, thumb, decode) else decode()
+        val result = if (photos.allows(owner, path)) ContentCache.bitmap(owner, cacheScope(), path, thumb, decode) else decode()
         assertActive(owner)
         return result
     }
 
     suspend fun request(owner: String, path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
         val module = contentModule(path)
-        val image = photos.allows(path)
+        val image = photos.allows(owner, path)
         try {
-            if (method != "GET" || (module == null && !image))
-                return authorized(owner) { api.authenticated(path, method, body, it) }
+            if (method != "GET" || (module == null && !image)) {
+                val result = authorized(owner) { api.authenticated(path, method, body, it) }
+                if (method != "GET") photos.reset()
+                return result
+            }
             assertActive(owner)
-            val result = ContentCache.read(app, owner, path, image) { cached, received ->
+            val result = ContentCache.read(app, owner, cacheScope(), path, image) { cached, received ->
                 authorized(owner) { token ->
                     // 兼容仍对普通会话开放校园栏目的旧服务。只查绑定，不发起在读核验。
-                    if (module == "campus") requireCampusBinding(
-                        api.authenticated("school/profile/verification", "GET", null, token)
-                    )
+                    if (module == "campus") verifyCampus(token)
                     api.content(path, token, cached, received)
                 }
             }
             assertActive(owner)
-            if (!image) photos.remember(path, result)
+            if (!image) photos.remember(owner, path, result)
             return result
         } catch (e: ApiError) {
-            if (e.status == 404) photos.reset()
-            if (e.status == 401 || e.status == 403) {
+            if (e.status == 401 || e.status == 403 || e.status == 404) {
                 photos.reset()
                 if (e.status == 401) ContentCache.clear(app, owner)
                 else if (module != null || image) ContentCache.clear(app, owner, path.substringBefore('?').substringBefore('/'))

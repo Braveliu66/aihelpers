@@ -15,7 +15,21 @@ internal fun CacheSettings(app: Application) {
     val scope = rememberCoroutineScope()
     var size by remember { mutableStateOf<ContentSize?>(null) }
     var clearing by remember { mutableStateOf(false) }
-    LaunchedEffect(app) { size = ContentCache.size(app) }
+    var modules by remember { mutableStateOf(emptyMap<String, Long>()) }
+    suspend fun refresh() {
+        size = ContentCache.size(app)
+        modules = ContentCache.modules(app)
+    }
+    fun clear(module: String? = null) {
+        clearing = true
+        scope.launch {
+            try {
+                ContentCache.clear(app, module = module)
+                refresh()
+            } finally { clearing = false }
+        }
+    }
+    LaunchedEffect(app) { refresh() }
     fun amount(bytes: Long) = when {
         bytes < 1024 -> "$bytes B"
         bytes < 1048576 -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
@@ -24,22 +38,26 @@ internal fun CacheSettings(app: Application) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("浏览缓存", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-        size?.let { Text(amount(it.total) + " / 300 MB", color = colors.primary) }
+        size?.let { Text(amount(it.total) + " / $CACHE_MB MB", color = colors.primary) }
     }
     size?.let {
-        LinearProgressIndicator(progress = { (it.total / (300f * 1024 * 1024)).coerceIn(0f, 1f) },
+        LinearProgressIndicator(progress = { (it.total / CACHE_BYTES.toFloat()).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp))
         AgentCaption("图片 " + amount(it.images) + "　内容 " + amount(it.pages))
     } ?: AgentCaption("正在计算占用…")
     Spacer(Modifier.height(8.dp))
     AgentCaption("自动清理最久未使用的缓存。清除后再次浏览需下载，不影响聊天、草稿和个人资料。")
-    TextButton(modifier = Modifier.mintPress(), enabled = !clearing && (size?.total ?: 0) > 0, onClick = {
-        clearing = true
-        scope.launch {
-            try {
-                ContentCache.clear(app)
-                size = ContentCache.size(app)
-            } finally { clearing = false }
+    val labels = mapOf("market" to "集市", "shares" to "好物与美食", "experiences" to "经验与求助",
+        "campus" to "校园资讯与校招", "ai-daily" to "AI 日报")
+    for ((module, bytes) in modules.entries.sortedByDescending { it.value }) {
+        val label = labels[module] ?: continue
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("$label  ${amount(bytes)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(enabled = !clearing, onClick = { clear(module) }) { Text("清除") }
         }
-    }) { Text(if (clearing) "正在清除…" else "清除浏览缓存") }
+    }
+    AgentCaption("帖子和图片最多保留 7 天。交友卡和会话目录仅在内存中复用。")
+    TextButton(modifier = Modifier.mintPress(), enabled = !clearing, onClick = { clear() }) {
+        Text(if (clearing) "正在清除…" else "清除浏览缓存")
+    }
 }
