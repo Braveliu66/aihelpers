@@ -53,7 +53,7 @@ internal fun AgentHub(s: AssistantSession, back: () -> Unit, page: (String) -> U
         }
         if (!s.guest) FilledTonalButton({ open("管理关注") },Modifier.fillMaxWidth()) { Text("主动分析与关注") }
         Text("本机查询",fontWeight=FontWeight.Bold,fontSize=18.sp)
-        Text("不调用模型。缺少缓存时，部分查询需要连接有谱。",fontSize=13.sp)
+        Text("不调用模型。缺少缓存时，部分查询需要连接问小懂。",fontSize=13.sp)
         ToolRegistry.sources.forEach { source ->
             OutlinedCard(onClick={ lookup(source) },modifier=Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {

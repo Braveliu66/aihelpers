@@ -28,7 +28,7 @@ internal fun UsageStatistics(owner: String, range: StatRange) {
     var error by remember { mutableStateOf(false) }
     val since=meter.since?.let(LocalDate::parse)
     StatCard("本机使用统计") {
-        StatHint("只汇总有谱在前台获得焦点的时间、打开次数和各功能访问次数。按账号保存在这台设备上，不记录页面内容，不上传，不读取其他 App。")
+        StatHint("只汇总问小懂在前台获得焦点的时间、打开次数和各功能访问次数。按账号保存在这台设备上，不记录页面内容，不上传，不读取其他 App。")
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text(if (meter.enabled) "正在记录" else "记录已关闭",Modifier.weight(1f))
             Switch(meter.enabled,meter::enable,enabled=!working)

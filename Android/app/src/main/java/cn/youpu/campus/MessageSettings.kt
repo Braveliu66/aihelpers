@@ -152,7 +152,7 @@ internal fun MessageSettings(app: Application, owner: String, back: () -> Unit) 
                     style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider()
                 Text("管理员通知与回执", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                Text("有谱可使用已获准的学校、学院、年级和专业匹配通知。管理员可以查看本人收到管理员通知的账号、送达及阅读时间。关闭定向后仍可接收全体公告和指定账号通知。")
+                Text("问小懂可使用已获准的学校、学院、年级和专业匹配通知。管理员可以查看本人收到管理员通知的账号、送达及阅读时间。关闭定向后仍可接收全体公告和指定账号通知。")
                 NotificationSwitch("按学籍接收定向通知", options["targeting"] != false, !saving) {
                     saving = true
                     error = ""

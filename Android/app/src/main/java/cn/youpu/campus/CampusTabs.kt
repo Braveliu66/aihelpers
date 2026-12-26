@@ -324,11 +324,11 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 when (dialog) {
-                    "闲置集市" -> Text("请先登录有谱或教务账号。未绑定教务的账号也可以在同城购买。")
-                    "好物分享" -> Text("好物分享仅限本校同学，请使用已关联学校的有谱账号登录。")
+                    "闲置集市" -> Text("请先登录问小懂或教务账号。未绑定教务的账号也可以在同城购买。")
+                    "好物分享" -> Text("好物分享仅限本校同学，请使用已关联学校的问小懂账号登录。")
                     "经验分享" -> Text("经验分享仅限本校同学，请使用已核验学校身份的账号登录。")
-                    "登录后查看" -> Text("登录有谱后即可查看 AI 日报。")
-                    "本校学生专享" -> Text("仅限本校学生查看，请先关联教务身份。可使用哈工大（威海）教务账号或已绑定的有谱账号登录。")
+                    "登录后查看" -> Text("登录问小懂后即可查看 AI 日报。")
+                    "本校学生专享" -> Text("仅限本校学生查看，请先关联教务身份。可使用哈工大（威海）教务账号或已绑定的问小懂账号登录。")
                     "搜索功能" -> {
                         OutlinedTextField(query, { query = it }, placeholder = { Text("搜索校园功能") }, singleLine = true)
                         val results = tools.filter { it.first.contains(query.trim()) }
@@ -356,8 +356,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                             } else Text("登录后可导出本机保存的个人资料。")
                         }
                         Text(if (academic)
-                            "有谱手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
-                            else if (guest) "体验模式不读取教务资料。" else "有谱手机登录有效期为一年。")
+                            "问小懂手机登录有效期为一年。教务账号和密码在手机加密保存，教务验证失效仅暂停教务功能。退出登录会清除本机登录资料。"
+                            else if (guest) "体验模式不读取教务资料。" else "问小懂手机登录有效期为一年。")
                     }
                     else -> Text("此功能暂未开放。")
                 }
@@ -451,7 +451,7 @@ private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, rev
         }
         Column {
             Text(if (model.preview) "威海校区学生" else if (academic) "教务账号" else account?.username ?: "体验访客", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Text(if (model.preview) "$school · 仅公开信息" else if (academic) school else if (guest) "尚未登录" else "有谱账号",
+            Text(if (model.preview) "$school · 仅公开信息" else if (academic) school else if (guest) "尚未登录" else "问小懂账号",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

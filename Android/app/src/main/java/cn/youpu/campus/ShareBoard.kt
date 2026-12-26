@@ -64,7 +64,7 @@ internal class ShareBoard(app: Application, private val owner: String, private v
             return withContext(Dispatchers.IO) { session.request(owner, path, method, body) }
         } catch (e: ApiError) {
             if (e.status == 401 || e.status == 403) {
-                denied = if (e.status == 403) "好物分享仅限本校同学，请先关联学校身份。" else "请重新登录有谱。"
+                denied = if (e.status == 403) "好物分享仅限本校同学，请先关联学校身份。" else "请重新登录问小懂。"
                 pages.values.forEach { it.reset() }
                 post = null
                 draft = null

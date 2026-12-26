@@ -18,7 +18,7 @@ android {
         versionName = "0.19-dev"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
         buildConfigField("boolean", "PAIRED_API", "false")
-        manifestPlaceholders["appName"] = "有谱"
+        manifestPlaceholders["appName"] = "问小懂"
     }
     buildTypes { debug {
         val schoolProbe = providers.gradleProperty("youpuSchoolProbe").orNull == "true"
@@ -38,7 +38,8 @@ android {
         buildConfigField("int", "API_PORT", port)
         buildConfigField("boolean", "HITWH_PREVIEW", preview.toString())
         buildConfigField("boolean", "PAIRED_API", publicNet.toString())
-        if (publicNet) manifestPlaceholders["appName"] = if (linuxProbe) "有谱·Linux 演练" else "有谱·公网版"
+        if (linuxProbe) manifestPlaceholders["appName"] = "问小懂·Linux 演练"
+        else if (!publicNet) manifestPlaceholders["appName"] = "问小懂·调试"
     } }
     val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"
     if (publicNet) sourceSets["debug"].manifest.srcFile("src/paired/AndroidManifest.xml")

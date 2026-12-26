@@ -91,7 +91,7 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
         }
         LaunchedEffect(owner) { journal.attempt { state = insightState(context,owner) } }
         val current = state ?: return@Column
-        Text("开启后，首页会读取本机已有资料和有谱的公开信息更新，结合获准的目标与待办给建议。不会刷新学校或自动改计划。后台模型需另行授权并设置预算。")
+        Text("开启后，首页会读取本机已有资料和问小懂的公开信息更新，结合获准的目标与待办给建议。不会刷新学校或自动改计划。后台模型需另行授权并设置预算。")
         for (source in ToolRegistry.sources) {
             val checked = source in current.enabled
             val needsSchool = source in setOf(CampusSource.EXAMS,CampusSource.SCHEDULE,CampusSource.GRADES,CampusSource.GPA,CampusSource.ROOMS)

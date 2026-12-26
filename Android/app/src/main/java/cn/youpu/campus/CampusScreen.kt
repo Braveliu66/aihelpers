@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -54,8 +55,8 @@ fun CampusScreen(model: CampusModel) {
         Column(Modifier.widthIn(max = 500.dp).fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(vertical = 22.dp)) {
             Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.spring_logo), null, Modifier.size(40.dp))
-                Text("有谱", Modifier.padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 27.sp)
+                Image(painterResource(R.drawable.wenxiaodong), null, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)))
+                Text("问小懂", Modifier.padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 27.sp)
             }
             if (model.stage.isEmpty()) {
                 Image(painterResource(R.drawable.campus_spring), null,
@@ -137,7 +138,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Glyph(R.drawable.ic_landmark)
         Text("哈尔滨工业大学（威海）", Modifier.padding(start = 10.dp))
-    } else if (register) Text("创建有谱账号 · 用户名可用汉字、字母、数字、下划线和短横线。")
+    } else if (register) Text("创建问小懂账号 · 用户名可用汉字、字母、数字、下划线和短横线。")
     val fields = OutlinedTextFieldDefaults.colors(
         unfocusedContainerColor = colors.surfaceVariant.copy(alpha = .52f),
         unfocusedBorderColor = colors.outlineVariant.copy(alpha = .45f)

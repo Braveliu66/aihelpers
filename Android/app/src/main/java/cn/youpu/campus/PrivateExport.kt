@@ -89,7 +89,7 @@ private fun ExportItem.text(read: (LocalDate) -> SavedEntry?) = when (this) {
 internal fun privateText(selected: List<ExportItem>, read: (LocalDate) -> SavedEntry?) = buildString {
     require(selected.isNotEmpty())
     require(selected.distinctBy { it.kind to it.id }.size == selected.size)
-    appendLine("有谱 · 个人资料").appendLine("共 ${selected.size} 条")
+    appendLine("问小懂 · 个人资料").appendLine("共 ${selected.size} 条")
     for ((kind, items) in selected.groupBy { it.kind }) {
         appendLine().appendLine("════════════════════")
         appendLine("${kind.label}　·　${items.size} 条")

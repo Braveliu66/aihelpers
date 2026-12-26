@@ -44,7 +44,7 @@ private fun schoolError(e: Exception) = when (e) {
         else -> "教务服务暂时不可用。"
     }
     is java.net.SocketTimeoutException -> "连接超时，请重试。"
-    is java.io.IOException -> "无法连接有谱，请检查网络。"
+    is java.io.IOException -> "无法连接问小懂，请检查网络。"
     else -> "资料格式异常，暂时无法更新。"
 }
 
