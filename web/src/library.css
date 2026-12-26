@@ -1,0 +1,624 @@
+.libPage,
+.libWorkspace,
+.libNote {
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.libPage {
+  container-type: inline-size;
+  min-height: 90%;
+}
+.libHeading,
+.libTools,
+.libRow,
+.libLine,
+.libGroups,
+.libTabs,
+.libHint {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.libHeading {
+  margin: 24px 0 15px;
+  flex-wrap: wrap;
+}
+.libHeading:first-child {
+  margin-top: 0;
+}
+.libHeading h3,
+.libHeading h1 {
+  margin: 0 auto 0 0;
+}
+.libHeading h3 {
+  font-size: 17px;
+  letter-spacing: 0.2px;
+}
+.libHeading small,
+.libRow small,
+.libBook small,
+.libReader small,
+.libNoteRow small {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+.libDrag {
+  outline: 2px dashed var(--green);
+  outline-offset: -8px;
+}
+.libShelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 14px;
+}
+.libBook {
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  text-align: left;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 600;
+  min-width: 0;
+}
+.libBook span {
+  flex: 1;
+}
+.libBook > svg:last-child {
+  color: var(--muted);
+  align-self: flex-start;
+}
+.libBook small,
+.libNoteRow small {
+  display: block;
+  margin-top: 10px;
+}
+.libBook:hover {
+  border-color: var(--green);
+}
+.libCover {
+  width: 70px;
+  height: 88px;
+  flex: none;
+  border-radius: 3px 7px 7px 3px;
+  color: #796bac;
+  background: #eae6fc;
+  box-shadow: inset 4px 0 #0001;
+}
+.libCover.math {
+  color: #398870;
+  background: #d6eee1;
+}
+.libCover.physics {
+  color: #5883ae;
+  background: #dbeaf9;
+}
+.libRow {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  gap: 18px;
+}
+.libRow > small {
+  flex-basis: 18%;
+  min-width: 70px;
+}
+.libLine {
+  padding: 16px 0;
+  font-weight: 500;
+  flex: 1;
+  text-align: left;
+}
+.libLine svg {
+  flex: none;
+  color: var(--green);
+}
+.libRow .libLine small {
+  white-space: nowrap;
+}
+.libRow:hover,
+.libLine:hover,
+.libTabs button:hover,
+.libTools button:not(.btn):hover,
+.libNoteRow:hover,
+.libRef:hover,
+.libGroups button:hover {
+  background: var(--hover);
+}
+.libRow button:not(.libLine),
+.libTools button,
+.libGroups button,
+.libTabs button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.libRow button:not(.libLine, .btn),
+.libTools button:not(.btn) {
+  padding: 6px;
+  color: var(--green);
+  border-radius: 6px;
+}
+.libTools button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.libDrop {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border: 1px dashed var(--line);
+  margin-top: 25px;
+  border-radius: 10px;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.libGroups {
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+.libGroups button {
+  padding: 9px 16px;
+  border-radius: 9px;
+}
+.libGroups .sel,
+.libTabs .sel,
+.libNoteRow.sel {
+  background: var(--tint);
+  color: var(--green);
+}
+.libDialog {
+  background: var(--surface);
+  color: var(--ink);
+  border: none;
+  border-radius: 16px;
+  width: min(380px, 90vw);
+  padding: 24px;
+}
+.libDialog::backdrop {
+  background: #0f201c44;
+}
+.libDialog label {
+  display: block;
+  margin: 16px 0;
+  font-size: 13px;
+}
+.libDialog input {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+}
+.libDialog .libTools {
+  justify-content: flex-end;
+}
+.libWorkspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--surface);
+  min-height: min(570px, 80dvh);
+}
+.libTabs {
+  overflow: auto;
+  gap: 5px;
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  flex: none;
+}
+.libTabs > span {
+  display: inline-flex;
+}
+.libTabs button {
+  font-size: 13px;
+  padding: 7px 8px;
+}
+.libTabs span button:first-child {
+  display: block;
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.libTabs .sel,
+.libTabs button {
+  border-radius: 7px;
+}
+.libReader {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.libTools {
+  padding: 10px 17px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  gap: 5px;
+  font-size: 13px;
+}
+.libTools strong {
+  font-size: 15px;
+}
+.libReader .libTools small,
+.libReader .libTools select,
+.libNote .libTools > .muted {
+  margin-right: auto;
+}
+.libTools input,
+.libTools select {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1;
+}
+.libTools .btn {
+  padding: 6px 11px;
+}
+.libActions {
+  justify-content: center;
+  gap: 12px;
+  padding: 7px;
+}
+.libActions .muted {
+  font-size: 12px;
+}
+.libPager {
+  justify-content: center;
+  gap: 15px;
+  padding: 7px;
+}
+.libPager input {
+  width: 58px;
+  padding: 3px 4px;
+  text-align: center;
+  font-size: 13px;
+}
+.libNote:not(.full) {
+  height: 100%;
+}
+.libHint {
+  color: var(--green);
+  background: var(--tint);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.libScroll {
+  flex: 1;
+  overflow: auto;
+  background: var(--bg);
+  padding: 20px;
+  position: relative;
+}
+.libSheet {
+  font-family: Georgia, 'Songti SC', SimSun, serif;
+  max-width: 670px;
+  min-height: 100%;
+  background: var(--surface);
+  box-shadow: 0 2px 10px #1321180b;
+  border: 1px solid var(--line);
+  margin: auto;
+  padding: 6% 8%;
+  font-size: 17px;
+  line-height: 2;
+  text-align: justify;
+}
+.libSheet h2 {
+  font-size: clamp(20px, 2vw, 28px);
+  margin: 12px 0 20px;
+  border-bottom: 1px solid var(--line);
+  color: var(--green);
+  padding-bottom: 12px;
+}
+.libSheet p {
+  margin: 12px 0;
+}
+.libSheet footer {
+  text-align: center;
+  color: var(--muted);
+  margin-top: 28px;
+}
+.libGraph {
+  width: 100%;
+  max-width: 390px;
+  display: block;
+  margin: 16px auto;
+  background: #f7fbf9;
+  border-radius: 8px;
+}
+.libEq {
+  text-align: center;
+  background: var(--tint);
+  padding: 20px;
+  font-size: 22px;
+  color: var(--green);
+}
+.libZoom {
+  position: sticky;
+  width: max-content;
+  left: 0;
+  top: 0;
+  margin: 0 auto 10px;
+  z-index: 2;
+  background: var(--surface);
+  padding: 6px;
+  border-radius: 10px;
+}
+.libZoom button {
+  padding: 4px 8px;
+}
+.libPdf {
+  position: relative;
+  background: white;
+  margin: auto;
+}
+.libPdf canvas {
+  display: block;
+  max-width: none;
+}
+.libPdfText {
+  position: absolute;
+  inset: 0;
+  line-height: 1;
+  overflow: clip;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.libPdfText :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+}
+.libPdfText > :not(.markedContent),
+.libPdfText .markedContent span:not(.markedContent) {
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv));
+}
+.libPdfText .markedContent {
+  display: contents;
+}
+.libPdfText ::selection {
+  background: #9bc6ff80;
+}
+.libSheet::highlight(lib-mark),
+.libSheet ::highlight(lib-mark),
+.libPdfText ::highlight(lib-mark) {
+  background-color: #f8c25078;
+}
+.libDesk {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  container-type: inline-size;
+}
+.libNotebook {
+  width: 200px;
+  border-right: 1px solid var(--line);
+  padding: 16px;
+  overflow: auto;
+}
+.libNotebook .btn {
+  width: 100%;
+  justify-content: center;
+}
+.libNoteRow {
+  display: block;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 15px;
+  border-radius: 8px;
+  margin: 10px 0;
+}
+.libNote {
+  display: flex;
+  flex-direction: column;
+  padding: 0 13px 18px;
+  overflow: auto;
+  gap: 9px;
+  min-height: min(450px, 80dvh);
+  flex: 1;
+  background: var(--surface);
+}
+.libNote.full {
+  padding: 18px 5%;
+  max-width: 880px;
+  margin: 0 auto;
+}
+.libNote input.libTitle {
+  width: 100%;
+  background: transparent;
+  font-size: 19px;
+  font-weight: 600;
+  padding: 9px 0;
+  border: none;
+  color: var(--ink);
+}
+.libNote .libTools {
+  padding: 6px 0;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.libNote .libTools button {
+  padding: 6px;
+}
+.libNote textarea,
+.libRendered {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  flex: 1;
+  resize: none;
+  min-height: 180px;
+  overflow: auto;
+  font: inherit;
+  color: var(--ink);
+  line-height: 1.9;
+  padding: 5px;
+}
+.libNote.full textarea,
+.libNote.full .libRendered {
+  font-size: 16px;
+}
+.libNote textarea:focus {
+  outline: 1px solid var(--line);
+}
+.libRendered img {
+  max-width: 100%;
+}
+.libRendered blockquote {
+  border-left: 2px solid var(--green);
+  padding-left: 10px;
+  color: var(--muted);
+}
+.libRendered pre {
+  overflow: auto;
+  background: var(--bg);
+  padding: 14px;
+  border-radius: 8px;
+}
+.libRef {
+  display: block;
+  width: 100%;
+  background: var(--bg);
+  text-align: left;
+  border-left: 3px solid var(--green);
+  line-height: 1.7;
+  padding: 12px;
+  font-size: 13px;
+  border-radius: 4px;
+  margin: 7px 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.libRef span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.libRef small {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--green);
+  margin-top: 6px;
+}
+@container (max-width:580px) {
+  .libRow {
+    gap: 6px;
+    padding: 0;
+  }
+  .libRow > small,
+  .libNotebook {
+    display: none;
+  }
+  .libNote.full {
+    padding: 12px;
+  }
+  .libCover {
+    width: 54px;
+    height: 70px;
+  }
+  .libHeading {
+    gap: 6px;
+  }
+}
+.libPrivate {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 15px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.libPrivate svg {
+  color: var(--green);
+  flex: none;
+}
+.libWelcome,
+.libBlank {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  padding: 38px 18px;
+}
+.libWelcome {
+  border-radius: 18px;
+  border: 1px dashed var(--line);
+  background: linear-gradient(150deg, var(--surface) 44%, var(--tint));
+  min-height: min(54vh, 480px);
+}
+.libWelcome h2,
+.libBlank h3 {
+  color: var(--ink);
+  margin: 16px 0 0;
+}
+.libWelcome p,
+.libBlank p,
+.libBlank small {
+  line-height: 1.8;
+  color: var(--muted);
+  margin: 10px 0 22px;
+  max-width: 400px;
+}
+.libWelcome div:last-child {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.libStack {
+  display: flex;
+  align-items: center;
+  padding: 22px 0 16px;
+}
+.libStack .libCover {
+  width: 84px;
+  height: 107px;
+  box-shadow:
+    inset 6px 0 #0001,
+    0 10px 20px #13352c18;
+}
+.libStack .libCover:first-child {
+  transform: rotate(-17deg) translate(18px, 6px);
+}
+.libStack .libCover:nth-child(2) {
+  transform: translateY(-12px);
+  z-index: 1;
+}
+.libStack .libCover:last-child {
+  transform: rotate(17deg) translate(-18px, 6px);
+}
+.libBlank {
+  padding: 32px 4px;
+}
+.libBlank span {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  background: var(--tint);
+  color: var(--green);
+}
+.libBlank small {
+  margin-top: 22px;
+}

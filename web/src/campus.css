@@ -1,0 +1,287 @@
+.campus {
+  container: campus / inline-size;
+}
+.campus .tabs {
+  flex-wrap: wrap;
+}
+.campus .tabs button {
+  white-space: nowrap;
+}
+.campWiki {
+  margin-top: 24px;
+  padding: 45px 32px;
+  text-align: center;
+  color: var(--green);
+}
+.campWiki p {
+  line-height: 1.8;
+  margin: 14px auto 24px;
+  color: var(--muted);
+}
+.campWiki a {
+  text-decoration: none;
+}
+.campCats,
+.campTools,
+.campFilters,
+.campActions,
+.campToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.campCats {
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.campCats span,
+.campTools label,
+.campFilters label,
+.campus button:not(.campRow) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.campCats button {
+  padding: 5px 7px;
+  border-radius: 7px;
+}
+.campCats .active,
+.campCats button:hover,
+.campToolbar button:hover {
+  background: var(--tint);
+  color: var(--green);
+}
+.campCats > button:last-child,
+.campTools > button:last-child {
+  margin-left: auto;
+  color: var(--green);
+}
+.campTools {
+  margin: 18px 0;
+  font-size: 13px;
+}
+.campTools label:first-child {
+  padding-left: 10px;
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+  flex: 1;
+  max-width: 330px;
+  min-width: 140px;
+  background: var(--surface);
+}
+.campTools label:first-child:focus-within {
+  border-color: var(--green);
+}
+.campTools label input[type='search'] {
+  border: 0;
+  background: transparent;
+  padding: 9px;
+  width: 100%;
+  min-width: 0;
+}
+.campTools input[type='checkbox'] {
+  accent-color: var(--green);
+}
+.campFilters {
+  margin: -4px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.campFilters input,
+.campFilters select {
+  min-width: 0;
+  max-width: 145px;
+  padding: 7px;
+}
+.campFilters label {
+  flex-wrap: wrap;
+}
+.campus .campLayout {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(235px, 33%) minmax(0, 1fr);
+  height: clamp(480px, calc(100dvh - 270px), 960px);
+}
+.campList,
+.campReader {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.campList {
+  border-right: 1px solid var(--line);
+}
+.campListTop {
+  padding: 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.campList button.campRow {
+  width: 100%;
+  display: block;
+  text-align: left;
+  padding: 16px 18px;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+}
+.campRow:hover {
+  background: var(--hover);
+}
+.campRow.selected {
+  color: var(--green);
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--green);
+}
+.campRow span {
+  font-size: 14px;
+  line-height: 1.65;
+  font-weight: 550;
+}
+.campRow i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: var(--green);
+  border-radius: 50%;
+  margin: 0 7px 2px 0;
+}
+.campRow small {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  margin-top: 9px;
+  font-size: 12px;
+}
+.campBack {
+  padding: 0 18px 14px;
+  color: var(--green);
+}
+.campReader {
+  padding: clamp(20px, 3cqw, 40px) clamp(20px, 4cqw, 60px);
+}
+.campToolbar {
+  margin-bottom: 16px;
+}
+.campToolbar span {
+  margin-right: auto;
+  color: var(--green);
+  font-weight: 550;
+  font-size: 13px;
+}
+.campToolbar button {
+  border-radius: 6px;
+  padding: 5px;
+}
+.campReader h2 {
+  font-size: clamp(20px, 2.5cqw, 28px);
+  line-height: 1.45;
+  margin: 0 0 12px;
+}
+.campMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+  padding-bottom: 20px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.campMeta button {
+  color: var(--green);
+}
+.campText {
+  white-space: pre-wrap;
+  line-height: 2.1;
+  margin: 22px 0;
+  font-size: 15px;
+}
+.campInfo {
+  margin-top: 20px;
+  padding: 14px 18px;
+  background: var(--bg);
+  border-radius: 8px;
+  line-height: 1.9;
+  font-size: 14px;
+}
+.campActions {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.campActions .btn {
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.campFinished {
+  margin-top: 24px;
+}
+.campus button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.campEmpty {
+  padding: 25px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+.campOriginal {
+  width: min(580px, 90vw);
+  max-height: 85vh;
+  border: none;
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 30px;
+  margin: auto;
+}
+.campOriginal button {
+  float: right;
+}
+.campOriginal small {
+  color: var(--muted);
+}
+.campOriginal h2 {
+  margin: 24px 0;
+}
+.campOriginal p {
+  text-align: right;
+}
+.campOriginal::backdrop {
+  background: #001a1959;
+}
+@container campus (max-width: 585px) {
+  .campus .campLayout {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+  }
+  .campList {
+    max-height: 195px;
+    border: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .campReader {
+    max-height: 75vh;
+  }
+  .campList button.campRow {
+    padding: 10px 16px;
+  }
+  .campListTop {
+    padding: 10px 16px;
+  }
+  .campCats {
+    gap: 5px;
+  }
+}

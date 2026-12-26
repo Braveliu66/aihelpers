@@ -1,0 +1,95 @@
+.live-source,
+.live-sources,
+.live-pages,
+.live-status,
+.live-facts > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.live-source {
+  color: var(--green);
+  gap: 4px;
+  text-decoration: none;
+}
+.live-source:hover {
+  text-decoration: underline;
+}
+.campWiki .live-source {
+  justify-content: center;
+}
+.live-sources,
+.live-status {
+  margin: 14px 0;
+  line-height: 1.7;
+}
+.live-campus .campLayout .live-status {
+  padding: 16px;
+}
+.live-campus .campReader,
+.live-item,
+.live-notice {
+  overflow-wrap: anywhere;
+}
+.live-campus .campRow time {
+  white-space: nowrap;
+}
+.live-pages {
+  padding: 10px 6px;
+  justify-content: space-around;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+}
+.live-pages button {
+  display: inline-flex;
+  align-items: center;
+  color: var(--green);
+}
+.live-pages button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.live-facts {
+  margin: 18px 0;
+}
+.live-facts > div {
+  font-size: 14px;
+  align-items: baseline;
+  flex-wrap: nowrap;
+  padding: 7px 0;
+}
+.live-facts dt {
+  width: 5em;
+  flex-shrink: 0;
+}
+.live-facts dd {
+  margin: 0;
+  color: var(--ink);
+}
+.live-item {
+  padding: 20px;
+  margin: 14px 0;
+}
+.live-item p {
+  line-height: 1.9;
+  margin: 12px 0;
+  white-space: pre-line;
+}
+.live-item .campActions {
+  margin-top: 12px;
+  padding: 0;
+  border: none;
+}
+.live-item .campActions button {
+  margin-left: auto;
+}
+.live-notice {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}

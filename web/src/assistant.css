@@ -1,0 +1,340 @@
+.na-wrap {
+  --na-width: 760px;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.na-wrap :where(h1, h2, h3, p, blockquote) {
+  margin: 0;
+}
+.na-wrap button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.na-wrap button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.na-wrap :where(svg) {
+  flex-shrink: 0;
+}
+.na-head,
+.na-row,
+.na-actions,
+.na-toolbar,
+.na-quote,
+.na-mini {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.na-head,
+.na-toolbar {
+  justify-content: space-between;
+}
+.na-head {
+  margin-bottom: 18px;
+}
+.na-head .page-title {
+  margin: 0;
+}
+.na-wrap .tabs {
+  flex-wrap: wrap;
+}
+.na-row {
+  margin-top: 16px;
+  line-height: 1.7;
+}
+.na-row .na-open {
+  justify-content: flex-start;
+  flex: 1;
+  text-align: left;
+  gap: 10px;
+  min-width: 0;
+}
+.na-open span {
+  overflow-wrap: anywhere;
+}
+.na-box strong,
+.na-row button:hover,
+.na-open svg,
+.na-quote svg,
+.na-mini button:hover,
+.na-actions button:not(.btn):hover {
+  color: var(--green);
+}
+.na-row input:not([type='checkbox']) {
+  flex: 1;
+  min-width: 0;
+}
+.na-row input[type='checkbox'] {
+  width: 16px;
+  flex: none;
+}
+.na-actions {
+  font-size: 13px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  color: var(--muted);
+}
+.na-wrap .na-box {
+  padding: 26px;
+  margin: 24px auto 0;
+  max-width: var(--na-width);
+}
+.na-box h2,
+.na-box h3 {
+  font-size: 18px;
+  margin-bottom: 16px;
+}
+.na-box p,
+.na-box label {
+  margin: 15px 0;
+  line-height: 1.75;
+}
+.na-box label {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.na-box label input,
+.na-box label select {
+  width: 180px;
+  max-width: 100%;
+}
+.na-chat {
+  height: calc(100dvh - 264px);
+  min-height: 410px;
+  max-width: var(--na-width);
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.na-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 8px;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.na-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  justify-content: center;
+}
+.na-intro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 94%;
+  padding-block: 14px;
+  gap: 10px;
+}
+.na-frog {
+  width: 78px;
+  height: auto;
+  display: block;
+}
+.na-intro h2 {
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.na-intro p {
+  font-size: 14px;
+  color: var(--muted);
+}
+.na-options {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  justify-content: center;
+}
+.na-options button {
+  font-size: 13px;
+  padding: 12px 15px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  gap: 8px;
+}
+.na-options svg {
+  color: var(--green);
+}
+.na-options button:hover {
+  border-color: var(--green);
+  background: var(--tint);
+}
+.na-turn {
+  font-size: 15px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+.na-question {
+  width: fit-content;
+  max-width: 82%;
+  margin: 18px 0 22px auto;
+  padding: 10px 17px;
+  border-radius: 17px 4px 17px 17px;
+  background: var(--tint);
+  color: var(--green);
+}
+.na-question blockquote {
+  border-left: 2px solid var(--green);
+  padding-left: 10px;
+  margin: 4px 0 8px;
+  font-size: 13px;
+  opacity: 0.9;
+}
+.na-reply {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.na-reply > div {
+  min-width: 0;
+}
+.na-reply .na-frog {
+  width: 35px;
+  margin-top: -2px;
+}
+.na-compose {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 14px #134b3410;
+  margin: 3px 3px 10px;
+  line-height: 1.7;
+}
+.na-compose:focus-within {
+  border-color: var(--green);
+}
+.na-compose p {
+  font-size: 13px;
+  margin-block: 8px;
+}
+.na-compose textarea {
+  width: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  resize: none;
+  font: inherit;
+  display: block;
+  background: transparent;
+  line-height: 1.7;
+  margin-bottom: 8px;
+}
+.na-toolbar span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.na-toolbar button {
+  border-radius: 50%;
+  height: 32px;
+  width: 32px;
+  background: var(--green);
+  color: var(--surface);
+}
+.na-quote {
+  background: var(--bg);
+  border-radius: 10px;
+  align-items: flex-start;
+  font-size: 12px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+  gap: 8px;
+}
+.na-quote span {
+  flex: 1;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.na-quote button {
+  padding: 0;
+}
+.na-quote svg {
+  margin-top: 2px;
+}
+.na-small {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 390px;
+}
+.na-mini {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 10px 8px 4px;
+}
+.na-mini button:first-child {
+  margin-right: auto;
+}
+.na-small .na-chat {
+  flex: 1;
+  min-height: 340px;
+  width: 100%;
+  margin: 0;
+}
+@container (max-width:465px) {
+  .na-options {
+    display: grid;
+  }
+  .na-options button {
+    justify-content: flex-start;
+    padding: 9px 12px;
+  }
+  .na-intro .na-frog {
+    width: 58px;
+  }
+  .na-intro h2 {
+    font-size: 19px;
+  }
+  .na-intro p {
+    font-size: 13px;
+  }
+  .na-turn {
+    font-size: 14px;
+  }
+  .na-question {
+    max-width: 94%;
+    margin: 10px 0 16px auto;
+  }
+  .na-reply {
+    gap: 6px;
+  }
+  .na-reply .na-frog {
+    width: 24px;
+    margin-top: 1px;
+  }
+  .na-compose {
+    padding: 10px;
+  }
+  .na-actions {
+    font-size: 12px;
+    gap: 8px;
+  }
+  .na-toolbar span {
+    font-size: 11px;
+  }
+  .na-head {
+    flex-wrap: wrap;
+  }
+}
