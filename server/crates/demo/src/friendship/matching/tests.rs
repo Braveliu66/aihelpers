@@ -114,6 +114,45 @@ fn pair(a: &Candidate, b: &Candidate) -> Option<Value> {
         .map(|(_, _, p)| p)
 }
 #[test]
+fn reciprocal_shortlists_respect_actual_count_and_consent() {
+    for n in 1..=4 {
+        let users = (1..=n)
+            .map(|id| {
+                let mut p = person(id, "friendship");
+                p.data["request"]["confirmThree"] = json!(true);
+                p.data["answers"]["q2"] = json!(0);
+                p
+            })
+            .collect::<Vec<_>>();
+        let pairs = allocate(&users, &HashSet::new(), &config(), REVEAL);
+        assert_eq!(pairs.len(), (n * (n - 1) / 2) as usize);
+        for i in 1..=n {
+            assert_eq!(
+                pairs.iter().filter(|(a, b, _)| i == *a || i == *b).count(),
+                (n - 1) as usize
+            );
+        }
+    }
+    let users = (1..=8)
+        .map(|id| {
+            let mut p = person(id, "friendship");
+            p.data["request"]["confirmThree"] = json!(id != 1);
+            p.data["answers"]["q2"] = json!(0);
+            p
+        })
+        .collect::<Vec<_>>();
+    let pairs = allocate(&users, &HashSet::from([(1, 2)]), &config(), REVEAL);
+    let mut seen = HashSet::new();
+    for &(a, b, _) in &pairs {
+        assert!(a < b && (a, b) != (1, 2) && seen.insert((a, b)));
+    }
+    for i in 1..=8 {
+        let count = pairs.iter().filter(|(a, b, _)| i == *a || i == *b).count();
+        assert!(count <= if i == 1 { 1 } else { 3 });
+    }
+}
+
+#[test]
 fn combined_before_single_and_bilateral_gender() {
     let mut users = [
         person(1, "combined"),

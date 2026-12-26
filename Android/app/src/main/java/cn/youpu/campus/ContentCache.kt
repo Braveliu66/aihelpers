@@ -80,7 +80,7 @@ internal fun contentModule(path: String): String? {
         route.startsWith("friendship/") && (route.substringAfter('/') in setOf(
             "status","profile","activities","answers","portrait","questions","history",
             "relationships","conversations","blocks","reports"
-        ) || route.matches(Regex("friendship/rounds/[^/]+/(result|registration)"))) -> "friendship"
+        ) || route.matches(Regex("friendship/rounds/[^/]+/(result|registration|candidates)"))) -> "friendship"
         else -> null
     }
 }

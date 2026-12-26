@@ -50,7 +50,7 @@ class ContentCacheTest {
     }
 
     @Test fun browseRoutesExcludeDeliveryAndSecrets() {
-        for (path in listOf("friendship/rounds/a/result", "friendship/relationships", "friendship/conversations",
+        for (path in listOf("friendship/rounds/a/result", "friendship/rounds/a/candidates", "friendship/relationships", "friendship/conversations",
                 "friendship/status", "friendship/history", "notices?limit=20", "ai-daily/favorites")) {
             assertEquals(path.substringBefore('?').substringBefore('/'), contentModule(path))
         }
@@ -96,6 +96,7 @@ class ContentCacheTest {
         }
         assertEquals(500L * 1024 * 1024, CACHE_BYTES)
         assertTrue(memoryOnly("friendship/rounds/1/result"))
+        assertTrue(memoryOnly("friendship/rounds/1/candidates"))
         assertTrue(memoryOnly("market/inbox"))
     }
 

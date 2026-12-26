@@ -62,6 +62,124 @@ async fn person(db: &PgPool, gender: &str) -> (i64, String) {
 }
 #[tokio::test]
 #[ignore = "uses isolated aihelper_test"]
+async fn shortlist_switch_and_lock() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::init(&db).await.unwrap();
+    let (a, ta) = person(&db, "male").await;
+    let (b, tb) = person(&db, "female").await;
+    let (c, tc) = person(&db, "female").await;
+    let (d, td) = person(&db, "female").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("INSERT INTO friendship.round(id,cutoff,reveal_at,state,config)
+        SELECT '1971-01-01', now()-interval '1 hour',now(),'revealed',config FROM friendship.settings")
+        .execute(&mut *tx).await.unwrap();
+    for id in [a, b, c, d] {
+        sqlx::query("INSERT INTO friendship.profile(account) VALUES($1)")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO friendship.registration(account,round_id,data,card,revision)
+           VALUES($1,'1971-01-01',$2,'{}',1)",
+        )
+        .bind(id)
+        .bind(json!({"request":{"confirmThree":true}}))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    let mut paths = Vec::new();
+    for (peer, score) in [(b, 82), (c, 96), (d, 74)] {
+        let mid: Uuid = sqlx::query_scalar(
+            "INSERT INTO friendship.match(a,b,round_id,result,reveal_at,expires)
+            VALUES($1,$2,'1971-01-01',$3,now(),now()+interval '72 hours') RETURNING id",
+        )
+        .bind(a)
+        .bind(peer)
+        .bind(json!({"resultMode":"friendship","scores":{"friendship":score}}))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO friendship.match_member(match_id,account,round_id)
+            VALUES($1,$2,'1971-01-01'),($1,$3,'1971-01-01')",
+        )
+        .bind(mid)
+        .bind(a)
+        .bind(peer)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        paths.push(format!("matches/{mid}/decision"));
+    }
+    tx.commit().await.unwrap();
+    let list = "rounds/1971-01-01/candidates";
+    let before = request(&db, &ta, "GET", list, Value::Null, 200).await;
+    assert_eq!(before["items"].as_array().unwrap().len(), 3);
+    assert_eq!(before["items"][0]["scores"]["friendship"], 96);
+    assert_eq!(
+        request(&db, &ta, "GET", "history", Value::Null, 200).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let yes = json!({"decision":"accept"});
+    let undo = json!({"decision":"pending"});
+    request(&db, &ta, "PUT", &paths[0], yes.clone(), 200).await;
+    assert_eq!(
+        request(&db, &tb, "GET", list, Value::Null, 200).await["items"][0]["decision"],
+        "pending"
+    );
+    request(&db, &ta, "PUT", &paths[1], yes.clone(), 200).await;
+    request(&db, &tb, "PUT", &paths[0], yes.clone(), 200).await;
+    let changed = request(&db, &ta, "GET", list, Value::Null, 200).await;
+    assert_eq!(changed["items"][0]["decision"], "accept");
+    assert_eq!(changed["items"][1]["decision"], "pending");
+    request(&db, &ta, "PUT", &paths[1], undo.clone(), 200).await;
+    request(&db, &tc, "PUT", &paths[1], yes.clone(), 200).await;
+    request(&db, &td, "PUT", &paths[2], yes.clone(), 200).await;
+    // 两台设备同时选择已选中自己的不同候选人，只能建立一个会话。
+    let choose = |path: &str| {
+        let req = Request::put(format!("/api/v1/friendship/{path}"))
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {ta}"))
+            .body(Body::from(yes.to_string()))
+            .unwrap();
+        crate::api(db.clone()).oneshot(req)
+    };
+    let (one, two) = tokio::join!(choose(&paths[1]), choose(&paths[2]));
+    let statuses = (
+        one.unwrap().status().as_u16(),
+        two.unwrap().status().as_u16(),
+    );
+    assert!(matches!(statuses, (200, 404) | (404, 200)));
+    let winner = if statuses.0 == 200 { 1 } else { 2 };
+    request(&db, &ta, "PUT", &paths[winner], yes.clone(), 200).await;
+    request(&db, &ta, "PUT", &paths[winner], undo, 409).await;
+    request(&db, &ta, "PUT", &paths[3 - winner], yes, 404).await;
+    let threads: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM friendship.active_thread WHERE a=$1 OR b=$1")
+            .bind(a)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(threads, 1);
+    let after = request(&db, &ta, "GET", list, Value::Null, 200).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 1);
+    assert_eq!(after["items"][0]["state"], "matched");
+    assert_eq!(
+        request(&db, &tb, "GET", list, Value::Null, 200).await["items"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+#[ignore = "uses isolated aihelper_test"]
 async fn registration_to_mutual_once() {
     let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
         .await

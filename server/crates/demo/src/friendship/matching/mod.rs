@@ -1,6 +1,6 @@
 use chrono::{DateTime, NaiveDateTime, TimeDelta};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 mod activities;
 mod graph;
 mod scoring;
@@ -32,6 +32,7 @@ fn tags(value: &Value) -> Vec<&str> {
 
 struct Person<'a> {
     account: i64,
+    limit: u8,
     gender: &'a str,
     target: &'a str,
     mode: &'a str,
@@ -86,6 +87,11 @@ impl<'a> Person<'a> {
             .collect();
         Some(Self {
             account: c.account,
+            limit: if d["request"]["confirmThree"] == true {
+                3
+            } else {
+                1
+            },
             gender: c.gender.as_str(),
             target,
             mode,
@@ -139,14 +145,16 @@ pub(super) fn allocate(
         .collect();
     people.sort_by_key(|u| u.account);
     people.dedup_by_key(|u| u.account);
-    let mut matched = vec![false; people.len()];
+    let mut remaining: Vec<_> = people.iter().map(|p| p.limit).collect();
+    let legacy = !remaining.contains(&3);
     let mut out = Vec::new();
     for combined in [true, false] {
         let mut graph = graph::Graph::new(people.len());
+        let mut ranked = BTreeMap::<u16, Vec<(u32, u32)>>::new();
         let mut index: HashMap<_, Vec<usize>> = HashMap::new();
         let mut seen = vec![usize::MAX; people.len()];
         for (i, b) in people.iter().enumerate() {
-            if matched[i] || (combined && b.mode != "combined") {
+            if remaining[i] == 0 || (combined && b.mode != "combined") {
                 continue;
             }
             for key in b.keys(combined) {
@@ -169,19 +177,49 @@ pub(super) fn allocate(
                         #[cfg(test)]
                         tests::CANDIDATES.update(|n| n + 1);
                         if let Some(score) = assess(a, b, &rules, combined) {
-                            graph.connect(j, i, score.quality());
+                            if legacy {
+                                graph.connect(j, i, score.quality());
+                            } else {
+                                ranked
+                                    .entry(score.quality())
+                                    .or_default()
+                                    .push((j as u32, i as u32));
+                            }
                         }
                     }
                 }
                 index.entry((key, b.gender)).or_default().push(i);
             }
         }
-        for (i, j) in graph.pairs() {
+        // 同一对只入桶一次。高分优先，同分时先分第一张，再分第二、三张。
+        let mut pairs = if legacy { graph.pairs() } else { Vec::new() };
+        for bucket in ranked.values_mut().rev() {
+            for pass in 0..3 {
+                bucket.retain(|&(a, b)| {
+                    let (i, j) = (a as usize, b as usize);
+                    if remaining[i] == 0 || remaining[j] == 0 {
+                        return false;
+                    }
+                    if people[i].limit - remaining[i] > pass
+                        || people[j].limit - remaining[j] > pass
+                    {
+                        return true;
+                    }
+                    pairs.push((i, j));
+                    remaining[i] -= 1;
+                    remaining[j] -= 1;
+                    false
+                });
+            }
+        }
+        for (i, j) in pairs {
             let (a, b) = (&people[i], &people[j]);
             if let Some(score) = assess(a, b, &rules, combined) {
                 out.push((a.account, b.account, score.result(a, b, &rules)));
-                matched[i] = true;
-                matched[j] = true;
+                if legacy {
+                    remaining[i] = 0;
+                    remaining[j] = 0;
+                }
             }
         }
     }

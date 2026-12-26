@@ -103,6 +103,7 @@ async fn weekly() {
              'mode',(ARRAY['friendship','partner','combined'])[i%3+1],
              'targetGender',(ARRAY['any','male','female'])[(i/31)%3+1],
              'allowLowerScore',i%5=0,
+             'request',jsonb_build_object('confirmThree',true),
              'profile',jsonb_build_object('interests',jsonb_build_array('摄影'),'showInterests',true),
              'answers',(SELECT jsonb_object_agg('q'||k,(i*19/(k+2))%3) FROM generate_series(1,12) k),
              'activities',jsonb_build_array(jsonb_build_object('id','badminton','slots',jsonb_build_array((i%7+1)||':afternoon'),
@@ -146,12 +147,14 @@ async fn weekly() {
     .fetch_one(&db)
     .await
     .unwrap();
-    assert!(paired > 0 && paired <= i64::from(n) && paired % 2 == 0);
-    assert_eq!(paired, unique);
+    assert!(paired > i64::from(n) && paired <= 3 * unique && paired % 2 == 0);
+    let max_cards: i64 = sqlx::query_scalar("SELECT max(cards) FROM (SELECT count(*) cards FROM friendship.match_member WHERE round_id=current_date-1 GROUP BY account) counts")
+        .fetch_one(&db).await.unwrap();
+    assert_eq!(max_cards, 3);
     assert_eq!(notified, i64::from(n));
-    let unmatched = i64::from(n) - paired;
+    let unmatched = i64::from(n) - unique;
     println!(
-        "LOAD friendship n={n} matched_pairs={} unmatched={unmatched} unmatched_pct={:.2} tick_ms={} peak_kib={} status_samples={len} p50_us={} p95_us={} max_us={}",
+        "LOAD friendship n={n} candidate_pairs={} unmatched={unmatched} unmatched_pct={:.2} tick_ms={} peak_kib={} status_samples={len} p50_us={} p95_us={} max_us={}",
         paired / 2,
         unmatched as f64 * 100.0 / f64::from(n),
         elapsed.as_millis(),

@@ -51,28 +51,49 @@ internal fun FriendHistory(vm: FriendshipViewModel, open: (String)->Unit) {
 
 @Composable
 internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)->Unit) {
-    var result by remember { mutableStateOf<JSONObject?>(null) }
+    var results by remember(round) { mutableStateOf<List<JSONObject>?>(null) }
+    var viewing by remember(round) { mutableStateOf("") }
     val updates by vm.updates.collectAsState()
     var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(updates,revision) {
-        try { result = vm.repo.request("rounds/$round/result") }
+    LaunchedEffect(round,updates,revision) {
+        try { results = vm.repo.request("rounds/$round/candidates").rows("items") }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { result = null; vm.error = friendError(e) }
+        catch (e: Exception) { results = null; vm.error = friendError(e) }
     }
-    LaunchedEffect(result) {
-        val card = result ?: return@LaunchedEffect
+    LaunchedEffect(results) {
+        val card = results?.firstOrNull() ?: return@LaunchedEffect
         if (card.field("state") == "ready") {
             delay((card.getLong("decisionUntil") - vm.serverNow()).coerceAtLeast(0L))
-            result = friendJson("state" to "expired")
+            results = emptyList()
             vm.execute { vm.refresh() }
         }
     }
-    AnimatedVisibility(result != null, enter = fadeIn() + expandVertically()) {
-        val value = result ?: return@AnimatedVisibility
-        if (value.field("state") !in setOf("ready","matched")) { FriendHint("本次匹配已结束。"); return@AnimatedVisibility }
+    AnimatedVisibility(results != null, enter = fadeIn() + expandVertically()) {
+        val cards = results ?: return@AnimatedVisibility
+        if (cards.isEmpty()) { FriendHint("本轮暂无可选的同学。"); return@AnimatedVisibility }
+        val chosen = cards.firstOrNull { it.field("decision") == "accept" }
+        val value = cards.firstOrNull { it.field("matchId") == viewing } ?: chosen ?: cards.first()
         val peer = value.getJSONObject("peer")
         val id = value.getString("matchId")
+        fun decide(decision: String) = vm.execute {
+            try {
+                vm.repo.request("matches/$id/decision","PUT",friendJson("decision" to decision))
+                vm.refresh()
+            } finally {
+                revision++
+            }
+        }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (value.field("state") == "ready") FriendPanel {
+                FriendTitle("本周推荐 · ${cards.size} 人", R.drawable.mint_users_round)
+                FriendHint(friendDate(value.getLong("decisionUntil")) + " 前可选一人，也可以不选。单向选择保密，互选后立即锁定并开启聊天。")
+                if (cards.size > 1) {
+                    FriendChips(cards.mapIndexed { index, card ->
+                        card.getString("matchId") to "${index + 1} · ${card.obj("peer").field("nickname")}" +
+                            if (card == chosen) "（已选）" else ""
+                    }.toMap(), listOf(id)) { viewing = it }
+                }
+            }
             FriendPanel(accent = true) {
                 FriendHint("$round · ${friendModes[value.field("resultMode")]}")
                 FriendIdentity(peer)
@@ -111,18 +132,14 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
                     value.field("state") == "matched" -> Button({ chat(id) }, Modifier.fillMaxWidth().mintPress()) {
                         Text("已互选 · 聊一聊")
                     }
-                    value.field("decision") == "accept" -> Text("等待双方确认。只有互选后才会开启聊天。")
-                    value.field("decision") == "decline" -> Text("已跳过本次匹配。")
+                    value == chosen -> {
+                        Text("已选择这位同学，互选前可以撤回或改选。")
+                        OutlinedButton({ decide("pending") }, Modifier.fillMaxWidth().mintPress(), enabled = !vm.busy) { Text("撤回选择") }
+                    }
                     else -> {
-                        FriendHint(friendDate(value.optLong("decisionUntil")) + " 前决定。认识对方不代表同意见面。")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            fun decide(decision: String) = vm.execute {
-                                vm.repo.request("matches/$id/decision","PUT",friendJson("decision" to decision))
-                                revision++
-                                vm.refresh()
-                            }
-                            OutlinedButton({ decide("decline") }, Modifier.weight(1f).mintPress(), enabled = !vm.busy) { Text("暂时不了") }
-                            Button({ decide("accept") }, Modifier.weight(1f).mintPress(), enabled = !vm.busy) { Text("想认识") }
+                        FriendHint("认识对方不代表同意见面。")
+                        Button({ decide("accept") }, Modifier.fillMaxWidth().mintPress(), enabled = !vm.busy) {
+                            Text(if (chosen == null) "想认识这位同学" else "改选这位同学")
                         }
                     }
                 }
@@ -136,7 +153,9 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
                 }
                 FriendHint("资料类别反映判断依据的丰富程度。分数仅供参考。")
             }
-            FriendSafety(vm,peer.field("publicId",peer.field("id")),id) { result = null }
+            key(id) {
+                FriendSafety(vm,peer.field("publicId",peer.field("id")),id) { results = null; revision++ }
+            }
         }
     }
 }
