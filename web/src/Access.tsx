@@ -150,7 +150,7 @@ export function useSchoolRefresh(enabled: boolean) {
 
 export function Access({ children }: { children: (user: Identity) => ReactNode }) {
   const [mode, choose] = useState<'教务登录' | '账号登录' | '注册'>('教务登录')
-  const [user, set] = useState<Identity>()
+  const [user, set] = useState<Identity & { autoResume?: boolean }>()
   const [loading, busy] = useState(!!session())
   const [stage, step] = useState<Stage>()
   const [error, warn] = useState(sessionStorage.getItem('access-error') || '')
@@ -209,10 +209,24 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
       if (sessionStorage.getItem('school-ticket')) {
         step({ state: 'working' })
         busy(false)
-      } else
-        enter()
-          .catch((e) => warn(e.message))
-          .finally(() => busy(false))
+      } else {
+        // 本机网关只对已核验且仍有效的会话返回账号。远端资料较慢时先恢复本机学习记录。
+        const id = session()
+        let pending = true
+        request<Identity>('/me/local').then(me => {
+          if (!pending || session() !== id || !me.localOnly || !me.account) return
+          selectAccount(me.account)
+          set({ ...me, autoResume: true })
+        }).catch(() => {})
+        enter().then(() => { pending = false }).catch(e => {
+          if (!(e instanceof ApiError && [0,502,503,504,521].includes(e.status))) {
+            pending = false
+            set(undefined)
+          }
+          warn(e.message)
+        }).finally(() => busy(false))
+        return () => { pending = false }
+      }
     } else {
       let active = true
       request<{ ok: boolean; isolated: boolean; observeOnce?: boolean }>('/health').then(
@@ -241,6 +255,31 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
       }
     }
   }, [refresh])
+  useEffect(() => {
+    const id = session()
+    if (!id || loading || !user?.localOnly || !user.autoResume) return
+    let active = true
+    function recheck() {
+      if (session() !== id) return
+      request<Identity>('/me').then(me => {
+        if (!active || session() !== id) return
+        if (me.account !== user?.account) return expire('账号已变更，请重新登录。')
+        set(me)
+      }).catch(e => {
+        if (active && session() === id && e instanceof ApiError && [401,403].includes(e.status)) {
+          set(undefined)
+          warn(e.message)
+        }
+      })
+    }
+    window.addEventListener('online', recheck)
+    window.addEventListener('refresh-web', recheck)
+    return () => {
+      active = false
+      window.removeEventListener('online', recheck)
+      window.removeEventListener('refresh-web', recheck)
+    }
+  }, [loading, user])
   useEffect(() => {
     if (
       user ||

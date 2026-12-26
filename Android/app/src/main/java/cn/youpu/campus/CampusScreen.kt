@@ -50,6 +50,7 @@ fun CampusScreen(model: CampusModel) {
         }
         return
     }
+    if (model.restoring) return
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding(),
         contentAlignment = Alignment.TopCenter) {

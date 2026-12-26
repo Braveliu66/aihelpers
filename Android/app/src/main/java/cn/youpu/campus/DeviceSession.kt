@@ -1,6 +1,9 @@
 package cn.youpu.campus
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -50,9 +53,27 @@ internal class DeviceSession(private val app: Application) {
 
     companion object {
         private val lock = Mutex()
+        private var watching = false
+
+        @Synchronized private fun connected(app: Application): Boolean {
+            val manager = app.getSystemService(ConnectivityManager::class.java) ?: return false
+            if (!watching) {
+                manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                    override fun onLost(network: Network) = ContentCache.resetSession()
+                    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                            ContentCache.resetSession()
+                    }
+                })
+                watching = true
+            }
+            return manager.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        }
     }
 
     fun select(owner: String?) {
+        ContentCache.resetSession()
         photos.reset()
         active.edit().putString("owner", owner).apply()
     }
@@ -146,13 +167,40 @@ internal class DeviceSession(private val app: Application) {
         return result
     }
 
+    suspend fun visit(owner: String, path: String) {
+        assertActive(owner)
+        ContentCache.visit(app, owner, cacheScope(), path)
+    }
+
+    suspend fun preview(owner: String, path: String): JSONObject? {
+        if (owner == previewOwner || active.getString("owner", null) != owner) return null
+        return try {
+            if (!connected(app)) {
+                ContentCache.resetSession()
+                return null
+            }
+            if (restore()?.canUse(owner, Instant.now().epochSecond) != true) return null
+            ContentCache.preview(app, owner, cacheScope(), path)
+                ?.takeIf { active.getString("owner", null) == owner && connected(app) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun request(owner: String, path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
         val module = contentModule(path)
         val image = photos.allows(owner, path)
         try {
             if (method != "GET" || (module == null && !image)) {
                 val result = authorized(owner) { api.authenticated(path, method, body, it) }
-                if (method != "GET") photos.reset()
+                if (method != "GET") {
+                    photos.reset()
+                    val changed = path.substringBefore('/')
+                    if (changed in setOf("shares","experiences","ai-daily","market") && body?.optString("op") != "ack")
+                        ContentCache.changed(changed)
+                }
                 return result
             }
             assertActive(owner)
@@ -166,8 +214,12 @@ internal class DeviceSession(private val app: Application) {
             assertActive(owner)
             if (!image) photos.remember(owner, path, result)
             return result
+        } catch (e: java.io.IOException) {
+            ContentCache.resetSession()
+            throw e
         } catch (e: ApiError) {
             if (e.status == 401 || e.status == 403 || e.status == 404) {
+                ContentCache.resetSession()
                 photos.reset()
                 if (e.status == 401) ContentCache.clear(app, owner)
                 else if (module != null || image) ContentCache.clear(app, owner, path.substringBefore('?').substringBefore('/'))

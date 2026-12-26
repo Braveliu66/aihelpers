@@ -33,7 +33,9 @@ import {
 import logo from '../../Android/app/src/main/res/drawable-nodpi/wenxiaodong.png'
 import './base.css'
 import { type Host, type Panel, type Task, type LinkItem, account, day, same, useLocal } from './shared'
-import { Agenda, Home, Customize, Notice, allowed } from './Home'
+import { Agenda, Home, Customize, Notice, allowed, names } from './Home'
+import { HomePlacement } from './HomePlacement'
+import { HomeEventProvider } from './HomeEvents'
 import { Messages, Settings, Finder, Saved, useSync, messages } from './Tools'
 import { Campus } from './Campus'
 import { Planner, MiniTimer } from './Planner'
@@ -94,6 +96,14 @@ function Modal({ children, close }: { children: ReactNode; close: () => void }) 
 }
 function App({ user }: { user?: Identity }) {
   const [{ page, sub, id }, navigate] = useState(current)
+  // 短暂离开时保留当前会话已挂载的首页查询，返回不重新请求各栏目。
+  const [retainHome, retain] = useState(false)
+  useEffect(() => {
+    if (!isLive) return
+    if (page === '首页') { retain(true); return }
+    const timer = setTimeout(() => retain(false), 60000)
+    return () => clearTimeout(timer)
+  }, [page === '首页'])
   const [size, resize] = useState(innerWidth)
   const [compact, collapse] = useLocal('collapsed', false)
   const [panel, setPanel] = useState<Panel>('')
@@ -107,7 +117,7 @@ function App({ user }: { user?: Identity }) {
   const [offline] = useLocal('offline', false)
   const [simVerified] = useLocal('verified', account === '1')
   const identity = useQuery<{ bound: boolean }>(
-    isLive && network && !user?.localOnly ? '/school/profile/verification' : null
+    isLive && network && !user?.localOnly ? '/school/profile/verification' : null, true
   )
   const verified = isLive ? !!identity.data?.bound : simVerified
   const online = network && !user?.localOnly && (isLive || !offline)
@@ -289,8 +299,6 @@ function App({ user }: { user?: Identity }) {
   const live = h as LiveHost
   function section() {
     switch (page) {
-      case '首页':
-        return <Home host={h} customize={() => open('自定义')} />
       case '校园':
       case '校园生活':
         if (isLive) return page === '校园' ? <LiveCampus host={live} /> : <LiveLife host={live} />
@@ -390,7 +398,13 @@ function App({ user }: { user?: Identity }) {
               ))}
             </nav>
           )}
-          <main ref={content}>{section()}</main>
+          <HomeEventProvider host={h} active={page === '首页' || retainHome || rail === '安排'}>
+          <HomePlacement names={names} enabled={page === '首页'}>
+          <main ref={content}>
+            {(page === '首页' || retainHome) &&
+              <Home key={h.account} host={h} inlineEvents={rail !== '安排'} customize={() => open('自定义')} />}
+            {page !== '首页' && section()}
+          </main>
           {rail && (
             <aside
               className={'rail' + (!wide ? ' floating' : '')}
@@ -440,6 +454,8 @@ function App({ user }: { user?: Identity }) {
               </div>
             </aside>
           )}
+          </HomePlacement>
+          </HomeEventProvider>
         </div>
         {!popup && <MiniTimer host={h} />}
         {modal && (

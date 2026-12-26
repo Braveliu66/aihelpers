@@ -31,6 +31,7 @@ internal fun marketOp(op: String, vararg fields: Pair<String, Any>) =
 internal class MarketPages(val market: MarketState, val exit: () -> Unit) {
     private val stack = mutableStateListOf("browse")
     val page get() = stack.last()
+    var grid = androidx.compose.foundation.lazy.grid.LazyGridState()
     var filter by mutableStateOf(MarketFilter())
     var tab by mutableIntStateOf(0)
     var expanded by mutableStateOf<String?>(null)
@@ -49,6 +50,7 @@ internal class MarketPages(val market: MarketState, val exit: () -> Unit) {
     fun browse(scope: String) {
         go("browse")
         filter = MarketFilter()
+        grid = androidx.compose.foundation.lazy.grid.LazyGridState()
         market.select(scope)
     }
 }
@@ -107,7 +109,7 @@ internal fun MarketScreen(model: CampusModel, initialThread: String? = null, clo
     Box(Modifier.fillMaxSize().background(colors.background)
         .safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(horizontal = 12.dp).mintEnter(pages.page)) {
-            if (market.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (market.busy && !market.previewing) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (market.error.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(market.error, Modifier.weight(1f), color = colors.error)
                 if (market.canRetry) TextButton({ market.retry() }) { Text("重试") }
@@ -207,15 +209,15 @@ private fun MarketBrowse(pages: MarketPages) {
         SocialFilter(count) { filtering = true }
     }
     Box(Modifier.fillMaxSize()) {
-        if (goods.isEmpty() && !market.busy) Text(if (market.me == null) "暂时无法加载，请刷新"
+        if (goods.isEmpty() && (!market.busy || market.previewing)) Text(if (market.me == null && !market.previewing) "暂时无法加载，请刷新"
             else if (filter == MarketFilter()) "暂时没有闲置" else "没有匹配的闲置",
             Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyVerticalGrid(GridCells.Fixed(2), horizontalArrangement = marketGap, verticalArrangement = marketGap,
+        LazyVerticalGrid(GridCells.Fixed(2), state = pages.grid, horizontalArrangement = marketGap, verticalArrangement = marketGap,
             contentPadding = PaddingValues(bottom = 92.dp)) {
             items(goods, key = { it.id }) { item ->
                 Surface({ pages.go("item/" + item.id) }, Modifier.mintPress(), shape = marketRound) {
                     Column {
-                        MarketPhoto(market, item.id, item.photo, Modifier.fillMaxWidth().aspectRatio(1.08f).clip(marketRound))
+                        MarketPhoto(market, item.id, item.photo && !market.previewing, Modifier.fillMaxWidth().aspectRatio(1.08f).clip(marketRound))
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
                             PriceLabel("¥" + marketPrice(item.price), if (item.reserved) "已预留" else item.condition)

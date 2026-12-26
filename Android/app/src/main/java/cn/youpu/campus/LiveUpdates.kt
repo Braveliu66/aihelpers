@@ -71,7 +71,10 @@ internal class LiveUpdates(val owner: String) {
                     accept(topic)
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: ApiError) { status = e.status }
+            catch (e: ApiError) {
+                status = e.status
+                if (status == 401 || status == 403) ContentCache.resetSession()
+            }
             catch (_: Exception) { /* 网络中断后由各模块保留原有数据。 */ }
             finally {
                 connected = false

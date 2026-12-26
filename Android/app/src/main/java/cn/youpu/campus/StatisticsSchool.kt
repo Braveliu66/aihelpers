@@ -35,32 +35,30 @@ internal fun SchoolStatistics(model: CampusModel, owner: String, grades: Boolean
         if (hidden) { StatHint("成绩、学分绩和排名趋势已隐藏。"); return }
     }
     val store=model.academics
-    var sections by remember(owner,grades) { mutableStateOf<Map<String,JSONArray>?>(null) }
+    val names = if (grades) listOf("scores","gpa","progress") else listOf("exams")
+    var records by remember(owner,grades,store.cleared) { mutableStateOf(emptyMap<String,JSONObject>()) }
     var issue by remember { mutableStateOf("") }
+    var waiting by remember { mutableStateOf(false) }
     LaunchedEffect(owner,grades,model.academicRevision,store.changes.revision) {
-        issue=""
-        val loaded=mutableMapOf<String,JSONArray>()
-        for (section in if(grades) listOf("scores","gpa","progress") else listOf("exams")) {
-            var data=store.cached(owner,section)
-            if (store.changes.pending(owner,section)) try {
-                data=store.fetch(owner,section)
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                if (e is ApiError && e.status in setOf(401,403)) {
-                    sections=emptyMap()
-                    issue="请重新核验教务身份。"
-                    return@LaunchedEffect
-                }
-                issue="未能更新，当前显示上次同步的记录。"
+        issue = ""
+        try {
+            store.readPage(owner,names,records) {
+                if (model.reader == owner) records = it
+                waiting = it.isEmpty()
             }
-            loaded[section]=data?.optJSONArray("items") ?: JSONArray()
-        }
-        if(model.reader==owner) sections=loaded
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (e is ApiError && e.status in setOf(401,403)) {
+                records = emptyMap()
+                issue = "请重新核验教务身份。"
+                if (e.status == 401 && model.reader == owner) model.logout()
+            } else issue = if (records.isEmpty()) "暂时无法读取教务记录。" else "未能更新，当前显示上次同步的记录。"
+        } finally { waiting = false }
     }
     if (issue.isNotBlank()) StatHint(issue)
-    val data=sections
-    if(data==null) LinearProgressIndicator(Modifier.fillMaxWidth())
-    else if(data.isNotEmpty()) {
+    if (waiting && records.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (records.isNotEmpty()) {
+        val data = remember(records) { names.associateWith { records[it]?.optJSONArray("items") ?: JSONArray() } }
         if (grades) GradeStatistics(data)
         else CourseStatistics(model.weeks,data.getValue("exams"))
     }
@@ -73,7 +71,8 @@ private fun CourseStatistics(weeks: List<Week>, rows: JSONArray) {
     } }
     val terms=(weeks.map { it.term }+exams.map { it.first }).filter { it.isNotBlank() }.distinct()
         .sortedByDescending(::termOrder)
-    var semester by remember(terms) { mutableStateOf("全部学期") }
+    var semester by remember { mutableStateOf("全部学期") }
+    LaunchedEffect(terms) { if (semester !in terms) semester = "全部学期" }
     if (terms.isNotEmpty()) StatsTabs(listOf("全部学期")+terms,semester) { semester=it }
     val timetable=weeks.filter { semester=="全部学期" || it.term==semester }
     val selected=exams.filter { semester=="全部学期" || it.first==semester }.map { it.second }
@@ -121,13 +120,14 @@ internal fun gradeBand(text: String?): String {
 
 @Composable
 private fun GradeStatistics(data: Map<String,JSONArray>) {
-    val scores=remember(data) { scoreEntries(data.getValue("scores")) }
-    val groups=remember(data) { data.getValue("gpa").objects().groupBy { it.optString("scope") } }
+    val scores=remember(data["scores"]) { scoreEntries(data.getValue("scores")) }
+    val groups=remember(data["gpa"]) { data.getValue("gpa").objects().groupBy { it.optString("scope") } }
     val summaries=groups["semester"].orEmpty().mapNotNull { it.optJSONObject("data") }
         .sortedBy { termOrder(it.optString("from")) }
     val terms=(scores.map { it.term } + summaries.mapNotNull { it.valueOfField("from") })
         .filter { it.isNotEmpty() }.distinct().sortedByDescending(::termOrder)
-    var semester by remember(terms) { mutableStateOf("全部学期") }
+    var semester by remember { mutableStateOf("全部学期") }
+    LaunchedEffect(terms) { if (semester !in terms) semester = "全部学期" }
     val all=semester=="全部学期"
     if(terms.isNotEmpty()) StatsTabs(listOf("全部学期")+terms,semester) { semester=it }
     val selected=scores.filter { all || it.term==semester }

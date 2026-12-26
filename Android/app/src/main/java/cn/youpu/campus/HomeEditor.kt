@@ -81,7 +81,7 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
                         val from = origin
                         val to = hit(pointer)
                         origin = null
-                        if (from != null && to != null) raw = encodeHome(moveHome(cards, from, to))
+                        if (from != null && to != null) raw = encodeHome(dropHome(cards, from, to))
                     }
                 )
             }) {
@@ -141,13 +141,19 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
             }
         }
     }
-    if (catalog) AlertDialog(onDismissRequest = { catalog = false }, title = { Text("添加卡片") },
+    if (catalog || links) HomePicker(cards, links, { catalog = false; links = false }, ::replace)
+}
+
+@Composable
+internal fun HomePicker(cards: List<HomeSlot>, editLinks: Boolean, close: () -> Unit, replace: (HomeSlot) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var links by rememberSaveable { mutableStateOf(editLinks) }
+    if (!links) AlertDialog(onDismissRequest = close, title = { Text("添加卡片") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 homeLibrary.filterKeys { id -> cards.none { it.id == id } }.forEach { (id, info) ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
-                        catalog = false
-                        if (id == "links") links = true else replace(HomeSlot(id))
+                        if (id == "links") links = true else { replace(HomeSlot(id)); close() }
                     }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Glyph(info.icon)
@@ -159,11 +165,11 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
                     }
                 }
             }
-        }, confirmButton = { TextButton({ catalog = false }) { Text("关闭") } })
+        }, confirmButton = { TextButton(close) { Text("关闭") } })
     if (links) {
         val current = cards.find { it.id == "links" }
         var selected by remember { mutableStateOf(current?.links.orEmpty()) }
-        AlertDialog(onDismissRequest = { links = false }, title = { Text("选择快捷入口") },
+        AlertDialog(onDismissRequest = close, title = { Text("选择快捷入口") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("按选择顺序显示，整行最多四项，半宽只显示第一项。")
@@ -182,8 +188,8 @@ internal fun HomeEditor(initial: List<HomeSlot>, cancel: () -> Unit, save: (List
             }, confirmButton = {
                 TextButton({
                     replace(HomeSlot("links", current?.wide ?: (selected.size > 1), selected))
-                    links = false
+                    close()
                 }, enabled = selected.isNotEmpty()) { Text("确定") }
-            }, dismissButton = { TextButton({ links = false }) { Text("取消") } })
+            }, dismissButton = { TextButton(close) { Text("取消") } })
     }
 }

@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { TradeBubble, TradePicker } from './TradeMessages'
+import { Discussion } from './Discussion'
 import {
   ArrowLeft,
   Check,
@@ -76,7 +78,8 @@ function Favorite({ host, item }: { host: Host; item: LinkItem }) {
     </button>
   )
 }
-function ThreadChat({ name, source, greeting }: { name: string; source: string; greeting: string }) {
+function ThreadChat({ name, source, greeting, trade }: { name: string; source: string; greeting: string; trade?: boolean }) {
+  const [photos, add] = useState<{ at: number; photo: string }[]>([])
   const [threads, write] = useLocal<Record<string, string[]>>('life-chat', {})
   const [text, setText] = useState('')
   return (
@@ -84,10 +87,16 @@ function ThreadChat({ name, source, greeting }: { name: string; source: string; 
       <h3>{name}</h3>
       <small className="muted">本机模拟会话，消息不会发给他人</small>
       <div className="li-log">
-        <p>{greeting}</p>
-        {threads[source]?.map((m, i) => (
-          <p key={i}>{m}</p>
-        ))}
+        {trade ? <>
+          <TradeBubble name={name} text={greeting} />
+          {Array.from({ length: (threads[source]?.length || 0) + 1 }, (_, i) => [
+            ...photos.filter(p => p.at === i).map((p, j) => <TradeBubble key={i + '-' + j} name="我" mine text="[图片]" photo={p.photo} />),
+            threads[source]?.[i] && <TradeBubble key={i} name="我" mine text={threads[source][i]} />,
+          ])}
+        </> : <>
+          <p>{greeting}</p>
+          {threads[source]?.map((m, i) => <p key={i}>{m}</p>)}
+        </>}
       </div>
       <form
         onSubmit={(e) => {
@@ -98,6 +107,9 @@ function ThreadChat({ name, source, greeting }: { name: string; source: string; 
         }}
         className="li-line"
       >
+        {trade && <TradePicker busy={false} peer={name} send={(photo,done) => {
+          add(list => [...list, { at: threads[source]?.length || 0, photo }]); done()
+        }} />}
         <input
           placeholder="发消息…"
           aria-label="消息内容"
@@ -302,7 +314,7 @@ function Shop({ host, sub }: { host: Host; sub: string }) {
     [tried, filter] = useState(false)
   const [order, sort] = useState('最新'),
     [requests, apply] = useLocal<string[]>('market-requests', [])
-  const [replies, reply] = useLocal<Record<string, string[]>>('goods-comments', {})
+  const [replies, reply] = useLocal<Record<string, (string | Reply)[]>>('goods-comments', {})
   const all = listings.filter((it) => it.sub === sub),
     item = all.find((it) => it.id === host.id)
   const result = all.filter(
@@ -336,7 +348,7 @@ function Shop({ host, sub }: { host: Host; sub: string }) {
           </div>
           {sub === market ? (
             requests.includes(key) ? (
-              <ThreadChat
+              <ThreadChat trade
                 key={key}
                 name={item.detail!}
                 source={key}
@@ -353,25 +365,9 @@ function Shop({ host, sub }: { host: Host; sub: string }) {
             )
           ) : (
             <section className="card li-apply">
-              <h3>评论</h3>
               <p>{item.tried ? '作者标注亲测' : '作者尚未标注亲测'}</p>
-              {replies[key]?.map((s, i) => (
-                <p key={i}>我 · {s}</p>
-              ))}
-              <form
-                className="li-line"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  const input = e.currentTarget.elements.namedItem('comment') as HTMLInputElement
-                  if (input.value.trim()) {
-                    reply({ ...replies, [key]: [...(replies[key] || []), input.value.trim()] })
-                    input.value = ''
-                  }
-                }}
-              >
-                <input name="comment" placeholder="说说你的感受" />
-                <button className="btn">评论</button>
-              </form>
+              <LocalComments key={key} replies={(replies[key] || []).map(x => typeof x === 'string' ? {by:'我', text:x} : x)}
+                send={r => reply({ ...replies, [key]: [...(replies[key] || []),r] })}/>
             </section>
           )}
         </div>
@@ -438,7 +434,33 @@ function Shop({ host, sub }: { host: Host; sub: string }) {
   )
 }
 
-type Reply = { by: string; text: string }
+type Reply = { by: string; text: string; parent?: string; created?: number }
+function LocalComments({replies, help = false, chosen, choose, send}: {
+  replies: Reply[]; help?: boolean; chosen?: number; choose?: (id:number) => void; send:(r:Reply) => void
+}) {
+  const [open, show] = useState(false)
+  const [target, reply] = useState('')
+  const [body, set] = useState('')
+  const posts = replies.map((r,i) => ({id:String(i),author:r.by,body:r.text,parent:r.parent,created:r.created}))
+  const verb = help ? '回答' : '评论'
+  return <>
+    <button className="btn" onClick={() => show(true)}>{verb} · {posts.length}</button>
+    {open && <Discussion posts={posts} help={help} accepted={String(chosen)} close={() => show(false)}
+      reply={reply} actions={r => choose && !r.parent && r.author !== '我' && chosen === undefined &&
+        <button onClick={() => choose(Number(r.id))}>采纳回答</button>}>
+      <form onSubmit={e => {
+        e.preventDefault()
+        if (!body.trim()) return
+        send({by:'我',text:body.trim(),parent:target || undefined,created:Date.now()/1000})
+        set(''); reply('')
+      }}>
+        {target && <button type="button" onClick={() => reply('')}>回复 {posts[Number(target)]?.author} ×</button>}
+        <textarea rows={1} placeholder={'写下你的'+verb+'…'} value={body} onChange={e => set(e.target.value)}/>
+        <button className="btn primary" disabled={!body.trim()}>发送</button>
+      </form>
+    </Discussion>}
+  </>
+}
 function Forum({ host }: { host: Host }) {
   const [posts, setPosts] = useLocal<Post[]>('life-posts', samplePosts)
   const [answers, setAnswers] = useLocal<Record<string, Reply[]>>('life-answers', {
@@ -500,7 +522,6 @@ function Forum({ host }: { host: Host }) {
     const id = post.id!,
       replies = answers[id] || [],
       chosen = accepted[id]
-    const verb = post.question ? '回答' : '评论'
     return (
       <>
         <div className="li-line">
@@ -522,42 +543,9 @@ function Forum({ host }: { host: Host }) {
           </small>
           <h2>{post.title}</h2>
           <p>{post.body}</p>
-          <h3>
-            {verb} · {replies.length}
-          </h3>
-          {replies.map((r, i) => (
-            <div key={i} className="li-answer">
-              <div className="li-line">
-                <small>{r.by}</small>
-                {chosen === i ? (
-                  <b>已采纳</b>
-                ) : (
-                  post.author &&
-                  post.question &&
-                  chosen === undefined &&
-                  r.by !== '我' && (
-                    <button className="btn" onClick={() => accept({ ...accepted, [id]: i })}>
-                      采纳回答
-                    </button>
-                  )
-                )}
-              </div>
-              <p>{r.text}</p>
-            </div>
-          ))}
-          <form
-            className="li-line"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const input = e.currentTarget.elements.namedItem('answer') as HTMLInputElement
-              if (!input.value.trim()) return
-              setAnswers({ ...answers, [id]: [...replies, { by: '我', text: input.value.trim() }] })
-              input.value = ''
-            }}
-          >
-            <input name="answer" placeholder={'写下你的' + verb + '…'} />
-            <button className="btn primary">{verb}</button>
-          </form>
+          <LocalComments key={id} replies={replies} help={!!post.question} chosen={chosen}
+            choose={post.author && post.question ? i => accept({...accepted,[id]:i}) : undefined}
+            send={r => setAnswers({...answers,[id]:[...replies,r]})}/>
           {post.author && post.question && !replies.some((r) => r.by !== '我') && (
             <button
               className="btn"

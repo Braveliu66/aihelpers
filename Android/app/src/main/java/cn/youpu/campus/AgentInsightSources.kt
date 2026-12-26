@@ -20,6 +20,10 @@ private val publicFeeds = mapOf(
 internal data class InsightReport(val notes: List<InsightNote>, val warnings: List<String>,
                                   val state: InsightState, val academic: Int, val journal: Int)
 
+internal fun InsightReport.sameCard(old: InsightReport?) = old != null && notes == old.notes &&
+    warnings == old.warnings && academic == old.academic && journal == old.journal &&
+    state.revision == old.state.revision && state.data.optString("advice") == old.state.data.optString("advice")
+
 private val shortTime = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(beijing)
 private fun checked(value: String) = runCatching { shortTime.format(Instant.parse(value)) }.getOrDefault("待核实")
 
@@ -91,7 +95,7 @@ private fun academicFacts(source: CampusSource, rows: JSONArray, now: LocalDateT
         val data = row.getJSONObject("data")
         if (source == CampusSource.EXAMS) {
             val item = ExamEntry(data)
-            if (item.group(now) == "已结束") return@mapNotNull null
+            if (data.optBoolean("cancelled") || item.raw?.contains("取消") == true || item.group(now) == "已结束") return@mapNotNull null
             val day = if (item.group(now) == "待考试") item.start?.toLocalDate() else null
             val info = if (day == null) "时间待定" else item.raw.orEmpty()
             InsightFact(source,id,data.getString("课程名称"),
@@ -99,6 +103,7 @@ private fun academicFacts(source: CampusSource, rows: JSONArray, now: LocalDateT
                 expires=if (day != null) item.end?.atZone(beijing)?.toInstant() else null)
         } else {
             val course = data.optJSONObject("course")
+            if (source == CampusSource.GRADES && listOf("成绩","最终成绩","总成绩").all { course?.valueOfField(it) == null }) return@mapNotNull null
             val title = course?.valueOfField("课程名称") ?: if (source == CampusSource.GPA)
                 data.valueOfField("from") ?: "累计学分绩" else return@mapNotNull null
             // 不显示或发送成绩、名次原值，仅依据已核实版本识别更新。
@@ -106,7 +111,8 @@ private fun academicFacts(source: CampusSource, rows: JSONArray, now: LocalDateT
         }
     }
 
-internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession, cache: InsightFeedCache): InsightReport {
+internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession, cache: InsightFeedCache, records: HomeRecords,
+                                     local: (InsightReport) -> Unit): InsightReport {
     val context = model.getApplication<Application>()
     val owner = journal.owner
     val state = insightState(context,owner)
@@ -169,7 +175,7 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
             warnings += "${source.label}已隐藏"
             return@read emptyList()
         }
-        val items = requireNotNull(model.academics.cached(owner,section)).getJSONArray("items")
+        val items = requireNotNull(records.await()[section]).getJSONArray("items")
         withContext(Dispatchers.Default) { academicFacts(source,items,now) }.also { observed += source }
     }
     read(CampusSource.ROOMS) {
@@ -188,6 +194,20 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
                 val periods = it.days[day].joinToString("、") { slot -> "${slot*2-1}–${slot*2}" }
                 InsightFact(CampusSource.ROOMS,it.name,it.name,"今日空闲节次 $periods",today,checked(stamp))
             }
+        }
+    }
+    // 本机资料已可计算建议，校园栏目和日报不应阻塞它。预览不写历史、不通知、不触发模型。
+    suspend fun summarize(input: InsightState) = withContext(Dispatchers.Default) {
+        input.compare(facts,tasks,goals,today).map { note ->
+            val contextLine = if (note.fact.source == CampusSource.TASKS) progress[note.fact.id] else null
+            if (contextLine == null) note else note.copy(reason=contextLine + note.reason)
+        }
+    }
+    if (publicFeeds.keys.any { state.include(it) } || state.include(CampusSource.DAILY)) {
+        val preview = InsightState(JSONObject(state.data.toString()))
+        val notes = summarize(preview)
+        if (valid() && version == journal.version && academic == model.academicRevision) {
+            local(InsightReport(notes,warnings.toList(),preview,academic,version))
         }
     }
     // 待办更改或教务缓存到达时，复用同一页面已核对的公共信息。
@@ -222,12 +242,7 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
         cache.revision = state.revision
         cache.until = stamp.plusSeconds(300)
     }
-    val notes = withContext(Dispatchers.Default) {
-        state.compare(facts,tasks,goals,today).map { note ->
-            val contextLine = if (note.fact.source == CampusSource.TASKS) progress[note.fact.id] else null
-            if (contextLine == null) note else note.copy(reason=contextLine + note.reason)
-        }
-    }
+    val notes = summarize(state)
     if (!valid() || journal.version != version || model.academicRevision != academic) throw CancellationException()
     val first = notes.firstOrNull()
     val paid = if (first == null) false else try {

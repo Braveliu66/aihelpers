@@ -7,15 +7,15 @@ internal fun marketArchiveKey(account: String, thread: String) = "market-" + rea
 
 internal data class MarketSend(
     val account: String, val op: String, val target: String, val text: String,
-    val clientId: String = UUID.randomUUID().toString()
+    val clientId: String = UUID.randomUUID().toString(), val photo: String? = null
 ) {
     constructor(account: String, j: JSONObject) : this(account, j.getString("op"),
         j.getString(if (j.getString("op") == "ask") "item" else "thread"),
-        j.getString("text"), j.optString("clientId", UUID.randomUUID().toString()))
+        j.optString("text"), j.optString("clientId", UUID.randomUUID().toString()), j.optString("photo").ifEmpty { null })
 
     fun canResume(current: String) = account == current && op in setOf("send", "ask")
     fun body() = JSONObject().put("op", op).put(if (op == "ask") "item" else "thread", target)
-        .put("text", text).put("clientId", clientId)
+        .put("clientId", clientId).apply { if (photo == null) put("text", text) else put("photo", photo) }
     override fun toString() = "MarketSend(redacted)"
 }
 
@@ -70,13 +70,14 @@ internal data class MarketRelation(val peer: MarketPerson, val mode: String) {
 }
 
 internal data class MarketMessage(
-    val id: String, val thread: String, val clientId: String, val at: Long, val text: String, val mine: Boolean
+    val id: String, val thread: String, val clientId: String, val at: Long, val text: String, val mine: Boolean,
+    val hasPhoto: Boolean = false
 ) {
     constructor(j: JSONObject, mine: Boolean) : this(j.getString("id"), j.getString("thread"),
-        j.getString("clientId"), j.getLong("at"), j.getString("text"), mine)
+        j.getString("clientId"), j.getLong("at"), j.getString("text"), mine, j.optBoolean("hasPhoto") || j.has("photo"))
 
     fun json(): JSONObject = JSONObject().put("id", id).put("thread", thread).put("clientId", clientId)
-        .put("at", at).put("text", text).put("mine", mine)
+        .put("at", at).put("text", text).put("mine", mine).put("hasPhoto",hasPhoto)
 
     override fun toString() = "MarketMessage(redacted)"
 }

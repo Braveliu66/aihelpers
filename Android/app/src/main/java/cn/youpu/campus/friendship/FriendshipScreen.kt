@@ -151,7 +151,6 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, model: CampusModel, jour
             if (vm != null) TextButton({ vm.execute { vm.refresh(showCache = true); reload++ } },
                 Modifier.mintPress(), enabled = !vm.busy) { Text("刷新") }
         }
-        if (vm?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth())
         vm?.error?.let { Text(it,Modifier.padding(horizontal = 18.dp),color = colors.error) }
         key(page,reload,status?.optBoolean("eligible")) {
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().mintEnter(page).verticalScroll(rememberScrollState())
@@ -173,7 +172,7 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, model: CampusModel, jour
                             Text("请登录并核验学籍后参加。报名会向匹配对象展示教务性别和在读认证。")
                         }
                     }
-                    vm.offline != null -> OfflineFriend(vm.offline!!)
+                    vm.offline != null -> OwnFriendPreview(vm.offline!!)
                     status == null -> FriendHint(if (vm.busy) "等待核验报名资格…" else "点刷新重新核对报名资格。")
                     page == "隐私与设置" -> FriendSettings(vm,close)
                     !status.optBoolean("eligible") -> FriendPanel {
@@ -205,9 +204,9 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, model: CampusModel, jour
 }
 
 @Composable
-private fun OfflineFriend(snapshot: JSONObject) {
+internal fun OwnFriendPreview(snapshot: JSONObject) {
     FriendPanel {
-        FriendTitle("离线 · 仅展示本机已保存的资料", R.drawable.mint_cloud)
+        FriendTitle("我的资料 · 本机记录", R.drawable.mint_cloud)
         FriendHint("上次更新 " + friendDate(snapshot.getLong("updated"),"yyyy-MM-dd HH:mm"))
         val p = snapshot.obj("profile")
         if (p.has("nickname")) {
@@ -223,7 +222,7 @@ private fun OfflineFriend(snapshot: JSONObject) {
             val tags = snapshot.obj("portrait").trait(field)
             if (tags.isNotEmpty()) Text(label + " · " + tags.joinToString("、"))
         }
-        FriendHint("重新联网后点刷新，核对最新状态。")
+        FriendHint("报名、揭晓和好友信息以联网核验结果为准。")
     }
 }
 

@@ -78,7 +78,7 @@ internal fun ShareScreen(model: CampusModel, reader: String, initialPost: String
                     val page = board.page
                     if (mine) {
                         MintTopBar("我的", ::back)
-                        ShareTabs(shareMine, board.mine) { board.mine = it; board.page.reset() }
+                        ShareTabs(shareMine, board.mine) { board.mine = it }
                     } else {
                         if (search) key(page) { ShareSearch(page, ::back) }
                         else Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(end = 8.dp),
@@ -96,7 +96,6 @@ internal fun ShareScreen(model: CampusModel, reader: String, initialPost: String
                                 }
                                 Text("我的", Modifier.mintPress().clickable {
                                     board.mine = "posts"
-                                    board.page.reset()
                                 }.padding(horizontal = 5.dp, vertical = 12.dp), fontSize = 14.sp, maxLines = 1)
                             }
                         }
@@ -252,10 +251,10 @@ private fun ShareFilterSheet(f: ShareFilter, close: () -> Unit, apply: (ShareFil
 private fun ShareGrid(board: ShareBoard, p: SharePage, publish: Boolean) {
     val grid = p.grid
     LaunchedEffect(p, grid) {
-        if (p.rows.isEmpty() && p.error == null) board.fetch(p)
+        if (p.error == null) board.fetch(p,refresh = true)
     }
     Box(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
-        PullToRefreshBox(p.job != null && p.rows.isEmpty(), { p.reset() }, Modifier.fillMaxSize()) {
+        PullToRefreshBox(p.job != null && !p.previewing && p.rows.isEmpty(), { board.fetch(p,refresh = true) }, Modifier.fillMaxSize()) {
             LazyVerticalStaggeredGrid(StaggeredGridCells.Fixed(2), Modifier.fillMaxSize(), state = grid,
                 contentPadding = PaddingValues(top = 8.dp, bottom = 100.dp), verticalItemSpacing = 10.dp,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -263,14 +262,15 @@ private fun ShareGrid(board: ShareBoard, p: SharePage, publish: Boolean) {
                     val d = item.draft
                     Column(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(14.dp))
                         .clickable { board.open(item.id) }) {
-                        SharePhoto(board, d.photos.first(), Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)))
+                        if (p.previewing) Spacer(Modifier.fillMaxWidth().aspectRatio(1f))
+                        else SharePhoto(board, d.photos.first(), Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)))
                         Column(Modifier.padding(horizontal = 4.dp).padding(top = 8.dp)) {
                             Text(d.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp,
                                 lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
                             PriceLabel(item.price, if (d.tried) "亲测" else "")
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 AuthorName(item.author, Modifier.weight(1f))
-                                ShareReaction(Art.mint_heart, "点赞", item.likes, item.liked, !board.busy, small = true) {
+                                ShareReaction(Art.mint_heart, "点赞", item.likes, item.liked, !board.busy && !p.previewing, small = true) {
                                     board.react(item, true)
                                 }
                             }
@@ -282,10 +282,11 @@ private fun ShareGrid(board: ShareBoard, p: SharePage, publish: Boolean) {
                         when {
                             p.error != null -> {
                                 Text(p.error.orEmpty())
-                                TextButton({ board.fetch(p) }) { Text("重试") }
+                                TextButton({ board.fetch(p,refresh = true) }) { Text("重试") }
                             }
-                            p.job != null -> if (p.rows.isEmpty()) MintPlaceholder(photos = true) else CircularProgressIndicator()
-                            p.more -> LaunchedEffect(p.rows.size) { board.fetch(p) }
+                            p.job != null && !p.previewing && p.rows.isEmpty() -> MintPlaceholder(photos = true)
+                            p.job != null && (!p.previewing || p.rows.isNotEmpty()) -> Unit
+                            p.more && !p.previewing -> LaunchedEffect(p.rows.size) { board.fetch(p) }
                             p.rows.isEmpty() -> {
                                 Text(if (publish) "没有符合条件的分享" else "这里还没有分享")
                                 if (publish) TextButton({ p.reset(ShareFilter(p.filter.tab, sort = p.filter.sort)) }) {

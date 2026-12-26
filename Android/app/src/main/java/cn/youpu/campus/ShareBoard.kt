@@ -12,6 +12,7 @@ internal class SharePage(tab: String = "", mine: String = "") {
     var grid by mutableStateOf(LazyStaggeredGridState())
     var rows by mutableStateOf(emptyList<SharePost>())
     var offset = 0
+    var previewing by mutableStateOf(false)
     var more by mutableStateOf(true)
     var error by mutableStateOf<String?>(null)
     var job by mutableStateOf<Job?>(null)
@@ -23,6 +24,7 @@ internal class SharePage(tab: String = "", mine: String = "") {
         grid = LazyStaggeredGridState()
         rows = emptyList()
         offset = 0
+        previewing = false
         more = true
         error = null
     }
@@ -30,7 +32,7 @@ internal class SharePage(tab: String = "", mine: String = "") {
     fun remove(id: String) {
         if (rows.none { it.id == id }) return
         rows = rows.filterNot { it.id == id }
-        offset--
+        offset = (offset - 1).coerceAtLeast(0)
     }
 }
 
@@ -56,6 +58,8 @@ internal class ShareBoard(app: Application, private val owner: String, private v
     var selected by mutableStateOf<String?>(null)
     var post by mutableStateOf<SharePost?>(null)
     var draft by mutableStateOf<ShareDraft?>(null)
+    var previewing by mutableStateOf(false)
+        private set
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 
@@ -68,8 +72,8 @@ internal class ShareBoard(app: Application, private val owner: String, private v
                 pages.values.forEach { it.reset() }
                 post = null
                 draft = null
-            } else if (e.status == 404 && path.startsWith("shares/") && path.count { it == '/' } == 1) {
-                forget(path.substringAfter('/'))
+            } else if (e.status == 404 && path.startsWith("shares/") && !path.startsWith("shares/photos/")) {
+                forget(path.substringAfter('/').substringBefore('/'))
             }
             throw e
         }
@@ -83,21 +87,45 @@ internal class ShareBoard(app: Application, private val owner: String, private v
         return if (id.length > 36) decode() else session.picture(owner, "shares/photos/$id", thumb) { decode() }
     }
 
-    fun fetch(p: SharePage) {
-        if (!p.more || p.job?.isActive == true) return
+    fun fetch(p: SharePage, refresh: Boolean = false) {
+        if ((!p.more && !refresh) || p.job?.isActive == true) return
+        val offset = if (refresh) 0 else p.offset
+        val path = p.filter.path(offset)
         p.error = null
         p.job = scope.launch {
             try {
-                val result = request(p.filter.path(p.offset))
-                val items = result.getJSONArray("items")
-                val incoming = List(items.length()) { SharePost(items.getJSONObject(it)) }
-                p.rows = (p.rows + incoming).distinctBy { it.id }
-                p.offset += incoming.size
-                p.more = result.getBoolean("hasMore") && incoming.isNotEmpty()
+                if (offset == 0) {
+                    val cached = session.preview(owner,path)
+                    if (cached == null) p.rows = emptyList()
+                    else if (p.rows.isEmpty()) p.rows = cached.rows("items").map(::SharePost)
+                    p.previewing = cached != null
+                }
+                val previous = p.rows.associateBy { it.id }
+                val incoming = mutableListOf<SharePost>()
+                var more: Boolean
+                do {
+                    val result = request(p.filter.path(offset + incoming.size))
+                    val rows = result.rows("items")
+                    rows.mapTo(incoming) { row ->
+                        val next = SharePost(row)
+                        previous[next.id]?.takeIf { it.same(next) } ?: next
+                    }
+                    more = result.getBoolean("hasMore") && rows.isNotEmpty()
+                } while (refresh && more && incoming.size < p.offset)
+                p.rows = (if (offset == 0) incoming else p.rows + incoming).distinctBy { it.id }
+                p.offset = offset + incoming.size
+                p.more = more
             } catch (e: Exception) {
+                if (isActive && (p.previewing || e is ApiError && e.status == 404)) {
+                    p.rows = emptyList()
+                    p.offset = 0
+                }
                 p.error = message(e)
             } finally {
-                if (isActive) p.job = null
+                if (isActive) {
+                    p.previewing = false
+                    p.job = null
+                }
             }
         }
     }
@@ -119,11 +147,11 @@ internal class ShareBoard(app: Application, private val owner: String, private v
 
     private suspend fun read(id: String) {
         val item = SharePost(request("shares/$id"))
-        if (selected == id) post = item
+        if (selected == id && post?.same(item) != true) post = item
         pages.values.forEach { p ->
             val removed = (p.filter.mine == "likes" && !item.liked) || (p.filter.mine == "favorites" && !item.favorited)
             if (removed) p.remove(id)
-            else if (p.rows.any { it.id == id }) p.rows = p.rows.map { if (it.id == id) item else it }
+            else if (p.rows.any { it.id == id }) p.rows = p.rows.map { if (it.id == id && !it.same(item)) item else it }
             else if (p.filter.mine.isNotEmpty() && (p.filter.mine != "posts" || item.owned)) p.reset()
         }
     }
@@ -131,7 +159,14 @@ internal class ShareBoard(app: Application, private val owner: String, private v
     fun open(id: String) = run {
         selected = id
         post = null
-        read(id)
+        try {
+            post = session.preview(owner,"shares/$id")?.let(::SharePost)
+            previewing = post != null
+            read(id)
+        } catch (e: Exception) {
+            post = null
+            throw e
+        } finally { previewing = false }
     }
 
     fun react(item: SharePost, like: Boolean) = run {

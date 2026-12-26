@@ -180,9 +180,17 @@ async fn inbox(State(m): State<Market>, h: HeaderMap) -> Reply {
         "schoolsReady":m.relays.enabled(me.school.as_deref().unwrap_or("hitwh"))}),
     ))
 }
-async fn pending(State(m): State<Market>, h: HeaderMap) -> Reply {
+#[derive(Deserialize)]
+struct Pending {
+    #[serde(default)]
+    images: bool,
+    thread: Option<Uuid>,
+    after: Option<Uuid>,
+}
+
+async fn pending(State(m): State<Market>, h: HeaderMap, Query(query): Query<Pending>) -> Reply {
     let me = session(&m.db, &h).await?;
-    chat::pending(&m, me.id).await
+    chat::pending(&m, me.id, query).await
 }
 async fn action(
     State(m): State<Market>,

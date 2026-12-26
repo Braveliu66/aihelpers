@@ -26,6 +26,32 @@ internal fun academicDay(now: Instant = Instant.now()) =
 internal fun savedAcademic(data: JSONObject?, active: String?, owner: String, section: String): JSONObject? =
     data?.takeIf { active == owner && it.optString("owner") == owner }?.optJSONObject(section)
 
+internal class HomeRecords(private val store: AcademicStore, private val owner: String,
+                           private val academic: Boolean, private val hidden: Boolean) {
+    private val lock = Mutex()
+    private var snapshot: Map<String,JSONObject>? = null
+    suspend fun await(): Map<String,JSONObject> = lock.withLock {
+        if (!academic) emptyMap()
+        else snapshot ?: store.home(owner,hidden).also { snapshot = it }
+    }
+}
+
+internal fun homeRecords(data: JSONObject?, active: String?, owner: String, hidden: Boolean): Map<String,JSONObject> {
+    val sections = if (hidden) listOf("exams") else listOf("exams","scores","gpa")
+    return sections.mapNotNull { name -> savedAcademic(data,active,owner,name)?.let { name to it } }.toMap()
+}
+
+internal fun shouldReadAcademic(saved: JSONObject?, pending: Boolean, day: String = academicDay()) =
+    pending || saved?.optString("savedDay") != day
+
+// 核对日期变化不重建图表、成绩筛选或课程展开状态。
+internal fun retainedAcademic(old: JSONObject?, next: JSONObject): JSONObject {
+    if (old == null || old === next) return next
+    return if (old.optBoolean("cacheFailed") == next.optBoolean("cacheFailed") &&
+        old.opt("items")?.toString() == next.opt("items")?.toString() &&
+        old.opt("batch")?.toString() == next.opt("batch")?.toString()) old else next
+}
+
 internal fun roomsForWeek(batch: JSONObject, week: Int): JSONArray {
     val result = JSONArray()
     val rows = batch.getJSONArray("rooms")
@@ -83,7 +109,12 @@ internal class AcademicChanges {
 // 空教室整批独立加密，切换个人栏目无需反复解密整学期教室表。
 internal class AcademicStore(private val app: Application, private val sessions: DeviceSession) {
     val changes = AcademicChanges()
+    // 预加载由 CampusModel 统一发出版本号。单独查看教务页也可能写入新记录。
+    var homeRevision by mutableIntStateOf(0)
+        private set
     private val lock = Mutex()
+    var cleared by mutableIntStateOf(0)
+        private set
     private val downloads = Mutex()
     private val columns = listOf("rooms", "exams", "scores", "gpa", "profile", "progress", "cet", "innovation", "jobs")
     private fun file(owner: String, section: String) =
@@ -94,12 +125,51 @@ internal class AcademicStore(private val app: Application, private val sessions:
     suspend fun clear(owner: String) = lock.withLock {
         file(owner, "jobs").forget()
         file(owner, "rooms").forget()
+        cleared++
+        homeRevision++
     }
 
     private suspend fun read(owner: String, section: String) = try {
         file(owner, section).load()?.takeIf { it.optString("owner") == owner }
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (_: Exception) { null }
+
+    // 三个栏目在同一加密文件中，首页各卡片共用一次只读解密结果。
+    suspend fun home(owner: String, hidden: Boolean) = lock.withLock {
+        if (activeOwner() != owner) return@withLock emptyMap<String,JSONObject>()
+        homeRecords(read(owner,"exams"),activeOwner(),owner,hidden)
+    }
+
+    // 空教室单独存储，其余栏目在同一文件中，先一次性发布本页所需的本机记录。
+    private suspend fun cachedSections(owner: String, names: List<String>): Map<String,JSONObject> = lock.withLock {
+        if (activeOwner() != owner) return@withLock emptyMap()
+        val data = read(owner,names.first())
+        val active = activeOwner()
+        names.mapNotNull { name -> savedAcademic(data,active,owner,name)?.let { name to it } }.toMap()
+    }
+
+    suspend fun readPage(owner: String, names: List<String>, previous: Map<String,JSONObject>,
+                         force: Boolean = false, publish: (Map<String,JSONObject>) -> Unit) {
+        val generation = cleared
+        val saved = cachedSections(owner,names)
+        var shown = withContext(Dispatchers.Default) {
+            saved.mapValues { (name,value) -> retainedAcademic(previous[name],value) }
+        }
+        fun emit() {
+            if (generation != cleared || activeOwner() != owner) throw kotlinx.coroutines.CancellationException()
+            publish(shown)
+        }
+        emit()
+        for (name in names) {
+            val refresh = force && name == names.first()
+            if (!refresh && !shouldReadAcademic(saved[name],changes.pending(owner,name))) continue
+            val next = fetch(owner,name,refresh)
+            val old = shown[name]
+            if (old != null && withContext(Dispatchers.Default) { retainedAcademic(old,next) === old }) continue
+            shown = shown + (name to next)
+            emit()
+        }
+    }
 
     suspend fun cached(owner: String, section: String) = lock.withLock {
         if (activeOwner() != owner) return@withLock null
@@ -127,6 +197,7 @@ internal class AcademicStore(private val app: Application, private val sessions:
                     try {
                         file(owner, section).save(saved)
                         changes.saved(owner, section, started)
+                        if (!preload && section in listOf("exams","scores","gpa","rooms")) homeRevision++
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) { data.put("cacheFailed", true) }
                 }

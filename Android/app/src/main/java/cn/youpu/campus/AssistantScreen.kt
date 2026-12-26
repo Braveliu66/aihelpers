@@ -56,7 +56,7 @@ internal fun AssistantScreen(
     val colors = MaterialTheme.colorScheme
     BackHandler { if (page.isEmpty()) back() else close() }
     Box(Modifier.fillMaxSize().background(colors.background)
-        .safeDrawingPadding().imePadding(),contentAlignment = Alignment.TopCenter) {
+        .windowInsetsPadding(WindowInsets.safeDrawing),contentAlignment = Alignment.TopCenter) {
         Box(Modifier.widthIn(max = 660.dp).fillMaxSize()) {
             when {
                 !s.ready -> Column(Modifier.align(Alignment.Center).padding(22.dp)) {
@@ -222,7 +222,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         // 滚动本身也会改变 layoutInfo。只在内容或视口尺寸改变时请求下一次布局对齐末尾。
         list.requestScrollToItem(count)
     }
-    Column(Modifier.fillMaxSize().mintEnter(thread.id)) {
+    Column(Modifier.fillMaxSize().mintEnter(thread.id),verticalArrangement = Arrangement.Bottom) {
         ChatHeader(s,busy,back,page)
         if (thread.isolated) Text("仅用本对话与单独选择的资料",Modifier.align(Alignment.CenterHorizontally),
             fontSize = 13.sp,color = colors.primary)
@@ -311,7 +311,8 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             item { Spacer(Modifier.height(1.dp)) }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (s.error.isNotBlank()) Text(s.error,Modifier.padding(horizontal = 16.dp),color = colors.error,fontSize = 14.sp)
+        if (s.error.isNotBlank()) Text(s.error,Modifier.padding(horizontal = 16.dp).heightIn(max = 64.dp)
+            .verticalScroll(rememberScrollState()),color = colors.error,fontSize = 14.sp)
         if (selected != null) TextButton({ selected = null }) { Text("一次性资料 · ${selected!!.title.take(16)}   ×") }
         if (s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
         ChatComposer(s,busy,web,selected != null || s.material.isNotEmpty(),{ web = !web },{ page("settings") },::send)

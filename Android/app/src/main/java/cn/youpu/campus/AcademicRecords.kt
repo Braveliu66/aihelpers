@@ -123,7 +123,8 @@ internal fun trendPoints(terms: List<JSONObject>, rank: Boolean) = terms.mapNotN
     }
 }
 
-internal class ScoreEntry(val term: String, val kind: String, val course: JSONObject) {
+internal class ScoreEntry(val term: String, val kind: String, val course: JSONObject, key: String = "") {
+    val rowKey = key.takeIf { it.isNotEmpty() }?.let { Triple(term,kind,it) }
     val name = course.optString("课程名称")
     val flag = course.valueOfField("是否考试课") ?: "未知"
     fun matches(semester: String?, search: String, examOnly: Boolean) =
@@ -134,5 +135,5 @@ internal class ScoreEntry(val term: String, val kind: String, val course: JSONOb
 internal fun scoreEntries(array: JSONArray) = array.objects().mapNotNull { row ->
     val data = row.optJSONObject("data") ?: return@mapNotNull null
     val course = data.optJSONObject("course") ?: return@mapNotNull null
-    ScoreEntry(row.optString("scope"), data.optString("kind").removeSuffix("成绩查询"), course)
+    ScoreEntry(row.optString("scope"), data.optString("kind").removeSuffix("成绩查询"), course, row.optString("key"))
 }.sortedByDescending { termOrder(it.term) }

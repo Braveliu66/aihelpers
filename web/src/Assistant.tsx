@@ -271,8 +271,32 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
   const end = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'nearest' })
+    const scroll = end.current?.parentElement
+    if (scroll) scroll.scrollTop = scroll.scrollHeight
   }, [thread?.id, thread?.turns.length, visible])
+  useEffect(() => {
+    const chat = end.current?.closest<HTMLElement>('.na-chat')
+    if (!chat || !visible) return
+    const viewport = window.visualViewport
+    const resize = () => {
+      if (!chat.contains(document.activeElement)) {
+        chat.style.removeProperty('--available')
+        return
+      }
+      const bottom = (viewport?.height ?? innerHeight) + (viewport?.offsetTop ?? 0)
+      chat.style.setProperty('--available', Math.max(100, bottom - chat.getBoundingClientRect().top - 12) + 'px')
+    }
+    viewport?.addEventListener('resize',resize)
+    viewport?.addEventListener('scroll',resize)
+    chat.addEventListener('focusin',resize)
+    chat.addEventListener('focusout',resize)
+    return () => {
+      viewport?.removeEventListener('resize',resize)
+      viewport?.removeEventListener('scroll',resize)
+      chat.removeEventListener('focusin',resize)
+      chat.removeEventListener('focusout',resize)
+    }
+  }, [visible,compact])
   function navigate(s: string) {
     if (compact) host.panel('')
     host.go('奶蛙助手', s)

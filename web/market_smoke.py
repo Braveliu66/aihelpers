@@ -25,9 +25,11 @@ def mock(route):
     if path=='/me': data = dict(account='fixture',username=me['name'],isolated=True)
     elif path=='/school/profile/verification': data={'bound':True}
     elif path=='/notices': data=dict(items=[],activities=[],targeting=False)
-    elif path=='/school/exams': data=[]
+    elif path in ('/school/exams','/school/scores'): data=[]
+    elif path=='/school/schedule/snapshot': data=dict(weeks=[],version='0')
     elif path=='/market/inbox': data=dict(me=me,threads=threads,schoolsReady=True)
     elif path=='/market/pending':
+        assert 'images=true' in req.url and 'thread=' in req.url
         data=dict(messages=[dict(id='m1',thread='new',text='你好，台灯还在吗？今晚能在图书馆面交吗？',at=now)],partial=False)
     elif path=='/market/items':
         data=dict(items=[dict(id='book',title='高等数学教材',seller=peer,price=1500,place='图书馆',
@@ -50,7 +52,11 @@ def mock(route):
                 t['unread']=0
             elif op=='send':
                 assert t['state']=='accepted'
-                data.update(thread=t['id'],id='m3',at=now+2)
+                if 'photo' in body:
+                    assert 'text' not in body and body['photo'].startswith('/9j/') and len(body['photo']) <= 699048
+                    data.update(thread=t['id'],id='m5',at=now+3)
+                else:
+                    data.update(thread=t['id'],id='m3',at=now+2)
     route.fulfill(json=data)
 
 with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
@@ -74,10 +80,26 @@ with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
     expect(page.locator('.market-chat')).to_contain_text('台灯还在吗')
     expect(page.locator('.market-threads button')).to_have_count(1)
     assert 'messages' in page.url
+    expect(page.locator('.trade-picker')).to_have_count(0)
     page.get_by_role('button',name='同意联系',exact=True).click()
     page.get_by_placeholder('输入消息…').fill('还在，可以面交。')
     page.get_by_role('button',name='发送',exact=True).click()
     expect(page.locator('.ll-log')).to_contain_text('还在，可以面交。')
+    avatars = page.locator('.trade-avatar')
+    expect(avatars).to_have_count(2)
+    assert avatars.nth(0).bounding_box()['x'] < avatars.nth(1).bounding_box()['x']
+    picker=page.locator('.trade-picker input')
+    picture=Path(__file__).resolve().parents[1]/'Android/app/src/main/res/drawable-nodpi/frog.png'
+    picker.set_input_files(picture)
+    page.locator('.trade-preview').get_by_text('取消').click()
+    assert actions.count('send')==1
+    picker.set_input_files(picture)
+    page.locator('.trade-preview').get_by_text('发送图片').click()
+    page.get_by_role('button',name='查看聊天图片').click()
+    expect(page.locator('dialog.trade-viewer')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.locator('dialog.trade-viewer')).not_to_be_visible()
+    assert not page.evaluate("JSON.stringify(localStorage).includes('/9j/')")
     expect(page.locator('[title="消息中心"] i')).to_have_count(0)
     threads[3]['unread']=1
     page.clock.fast_forward(6000)
@@ -103,7 +125,7 @@ with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
     page.locator('[title="集市聊天"]').click()
     page.locator('.market-threads button').filter(has_text='高等数学教材').click()
     expect(page.locator('.ll-log')).to_contain_text('请问还在吗')
-    assert actions.count('ask')==actions.count('send')==actions.count('accept')==actions.count('ignore')==1
+    assert actions.count('ask')==actions.count('accept')==actions.count('ignore')==1 and actions.count('send')==2
     assert 'ack' not in actions and not errors, (actions,errors)
     assert not page.evaluate("JSON.stringify(localStorage).includes('还在')")
     for width in [1280,900,620]:

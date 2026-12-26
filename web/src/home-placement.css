@@ -1,0 +1,35 @@
+.home-tile { min-width:0; position:relative; -webkit-touch-callout:none; user-select:none }
+.feed-grid { grid-auto-flow:row dense }
+.feed-grid .home-tile.resized { grid-column:1/-1 }
+.feed-grid .tile-content,.feed-grid .digest { height:100% }
+.home-tile.arranging { outline:1px dashed var(--green); border-radius:18px; touch-action:none; cursor:grab }
+.home-tile.picked,.home-tile.landing { outline:2px solid var(--green); border-radius:18px }
+.home-tile.landing { box-shadow:0 0 0 6px var(--tint) }
+.home-tile.lifting { opacity:.84; cursor:grabbing; z-index:5; box-shadow:0 12px 32px #122c2926 }
+.agenda:has(.arranging), .home-personal:has(.arranging) { padding-block:12px 88px; gap:16px }
+.agenda .arranging .tile-content, .home-personal .arranging .tile-content { padding:8px 10px }
+.feed-grid:has(.arranging) { padding-bottom:90px }
+.home-tile .tile-handle {
+  position:absolute; display:grid; place-items:center; width:30px; height:30px; padding:0;
+  background:var(--green); color:var(--surface); border-radius:50%; box-shadow:0 2px 8px #0002; z-index:1;
+}
+.tile-handle.remove { left:-5px; top:-5px }
+.tile-handle.resize { right:-5px; bottom:-5px }
+.home-edit-bar,.home-add-list {
+  position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+  display:flex; align-items:center; gap:8px; padding:10px 16px; z-index:180; background:var(--surface);
+  color:var(--ink); box-shadow:0 6px 36px #0e333333; border:1px solid var(--line);
+  border-radius:32px; white-space:nowrap;
+}
+.home-add-list { position:absolute; bottom:calc(100% + 10px); align-items:stretch; flex-direction:column;
+  border-radius:18px; width:min(320px,92vw); max-height:60dvh; overflow:auto }
+.home-add-list button { justify-content:space-between }
+.home-personal { display:flex; flex-direction:column; gap:10px }
+.agenda .home-tile { flex-shrink:0 }
+.agenda .wx-history,.home-personal .wx-history { order:10 }
+:is(.agenda,.home-personal) .home-tile.resized :is(.side-task,.course-row,.wx-event,.link-line) ~ :is(.side-task,.course-row,.wx-event,.link-line),
+:is(.agenda,.home-personal) .home-tile.resized :is(.wx-assistant .advice-preview span,.wx-assistant>div>.ghost,.wx-events>.ghost,.quick button:nth-child(n+3)) { display:none }
+:is(.agenda,.home-personal) .home-tile.resized section { padding-block:6px }
+@container (max-width:680px) {
+  .feed-grid .home-tile:not(.resized) .headline:nth-of-type(n+4) { display:none }
+}

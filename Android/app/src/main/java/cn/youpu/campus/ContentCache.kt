@@ -154,7 +154,58 @@ internal class PhotoAccess {
     @Synchronized fun reset() = grants.clear()
 }
 
+// A disk hit or a background fetch alone never grants a preview. The weak reference
+// must still point at the exact response held by the normal bounded memory cache.
+internal class SessionPages {
+    private class Visit(val module: String, var page: java.lang.ref.WeakReference<ContentPage>? = null)
+    private val visits = object : LinkedHashMap<String, Visit>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Visit>) = size > 128
+    }
+    @Volatile var epoch = 0L
+        private set
+
+    @Synchronized fun reset() {
+        epoch++
+        visits.clear()
+    }
+
+    @Synchronized fun changed(module: String) {
+        epoch++
+        visits.values.filter { it.module == module }.forEach { it.page = null }
+    }
+
+    @Synchronized fun visit(key: String, path: String, page: ContentPage?, now: Long): String? {
+        val route = path.substringBefore('?')
+        if (route !in setOf("campus/articles","campus/sources","campus/job-options","market/items",
+                "shares","experiences","experiences/me","ai-daily/latest","ai-daily/favorites") &&
+            !route.matches(Regex("(campus/articles|shares)/[^/]+"))) return null
+        val visit = visits.getOrPut(key) { Visit(route.substringBefore('/')) }
+        return page?.takeIf { visit.page?.get() === it && it.valid(path, now) }?.body
+    }
+
+    @Synchronized fun checked(key: String, expected: Long, page: ContentPage) {
+        if (epoch == expected) visits[key]?.page = java.lang.ref.WeakReference(page)
+    }
+}
+
 internal object ContentCache {
+    private val session = SessionPages()
+    fun resetSession() = session.reset()
+    fun changed(module: String) = session.changed(module)
+
+    suspend fun visit(app: Application, owner: String, service: String, path: String) = withContext(Dispatchers.IO) {
+        val key = files(app).entry(owner,path,false,service).path
+        session.visit(key,path,null,System.currentTimeMillis())
+        Unit
+    }
+
+    suspend fun preview(app: Application, owner: String, service: String, path: String) = withContext(Dispatchers.IO) {
+        val key = files(app).entry(owner,path,false,service).path
+        val epoch = session.epoch
+        val body = session.visit(key,path,pages.get(key),System.currentTimeMillis())
+        body?.let { JSONObject(it) }?.takeIf { epoch == session.epoch }
+    }
+
     private val disk = Mutex()
     private val requests = Array(64) { Mutex() }
     private val pages = object : LruCache<String, ContentPage>(4 * 1024 * 1024) {
@@ -184,6 +235,7 @@ internal object ContentCache {
     suspend fun clear(app: Application, owner: String? = null, module: String? = null) =
         withContext(Dispatchers.IO) {
             disk.withLock {
+                resetSession()
                 generation++
                 pages.evictAll()
                 pictures.evictAll()
@@ -206,6 +258,7 @@ internal object ContentCache {
         val volatile = memoryOnly(path) || owner == previewOwner
         val key = file.path
         val epoch = generation
+        val visit = session.epoch
         val encrypted = EncryptedFile(app, "content-" + readOwner("content", owner), file)
         requests[key.hashCode() and 63].withLock {
             val cached = disk.withLock {
@@ -235,14 +288,18 @@ internal object ContentCache {
             }
             var tag: String? = null
             val created = System.currentTimeMillis()
-            val body = fetch(cached) { tag = it }
+            val body = fetch(cached?.takeIf { it.tag.isNotEmpty() }) { tag = it }
             val result = JSONObject(body)
             picture?.created = created
-            if (image || tag != null) disk.withLock {
+            disk.withLock {
                 if (epoch == generation) optional {
-                    val page = ContentPage(tag.orEmpty(), body, created)
-                    if (!image) pages.put(key, page)
-                    if (!volatile) {
+                    val page = if (tag == null && cached != null && cached.body == body) cached
+                        else ContentPage(tag.orEmpty(), body, created)
+                    if (!image) {
+                        pages.put(key, page)
+                        session.checked(key, visit, page)
+                    }
+                    if (!volatile && (image || tag != null)) {
                         file.parentFile?.mkdirs()
                         encrypted.write(if (image) page.jpeg() else page.encode())
                         files.trim()

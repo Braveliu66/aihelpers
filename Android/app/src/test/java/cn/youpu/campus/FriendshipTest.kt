@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FriendshipTest {
+    @Test fun cachedFriendPreviewCannotSurviveAnAccessChange() {
+        assertTrue(canPreviewFriend(null,3,3))
+        assertTrue(canPreviewFriend(friendJson("eligible" to true),3,3))
+        assertFalse(canPreviewFriend(friendJson("eligible" to false),3,3))
+        assertFalse(canPreviewFriend(friendJson("eligible" to true,"paused" to true),3,3))
+        assertFalse(canPreviewFriend(null,3,4))
+    }
+
     @Test fun onlyRetryTransientFailuresInForeground() {
         assertEquals(4000L, friendRetryDelay(java.io.IOException(), true, 0))
         assertEquals(8000L, friendRetryDelay(ApiError(503), true, 1))

@@ -223,12 +223,15 @@
 .ll-write textarea {
   margin-top: 6px;
 }
-.ll-comment {
-  border-top: 1px solid var(--line);
-  padding-top: 15px;
-}
-.ll-comment > p {
-  margin: 9px 0;
+.wx-thread { max-width: 820px; margin: auto; }
+.wx-thread .wx-open {
+  position: sticky;
+  bottom: 12px;
+  width: 100%;
+  margin-top: 12px;
+  border-radius: 22px;
+  background: var(--tint);
+  color: var(--green);
 }
 .ll-log {
   max-height: 380px;
@@ -488,18 +491,6 @@
   max-height: none;
   padding: 18px;
   background: var(--bg);
-}
-.market-chat .ll-log p {
-  max-width: min(75%, 660px);
-  line-height: 1.6;
-  background: var(--surface);
-  border: 1px solid var(--line);
-}
-.market-chat .ll-log .mine {
-  background: var(--tint);
-}
-.market-chat .ll-log time {
-  margin-top: 3px;
 }
 .market-chat form,
 .market-decision {

@@ -94,7 +94,7 @@ fn field<'a>(body: &'a Value, name: &str, max: usize) -> Result<&'a str, StatusC
     Ok(text)
 }
 
-fn clean_jpeg(value: &str) -> Result<Vec<u8>, StatusCode> {
+pub(super) fn clean_jpeg(value: &str) -> Result<Vec<u8>, StatusCode> {
     let bytes = STANDARD.decode(value).map_err(|_| INVALID)?;
     if bytes.len() > 512 * 1024 {
         return Err(INVALID);

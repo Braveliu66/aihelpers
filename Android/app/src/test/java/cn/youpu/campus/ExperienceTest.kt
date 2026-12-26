@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExperienceTest {
+    @Test fun refreshKeepsUnchangedRowsAndDropsDeletedOnes() {
+        fun row(id: String, title: String) = org.json.JSONObject().put("id",id).put("title",title)
+        val old = listOf(row("1","旧"),row("2","保留"),row("3","删除"))
+        val fresh = listOf(row("2","保留"),row("1","新"))
+        val result = experienceRows(old,fresh)
+        assertEquals(2,result.size)
+        assertSame(old[1],result[0])
+        assertSame(fresh[1],result[1])
+    }
+
     @Test fun scopesAndFiltersAreIndependent() {
         val story = ExperienceFilter("story", query = "c++", categories = setOf("升学", "其他"), scope = "college")
         assertTrue(story.path(20).contains("q=c%2B%2B"))

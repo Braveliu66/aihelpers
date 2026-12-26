@@ -6,15 +6,17 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import cn.youpu.campus.R.drawable as Art
 
 internal data class HomeSlot(val id: String, val wide: Boolean = true, val links: List<String> = emptyList())
-internal val defaultHome = listOf(HomeSlot("course"), HomeSlot("tasks"), HomeSlot("ai"),
+internal val defaultHome = listOf(HomeSlot("course"), HomeSlot("important"), HomeSlot("tasks"), HomeSlot("ai"),
     HomeSlot("goals"), HomeSlot("daily"))
 
 internal data class HomeInfo(val name: String, val icon: Int, val hint: String)
 internal val homeLibrary = linkedMapOf(
     "course" to HomeInfo("今日课表", Art.ic_calendar_days, "下一堂课和今天的安排"),
+    "important" to HomeInfo("重要事情", Art.ic_bell, "考试、成绩、调课与关注更新"),
     "tasks" to HomeInfo("今日待办", Art.ic_list_checks, "未完成事项与快速添加"),
     "exam" to HomeInfo("考试倒计时", Art.ic_book_marked, "最近考试时间和考场"),
     "goals" to HomeInfo("目标与规划", Art.ic_book_marked, "正在进行的学习目标"),
@@ -45,11 +47,50 @@ internal fun decodeHome(raw: String?): List<HomeSlot> = raw?.split(';')?.mapNotN
     HomeSlot(parts[0], parts[1] == "1", links)
 }?.distinctBy { it.id } ?: defaultHome
 
+internal fun upgradeHome(raw: String?): List<HomeSlot> {
+    val slots = decodeHome(raw)
+    if (slots.isEmpty() || slots.any { it.id == "important" }) return slots
+    val index = slots.indexOfFirst { it.id == "tasks" }.takeIf { it >= 0 } ?: 0
+    return slots.toMutableList().apply { add(index, HomeSlot("important")) }
+}
+
+internal fun resizeHome(slots: List<HomeSlot>, id: String) =
+    slots.map { if (it.id == id) it.copy(wide = !it.wide) else it }
+
 internal fun moveHome(slots: List<HomeSlot>, id: String, target: String): List<HomeSlot> {
     val from = slots.indexOfFirst { it.id == id }
     val to = slots.indexOfFirst { it.id == target }
     if (from < 0 || to < 0 || from == to) return slots
     return slots.toMutableList().apply { add(to, removeAt(from)) }
+}
+
+// 每个半宽空位由后面第一张半宽卡片补齐，整行卡片之间的相对顺序不变。
+internal fun alignHome(cards: List<HomeSlot>): List<HomeSlot> = buildList {
+    var gap = -1
+    for (card in cards) {
+        if (card.wide) add(card)
+        else if (gap == -1) {
+            add(card)
+            gap = size
+        } else {
+            add(gap,card)
+            gap = -1
+        }
+    }
+}
+
+internal fun dropHome(cards: List<HomeSlot>, id: String, target: String): List<HomeSlot> {
+    if (id == target) return cards
+    val rows = homeRows(alignHome(cards),true)
+    val source = rows.firstOrNull { row -> row.any { it.id == id } } ?: return cards
+    val destination = rows.firstOrNull { row -> row.any { it.id == target } } ?: return cards
+    // 横跨整行时按行移动，避免重新补位把刚拖走的半宽卡片吸回原处。
+    if (source.first().wide || destination.first().wide) {
+        return rows.toMutableList().apply {
+            add(rows.indexOf(destination),removeAt(rows.indexOf(source)))
+        }.flatten()
+    }
+    return alignHome(moveHome(rows.flatten(),id,target))
 }
 
 internal fun homeRows(cards: List<HomeSlot>, split: Boolean): List<List<HomeSlot>> = buildList {
@@ -62,14 +103,14 @@ internal fun homeRows(cards: List<HomeSlot>, split: Boolean): List<List<HomeSlot
 }
 
 @Composable
-internal fun HomeGrid(cards: List<HomeSlot>, content: @Composable (HomeSlot, Boolean) -> Unit) {
+internal fun HomeGrid(cards: List<HomeSlot>, raised: String? = null, content: @Composable (HomeSlot, Boolean) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val split = maxWidth >= 300.dp && LocalDensity.current.fontScale < 1.35f
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (row in homeRows(cards, split)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (row in homeRows(if (split) alignHome(cards) else cards, split)) {
+                Row(Modifier.fillMaxWidth().zIndex(if (row.any { it.id == raised }) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { card ->
-                        key(card.id) { Box(Modifier.weight(1f)) { content(card, card.wide || !split) } }
+                        key(card.id) { Box(Modifier.weight(1f).zIndex(if (card.id == raised) 1f else 0f)) { content(card, card.wide || !split) } }
                     }
                     if (split && row.size == 1 && !row[0].wide) Spacer(Modifier.weight(1f))
                 }

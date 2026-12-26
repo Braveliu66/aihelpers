@@ -15,6 +15,11 @@ private const val CHANNEL = "ai-daily"
 internal const val OPEN_DAILY = "cn.youpu.campus.OPEN_DAILY"
 private val dailySync = Mutex()
 
+internal fun dailyAfterFinish(date: String, pending: String, unread: String?): Pair<String,String?> {
+    val through = maxOf(date,pending)
+    return through to unread?.takeIf { it > through }
+}
+
 internal class DailyDevice(val app: Application, val owner: String) {
     private val prefs = app.getSharedPreferences("daily-$owner", Context.MODE_PRIVATE)
     private val notifications = app.getSystemService(NotificationManager::class.java)
@@ -25,6 +30,22 @@ internal class DailyDevice(val app: Application, val owner: String) {
     val enabled get() = prefs.getBoolean("alerts", true)
     val subscribed get() = prefs.getBoolean("subscribed",false)
     val pending get() = prefs.getString("pending", "").orEmpty()
+    val homeStatus get() = prefs.getString("unreadDate",null)?.takeIf { subscribed && it > pending }
+        ?.let { DailyStatus(true,"",it,true) }
+    fun homeHeadline(date: String): Pair<String,String>? {
+        if (date != prefs.getString("headlineDate",null) || date != homeStatus?.date) return null
+        return prefs.getString("headline",null)?.let { it to prefs.getString("lead","").orEmpty() }
+    }
+    fun rememberHeadline(value: DailyReport?) {
+        val editor = prefs.edit()
+        if (value != null && value.date == homeStatus?.date)
+            editor.putString("headlineDate",value.date).putString("headline",value.title).putString("lead",value.summary)
+        else editor.remove("headlineDate").remove("headline").remove("lead")
+        editor.apply()
+    }
+    fun clearHeadline() {
+        prefs.edit().remove("unreadDate").remove("headlineDate").remove("headline").remove("lead").apply()
+    }
     val allowed get() = notifications.areNotificationsEnabled() &&
         notifications.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
@@ -41,7 +62,11 @@ internal class DailyDevice(val app: Application, val owner: String) {
     }
 
     fun finish(date: String) {
-        prefs.edit().putString("pending", maxOf(date, pending)).apply()
+        val (through,unread) = dailyAfterFinish(date,pending,prefs.getString("unreadDate",null))
+        // 同一次落盘更新已读进度和首页，避免补传完成后旧卡片重新出现。
+        val editor = prefs.edit().putString("pending",through).putString("unreadDate",unread)
+        if (unread == null) editor.remove("headlineDate").remove("headline").remove("lead")
+        editor.apply()
         if (prefs.getString("notified", "") == date) notifications.cancel(owner, 1)
         val request = OneTimeWorkRequestBuilder<DailyWorker>()
             .setInputData(workDataOf("owner" to owner, "read" to true)).setConstraints(network).build()
@@ -54,18 +79,18 @@ internal class DailyDevice(val app: Application, val owner: String) {
     // 同一次确认同时用于同步已读、移除其他设备已看完的提醒和判断是否需要通知。
     suspend fun sync(subscribe: Boolean? = null): DailyStatus = dailySync.withLock {
         val date = pending
-        val completed = if (date.isNotEmpty()) {
-            val result = request("read", "PUT", JSONObject().put("date", date))
-            if (pending == date) prefs.edit().remove("pending").apply()
-            result
-        } else null
+        val completed = if (date.isNotEmpty()) request("read", "PUT", JSONObject().put("date", date)) else null
         val result = when {
             subscribe != null -> request("subscription", "PUT", JSONObject().put("subscribed", subscribe))
             completed != null -> completed
             else -> request("subscription")
         }
         val status = DailyStatus(result)
-        prefs.edit().putBoolean("subscribed",status.subscribed).apply()
+        val unread = status.date.takeIf { status.showCard(pending) && status.ready }
+        val editor = prefs.edit().putBoolean("subscribed",status.subscribed).putString("unreadDate",unread)
+        if (completed != null && pending == date) editor.remove("pending")
+        if (unread != prefs.getString("headlineDate",null)) editor.remove("headlineDate").remove("headline").remove("lead")
+        editor.apply()
         val messageId="daily:"+status.date
         if (!status.subscribed || !status.showCard(pending) || !status.ready) {
             notifications.cancel(owner, 1)

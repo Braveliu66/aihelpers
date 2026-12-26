@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,21 +58,20 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
     var more by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf(false) }
     var prompt by remember { mutableStateOf("") }
-    var reply by remember { mutableStateOf<ShareComment?>(null) }
-    val authors = remember(post) { post.comments.associate { it.id to it.author } }
+    var discussion by remember(post.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().background(c.onSurface.copy(.025f)).heightIn(min = 56.dp)
         .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back, Modifier.mintPress()) {
             Box(Modifier.rotate(180f)) { Glyph(Art.mint_chevron_right, "返回", c.onSurface, 23) }
         }
         AuthorName(post.author, Modifier.weight(1f), large = true)
-        IconButton({ more = true }, Modifier.mintPress()) { Glyph(Art.mint_ellipsis, "更多", c.onSurface, 23) }
+        IconButton({ more = true }, Modifier.mintPress(), enabled = !board.previewing) { Glyph(Art.mint_ellipsis, "更多", c.onSurface, 23) }
     }
     LazyColumn(Modifier.weight(1f).mintEnter(post.id), state = list) {
         item {
             Box {
                 HorizontalPager(pager, Modifier.fillMaxWidth().heightIn(max = 440.dp).aspectRatio(4f / 3f)) { index ->
-                    SharePhoto(board, d.photos[index], Modifier.fillMaxSize()
+                    if (!board.previewing) SharePhoto(board, d.photos[index], Modifier.fillMaxSize()
                         .clickable(onClickLabel = "放大图片") { viewer = true }, large = true, crop = true)
                 }
                 if (d.photos.size > 1) Text("${pager.currentPage + 1} / ${d.photos.size}",
@@ -100,7 +98,7 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
                 Text("#校园${shareTabs[d.tab].orEmpty()}    #${d.category}", color = c.primary, fontSize = 14.sp)
                 if (d.place.isNotEmpty()) Text("位置  ${d.place}")
                 Text(post.date + " 发布 · 分享时价格", fontSize = 13.sp, color = c.onSurfaceVariant)
-                if (d.link.isNotBlank() && shareLink(d.link) == d.link) {
+                if (!board.previewing && d.link.isNotBlank() && shareLink(d.link) == d.link) {
                     FilledTonalButton({
                         val uri = Uri.parse(d.link)
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)) }
@@ -114,28 +112,19 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
             }
         }
         item {
-            HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = c.outlineVariant.copy(.5f))
-            Text("评论 ${post.comments.size}", Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                fontWeight = FontWeight.Bold)
+            TextButton({ discussion = true },Modifier.fillMaxWidth()) { Text("查看评论 · ${post.comments.size}") }
         }
-        items(post.comments, key = { it.id }) { comment ->
-            Column(Modifier.padding(start = if (comment.replyTo == null) 18.dp else 46.dp,
-                end = 18.dp, bottom = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AuthorName(comment.author, Modifier.weight(1f))
-                    TextButton({ reply = comment; prompt = "回复" }, enabled = !board.busy) { Text("回复") }
-                }
-                val prefix = comment.replyTo?.let { authors[it] }?.let { "回复 $it  " }.orEmpty()
-                Text(prefix + comment.text, Modifier.padding(start = 25.dp), lineHeight = 22.sp)
-                Text(comment.date, Modifier.padding(start = 25.dp, top = 4.dp), fontSize = 12.sp, color = c.onSurfaceVariant)
-            }
-        }
+    }
+    if (discussion) DiscussionSheet(post.comments.map {
+        DiscussionRow(it.id,it.replyTo,it.author,it.text,it.date)
+    },board.busy,500,{ discussion = false },readOnly = board.previewing) { parent, body, done ->
+        board.respond(post.id,false,body,parent,done)
     }
     HorizontalDivider(color = c.outlineVariant.copy(.45f))
     Row(Modifier.fillMaxWidth().background(c.onSurface.copy(.025f)).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.weight(1f).mintPress().clip(CircleShape).background(c.onSurface.copy(.065f))
-            .clickable(enabled = !board.busy) { reply = null; prompt = "评论" }
+            .clickable(enabled = !board.busy) { discussion = true }
             .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Glyph(Art.mint_pencil, "发表评论", c.onSurfaceVariant, 16)
             Text(" 说点什么…", color = c.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -144,7 +133,7 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
             ShareReaction(Art.mint_heart, "点赞", post.likes, post.liked, !board.busy) { board.react(post, true) }
             ShareReaction(Art.mint_star, "收藏", post.favorites, post.favorited, !board.busy) { board.react(post, false) }
             ShareReaction(Art.mint_message_circle, "查看评论", post.comments.size, false, true) {
-                scope.launch { list.animateScrollToItem(2) }
+                discussion = true
             }
         }
     }
@@ -167,16 +156,10 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
             confirmButton = { Button({ prompt = ""; board.delete(post.id) }) { Text("删除") } },
             dismissButton = { TextButton({ prompt = "" }) { Text("取消") } })
     } else if (prompt.isNotEmpty()) {
-        val report = prompt == "举报"
-        val title = when {
-            report -> "举报原因"
-            reply != null -> "回复 ${reply?.author}"
-            else -> "发表评论"
-        }
-        TextPrompt(title, "", 500, { if (!board.busy) prompt = "" }) { text ->
-            board.respond(post.id, report, text, if (report) null else reply?.id) {
+        TextPrompt("举报原因", "", 500, { if (!board.busy) prompt = "" }) { text ->
+            board.respond(post.id, true, text, null) {
                 prompt = ""
-                if (report) Toast.makeText(context, "举报已提交", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "举报已提交", Toast.LENGTH_SHORT).show()
             }
         }
     }

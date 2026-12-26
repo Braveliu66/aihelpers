@@ -6,7 +6,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 data class Lesson(val name: String, val day: Int, val slot: Int, val teacher: String, val room: String)
-class Week(val number: Int, val term: String, val checked: String, val lessons: List<Lesson>,
+data class Week(val number: Int, val term: String, val checked: String, val lessons: List<Lesson>,
            val dates: List<String> = emptyList()) {
     val range = if (dates.size == 7) "${dates.first()} – ${dates.last()}" else null
     fun at(day: Int, slot: Int) = lessons.filter { it.day == day && it.slot == slot }

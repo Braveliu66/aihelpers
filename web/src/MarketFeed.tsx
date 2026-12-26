@@ -19,7 +19,7 @@ export type Thread = {
   ended: string
 }
 type Box = { me: Person; threads: Thread[] }
-export type Message = { id: string; thread: string; text: string; at: number; mine?: boolean }
+export type Message = { id: string; thread: string; text: string; at: number; mine?: boolean; photo?: string }
 type Feed = {
   sent: Message[]
   remember: (m: Message) => void

@@ -35,6 +35,9 @@ internal fun friendRetryDelay(error: Exception, visible: Boolean, attempt: Int):
     return (4_000L shl attempt.coerceAtMost(4)).coerceAtMost(60_000L)
 }
 
+internal fun canPreviewFriend(status: JSONObject?, started: Long, generation: Long) =
+    started == generation && (status == null || (status.optBoolean("eligible") && !status.optBoolean("paused")))
+
 internal class FriendshipViewModel(val app: Application, val owner: String, private val live: LiveUpdates) : ViewModel() {
     val repo = FriendshipRepository(app,owner)
     val status = MutableStateFlow<JSONObject?>(null)
@@ -45,6 +48,8 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
 
     private fun applyStatus(value: JSONObject) {
         verifiedAt = android.os.SystemClock.elapsedRealtime()
+        offline = null
+        repo.snapshotAllowed = value.optBoolean("eligible") && !value.optBoolean("paused")
         status.value = value
     }
     private val manager = app.getSystemService(NotificationManager::class.java)
@@ -77,6 +82,7 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
 
     private fun stopReceiving(recheck: Boolean) {
         val check = ++generation
+        repo.snapshotAllowed = false
         startup?.cancel()
         connection?.cancel()
         status.value = if (recheck) null else friendJson("eligible" to false)
@@ -95,20 +101,38 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
         }
     }
 
+    suspend fun ownSnapshot(): JSONObject? {
+        val check = generation
+        if (!canPreviewFriend(status.value,check,generation)) return null
+        return repo.snapshot()?.takeIf { canPreviewFriend(status.value,check,generation) }
+    }
+
     suspend fun refresh(showCache: Boolean = false) {
         val check = generation
+        if (showCache && status.value == null) {
+            val saved = ownSnapshot()
+            if (check != generation) return
+            if (status.value == null) offline = saved
+        }
         val current = try { repo.request("status") }
-        catch (e: IOException) {
-            if (showCache && check == generation && status.value?.optBoolean("eligible") != false) {
-                status.value = null
-                offline = repo.file("snapshot").load()
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (check == generation && e is ApiError && e.status in setOf(401,403)) {
+                revokeAccess()
+            } else if (showCache && check == generation && status.value != null &&
+                (e is IOException || e is ApiError && e.status >= 500)) {
+                val saved = ownSnapshot()
+                if (saved != null && check == generation) {
+                    status.value = null
+                    offline = saved
+                }
             }
             throw e
         }
         if (check != generation) return
-        offline = null
         applyStatus(current)
         if (!current.optBoolean("eligible") || current.optBoolean("paused")) {
+            generation++
             connection?.cancel()
             clearNotices()
             repo.forgetSnapshot()
@@ -208,6 +232,7 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
     suspend fun exit() {
         repo.request("profile","DELETE")
         generation++
+        repo.snapshotAllowed = false
         startup?.cancel()
         connection?.cancelAndJoin()
         clearNotices()

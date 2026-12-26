@@ -1,4 +1,5 @@
 use axum::http::StatusCode;
+use futures_util::TryStreamExt;
 use rand::{RngCore, rngs::OsRng};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use sqlx::{
@@ -14,6 +15,8 @@ use std::{
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+// 按字节分批，避免一次加载 100 张照片。
+pub(super) const BATCH_BYTES: usize = 1024 * 1024;
 type ResultCode<T> = Result<T, StatusCode>;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
@@ -179,21 +182,27 @@ impl Relays {
     ) -> ResultCode<Vec<(Uuid, String)>> {
         let relay = self.school(school).await?;
         type Envelope = (Uuid, Uuid, i64, Vec<u8>, Vec<u8>);
-        let rows = sqlx::query_as::<_, Envelope>(
+        let mut rows = sqlx::query_as::<_, Envelope>(
             "SELECT id,thread,sender,nonce,payload FROM market_transfer
              WHERE recipient=$1 AND id=ANY($2) AND expires_at>now() ORDER BY created_at,id",
         )
         .bind(recipient)
         .bind(ids)
-        .fetch_all(&relay.pool)
-        .await
-        .map_err(|_| UNAVAILABLE)?;
-        rows.into_iter()
-            .map(|(id, thread, sender, nonce, payload)| {
-                let aad = format!("{school}:{id}:{thread}:{sender}:{recipient}");
-                Ok((id, relay.open(&aad, nonce, payload)?))
-            })
-            .collect()
+        .fetch(&relay.pool);
+        let mut batch = Vec::new();
+        let mut size = 0;
+        while let Some((id, thread, sender, nonce, payload)) =
+            rows.try_next().await.map_err(|_| UNAVAILABLE)?
+        {
+            let aad = format!("{school}:{id}:{thread}:{sender}:{recipient}");
+            let body = relay.open(&aad, nonce, payload)?;
+            size += body.len();
+            batch.push((id, body));
+            if size >= BATCH_BYTES {
+                break;
+            }
+        }
+        Ok(batch)
     }
 
     pub async fn remove(&self, school: &str, ids: &[Uuid]) -> ResultCode<()> {

@@ -1,4 +1,4 @@
-// Private to this tab. A hit is usable only after an authorized 304.
+// Same-tab view previews are read-only. Network reads require a fresh response or authorized match.
 export const MAX_BYTES = 500 * 1024 * 1024
 const day = 86400000
 export function expiresAt(path: string, start: number) {
@@ -15,7 +15,7 @@ export function expiresAt(path: string, start: number) {
   return start + 7 * day
 }
 
-type Entry = {tag: string; data: unknown; size: number; created: number; until: number}
+type Entry = {tag: string; data: unknown; size: number; created: number; until: number; displayed?: boolean}
 export class BrowseCache {
   private items = new Map<string, Entry>()
   private limit: number

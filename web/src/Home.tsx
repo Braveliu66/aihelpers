@@ -4,6 +4,7 @@ import { LiveAgenda } from './Planner'
 import { LiveDigest } from './LiveCampus'
 import { ExperienceDigest } from './LiveLife'
 import { useState } from 'react'
+import { HomeTile, personal, useHomePlan } from './HomePlacement'
 import {
   ArrowDown,
   ArrowUp,
@@ -21,14 +22,13 @@ import {
   LayoutGrid,
   School,
   Check,
-  Send,
   Timer,
 } from 'lucide-react'
 import { articles } from './Campus'
 import { experiences } from './Life'
 import { type Host, type LinkItem, day, useLocal, openLink } from './shared'
 import { Coast } from './Coast'
-import frog from '../../Android/app/src/main/res/drawable-nodpi/frog.png'
+import { HomeEvents } from './HomeEvents'
 const sections = [
   ['通知公告', Megaphone, 'green'],
   ['学术讲座', GraduationCap, 'blue'],
@@ -37,8 +37,7 @@ const sections = [
   ['AI 日报', Newspaper, 'blue'],
   ['经验分享与求助', MessagesSquare, 'green'],
 ] as const
-const names = sections.map((x) => x[0] as string)
-const basics = ['今日课表', '今日待办', '考试倒计时', '快捷入口']
+export const names = sections.map((x) => x[0] as string)
 const shortcuts = [
   ['教务', '空闲教室', School],
   ['学习规划', '番茄专注', Timer],
@@ -51,9 +50,8 @@ export function allowed(h: Host, x: LinkItem) {
     ? h.online && h.verified
     : x.page !== '教务' || h.verified || x.sub === '教务个人数据'
 }
-export function Home({ host: h, customize }: { host: Host; customize: () => void }) {
-  const [order] = useLocal<string[]>('order', names)
-  const [off] = useLocal<string[]>('hidden', [])
+export function Home({ host: h, customize, inlineEvents }: { host: Host; customize: () => void; inlineEvents:boolean }) {
+  const {order,hidden:off} = useHomePlan()
   const [read] = useLocal<string[]>('read', [])
   const [daily] = useLocal('daily-subscribed', false)
   const [finished] = useLocal('daily-finished', '')
@@ -61,7 +59,7 @@ export function Home({ host: h, customize }: { host: Host; customize: () => void
   const hr = date.getHours()
   const greeting = hr < 6 ? '夜深了' : hr < 11 ? '早上好' : hr < 14 ? '中午好' : hr < 18 ? '下午好' : '晚上好'
   return (
-    <div className="page home">
+    <div className="page home" hidden={h.page !== '首页'}>
       <div className="welcome">
         <Coast />
         <div>
@@ -76,6 +74,7 @@ export function Home({ host: h, customize }: { host: Host; customize: () => void
           哈尔滨工业大学（威海）
         </div>
       </div>
+      {inlineEvents && h.page === '首页' && <div className="home-personal"><HomeEvents host={h} show={!off.includes('重要事情')}/></div>}
       <div className="home-title">
         <h2>校园速览</h2>
         <button className="ghost" onClick={customize}>
@@ -106,7 +105,7 @@ export function Home({ host: h, customize }: { host: Host; customize: () => void
             const list = isLive ? [] : life ? experiences : articles.filter((a) => a.sub === name)
             if (!allowed(h, { page, sub: name, title: '' })) return null
             return (
-              <section key={name} className="card digest">
+              <HomeTile key={name} name={name}><section className="card digest">
                 <div className="digest-heading">
                   <span className={'tone ' + section[2]}>
                     <Icon size={18} />
@@ -137,7 +136,7 @@ export function Home({ host: h, customize }: { host: Host; customize: () => void
                     </time>
                   </button>
                 ))}
-              </section>
+              </section></HomeTile>
             )
           })}
       </div>
@@ -176,6 +175,9 @@ export function Notice({ h }: { h: Host }) {
 export function Customize({ close }: { close: () => void }) {
   const [order, setOrder] = useLocal('order', names),
     [off, setOff] = useLocal<string[]>('hidden', [])
+  const [, setSide] = useLocal('home-side',personal)
+  const [, resize] = useLocal<string[]>('home-resized',[])
+  const [reset, setReset] = useState(false)
   const [items, reorder] = useState(order),
     [hidden, toggle] = useState(off)
   const move = (i: number, n: number) => {
@@ -186,8 +188,8 @@ export function Customize({ close }: { close: () => void }) {
   return (
     <>
       <h2>自定义首页</h2>
-      <p className="muted">选择校园速览的栏目，按上下箭头排序。</p>
-      {[...items, ...basics].map((x, i) => (
+      <p className="muted">长按首页卡片可拖动、调整大小或移除。也可在这里勾选栏目。</p>
+      {[...items, ...personal].map((x, i) => (
         <div key={x}>
           {i === items.length && <h3>个人安排</h3>}
           <div className="setting-row">
@@ -216,6 +218,7 @@ export function Customize({ close }: { close: () => void }) {
         <button
           className="btn"
           onClick={() => {
+            setReset(true)
             reorder(names)
             toggle([])
           }}
@@ -225,6 +228,10 @@ export function Customize({ close }: { close: () => void }) {
         <button
           className="btn primary"
           onClick={() => {
+            if (reset) {
+              setSide(personal)
+              resize([])
+            }
             setOrder(items)
             setOff(hidden)
             close()
@@ -237,7 +244,7 @@ export function Customize({ close }: { close: () => void }) {
   )
 }
 export function Agenda({ host: h }: { host: Host }) {
-  const [hidden] = useLocal<string[]>('hidden', [])
+  const {hidden} = useHomePlan()
   const [events] = useLocal<{ id: string; date: string; title: string; time: string }[]>('events', [])
   const personal = events.filter((x) => x.date === day()).sort((a, b) => a.time.localeCompare(b.time))
   const today = h.tasks.filter((t) => t.date === day() || (!t.done && t.date < day()))
@@ -249,7 +256,7 @@ export function Agenda({ host: h }: { host: Host }) {
         <LiveAgenda host={h as LiveHost} />
       ) : (
         show('今日课表') && (
-          <section>
+          <HomeTile name="今日课表"><section>
             <button className="side-title" onClick={() => h.go('教务', '课程表')}>
               今日课表
               <ChevronRight />
@@ -279,11 +286,11 @@ export function Agenda({ host: h }: { host: Host }) {
                 关联教务身份
               </button>
             )}
-          </section>
+          </section></HomeTile>
         )
       )}
       {personal.length > 0 && (
-        <section>
+        <HomeTile name="个人日程"><section>
           <button className="side-title" onClick={() => h.go('学习规划', '日历')}>
             个人日程
             <ChevronRight />
@@ -294,10 +301,11 @@ export function Agenda({ host: h }: { host: Host }) {
               <span>{x.title}</span>
             </button>
           ))}
-        </section>
+        </section></HomeTile>
       )}
+      <HomeEvents host={h} show={show('重要事情')}/>
       {show('今日待办') && (
-        <section>
+        <HomeTile name="今日待办"><section>
           <div className="side-title">
             <button onClick={() => h.go('学习规划', '待办清单')}>今日待办</button>
             <small>
@@ -334,10 +342,10 @@ export function Agenda({ host: h }: { host: Host }) {
               {today.length ? '查看全部待办' : '今天没有待办'}
             </button>
           )}
-        </section>
+        </section></HomeTile>
       )}
       {!isLive && show('考试倒计时') && h.verified && (
-        <section>
+        <HomeTile name="考试倒计时"><section>
           <button className="side-title" onClick={() => h.go('教务', '考试安排')}>
             考试倒计时
             <ChevronRight />
@@ -350,10 +358,10 @@ export function Agenda({ host: h }: { host: Host }) {
               <b>5</b> 天
             </span>
           </button>
-        </section>
+        </section></HomeTile>
       )}
       {show('快捷入口') && (
-        <section>
+        <HomeTile name="快捷入口"><section>
           <div className="side-title">快捷入口</div>
           <div className="quick">
             {shortcuts.map(([page, sub, Icon]) => (
@@ -363,13 +371,8 @@ export function Agenda({ host: h }: { host: Host }) {
               </button>
             ))}
           </div>
-        </section>
+        </section></HomeTile>
       )}
-      <button className="ask-tile" onClick={() => h.panel('奶蛙')}>
-        <img src={frog} alt="" />
-        问问奶蛙…
-        <Send size={16} />
-      </button>
     </div>
   )
 }

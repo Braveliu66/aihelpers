@@ -28,7 +28,7 @@ import java.util.Base64
 import cn.youpu.campus.R.drawable as Art
 
 // 只重编码用户主动挑选的像素，不上传原图的定位、拍摄信息或本机路径。
-private fun preparePhoto(resolver: ContentResolver, uri: Uri): ByteArray {
+internal fun preparePhoto(resolver: ContentResolver, uri: Uri): ByteArray {
     val bitmap = if (Build.VERSION.SDK_INT >= 28) {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -57,7 +57,7 @@ private fun preparePhoto(resolver: ContentResolver, uri: Uri): ByteArray {
 
 @Composable
 internal fun MarketPhoto(market: MarketState, id: String, present: Boolean, modifier: Modifier, draft: ByteArray? = null,
-    full: Boolean = false) {
+    full: Boolean = false, chat: MarketMessage? = null) {
     var retry by remember(id) { mutableIntStateOf(0) }
     var failed by remember(id, retry) { mutableStateOf(false) }
     val image by produceState<Bitmap?>(null, id, present, draft, retry) {
@@ -67,7 +67,11 @@ internal fun MarketPhoto(market: MarketState, id: String, present: Boolean, modi
                 val opts = BitmapFactory.Options().apply { inSampleSize = if (full) 1 else 2 }
                 requireNotNull(BitmapFactory.decodeByteArray(data, 0, data.size, opts))
             }
-            value = if (draft != null) decode(draft) else market.picture(id, full, ::decode)
+            value = when {
+                draft != null -> decode(draft)
+                chat != null -> decode(requireNotNull(market.chatPhoto(chat)))
+                else -> market.picture(id, full, ::decode)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -78,7 +82,7 @@ internal fun MarketPhoto(market: MarketState, id: String, present: Boolean, modi
         val current = image
         when {
             !present -> Glyph(Art.ic_shopping_bag, size = 28)
-            current != null -> Image(current.asImageBitmap(), "商品照片", Modifier.fillMaxSize(),
+            current != null -> Image(current.asImageBitmap(), if (chat == null) "商品照片" else "聊天图片", Modifier.fillMaxSize(),
                 contentScale = if (full) ContentScale.Fit else ContentScale.Crop)
             failed -> Text("重试", Modifier.clickable { retry++ }, fontSize = 13.sp)
             else -> CircularProgressIndicator(Modifier.size(18.dp))
@@ -164,15 +168,17 @@ internal fun MarketPublish(pages: MarketPages) {
 internal fun MarketDetails(pages: MarketPages, id: String) {
     val market = pages.market
     MarketTop("闲置详情", pages::back)
-    var item by remember { mutableStateOf<MarketItem?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    val listed = market.items.find { it.id == id }
+    val fromList = remember(id) { listed != null }
+    var item by remember(id) { mutableStateOf<MarketItem?>(null) }
+    var loading by remember(id) { mutableStateOf(!fromList) }
     var retry by remember { mutableIntStateOf(0) }
     val related = market.threads.filter { it.item == id }
-    LaunchedEffect(id, market.items, related, retry) {
-        loading = true
-        item = null
+    LaunchedEffect(id, market.items, related, retry, market.previewing) {
+        if (fromList) return@LaunchedEffect
+        loading = item == null
         try {
-            if (related.none { it.ended.isNotEmpty() }) item = market.item(id)
+            item = if (related.any { it.ended.isNotEmpty() }) null else market.item(id)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -181,7 +187,7 @@ internal fun MarketDetails(pages: MarketPages, id: String) {
             loading = false
         }
     }
-    val goods = item
+    val goods = if (fromList) listed?.takeUnless { related.any { it.ended.isNotEmpty() } } else item
     if (goods == null) {
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         else {
@@ -194,14 +200,14 @@ internal fun MarketDetails(pages: MarketPages, id: String) {
     val contact = related.find { !it.selling && it.state != "closed" }
     var asking by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf(false) }
-    if (goods.photo && viewer) PhotoViewer(1, 0, { viewer = false }) { _, modifier ->
+    if (goods.photo && viewer && !market.previewing) PhotoViewer(1, 0, { viewer = false }) { _, modifier ->
         MarketPhoto(market, id, true, modifier, full = true)
     }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
             verticalArrangement = marketGap) {
-            if (goods.photo) MarketPhoto(market, id, true, Modifier.fillMaxWidth().aspectRatio(4f / 3f)
-                .clip(marketRound).clickable(onClickLabel = "放大商品图片") { viewer = true }, full = true)
+            if (goods.photo) MarketPhoto(market, id, !market.previewing, Modifier.fillMaxWidth().aspectRatio(4f / 3f)
+                .clip(marketRound).clickable(enabled = !market.previewing, onClickLabel = "放大商品图片") { viewer = true }, full = true)
             MarketPanel {
                 PriceLabel("¥" + marketPrice(goods.price), if (goods.reserved) "已预留" else "在售", detail = true)
                 Text(goods.title, fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 28.sp)
@@ -215,6 +221,7 @@ internal fun MarketDetails(pages: MarketPages, id: String) {
                 AuthorName(goods.seller.name, Modifier.fillMaxWidth(), large = true)
                 Text(goods.seller.identity, fontSize = 14.sp)
                 if (goods.seller.school.isNotBlank()) Text(goods.seller.school)
+                if (market.previewing) return@MarketPanel
                 if (mine) {
                     if (goods.reserved) TextButton({ market.action(marketOp("release", "item" to id)) },
                         enabled = !market.busy) { Text("取消预留") }
@@ -230,7 +237,8 @@ internal fun MarketDetails(pages: MarketPages, id: String) {
         }
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(.94f), marketRound)
             .padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
-            if (mine) Button({ pages.go("inbox") }, Modifier.weight(1f).mintPress()) { Text("查看购买申请与聊天") }
+            if (market.previewing) TextButton({ market.refresh() }, enabled = !market.busy) { Text("刷新") }
+            else if (mine) Button({ pages.go("inbox") }, Modifier.weight(1f).mintPress()) { Text("查看购买申请与聊天") }
             else {
                 TextButton({ market.action(marketOp("favorite", "item" to id, "favorite" to !goods.favorite)) {
                     item = goods.copy(favorite = !goods.favorite)

@@ -84,6 +84,12 @@ private class MarketHistory(private val app: Application, private val account: S
 
     private fun file(thread: String) = EncryptedFile(app, marketArchiveKey(account, thread))
     private val outbox = file("outbox")
+    private fun image(message: MarketMessage): EncryptedFile {
+        val scope = marketArchiveKey(account,message.thread)
+        return EncryptedFile(app,scope,java.io.File(app.noBackupFilesDir,"$scope-${UUID.fromString(message.id)}.jpg.enc"))
+    }
+
+    suspend fun photo(message: MarketMessage) = image(message).read()
 
     private suspend fun pending(): MarketSend? = outbox.load()?.let {
         check(it.getString("account") == account && it.has("clientId"))
@@ -111,7 +117,14 @@ private class MarketHistory(private val app: Application, private val account: S
 
     suspend fun load(thread: String) = lock.withLock { stored(thread) }
 
-    suspend fun save(batch: List<MarketMessage>) = lock.withLock {
+    suspend fun save(batch: List<MarketMessage>, photos: Map<String,String>) = lock.withLock {
+        // 图片独立加密，历史列表只加载索引。完整写入并回读后再确认接收。
+        for (message in batch) if (message.hasPhoto) {
+            val bytes = Base64.getDecoder().decode(photos.getValue(message.id))
+            val target = image(message)
+            target.write(bytes)
+            check(bytes.contentEquals(target.read()))
+        }
         batch.groupBy { it.thread }.mapValues { (thread, incoming) ->
             val original = stored(thread)
             val updated = mergeMarketMessages(original, incoming)
@@ -153,6 +166,9 @@ internal class MarketState(
     val showGender get() = me?.showGender == true
     var scope by mutableStateOf("")
         private set
+    private val lastScope = app.getSharedPreferences("market-scope",0)
+    var previewing by mutableStateOf(false)
+        private set
     var items by mutableStateOf(emptyList<MarketItem>())
         private set
     var threads by mutableStateOf(emptyList<MarketThread>())
@@ -185,15 +201,29 @@ internal class MarketState(
         request("items?scope=$area").items().map(::MarketItem)
     }
 
+    private suspend fun showPreview(area: String) {
+        val account = owner ?: return
+        if (items.isNotEmpty()) return
+        val cached = sessions.preview(account,"market/items?scope=$area") ?: return
+        val rows = runCatching { cached.items().map(::MarketItem) }.getOrNull() ?: return
+        if (scope.isNotEmpty() && scope != area) return
+        items = rows
+        scope = area
+        previewing = true
+    }
+
     suspend fun item(id: String): MarketItem? {
         items.firstOrNull { it.id == id }?.let { return it }
+        if (me == null || previewing) return null
         if (me?.student == true && scope != "campus")
             list("campus").firstOrNull { it.id == id }?.let { return it }
         return if (scope == "city") null else list("city").firstOrNull { it.id == id }
     }
 
-    private suspend fun save(batch: List<MarketMessage>) {
-        val updated = withContext(Dispatchers.IO) { requireNotNull(history).save(batch) }
+    suspend fun chatPhoto(message: MarketMessage) = history?.photo(message)
+
+    private suspend fun save(batch: List<MarketMessage>, photos: Map<String,String>) {
+        val updated = withContext(Dispatchers.IO) { requireNotNull(history).save(batch,photos) }
         messages = messages + updated
     }
 
@@ -222,7 +252,8 @@ internal class MarketState(
         if (owner != null) safelyMessage(owner) { marketMessages(app, owner, chats, quiet = true) }
         relations = rules
         schoolsReady = box.getBoolean("schoolsReady")
-        if (scope.isEmpty() || scope == "campus" && !person.student) {
+        if (scope.isEmpty() || scope in listOf("campus","mine") && !person.student) {
+            previewing = false
             scope = if (person.student) "campus" else "city"
             items = emptyList()
         }
@@ -231,16 +262,22 @@ internal class MarketState(
     private suspend fun receive() {
         // 离线积压超过单页时，上一批落盘并确认后再取下一批。
         do {
-            val pending = request("pending")
+            val pending = request("pending?images=true")
             if (pending.optBoolean("partial")) schoolsReady = false
-            val incoming = pending.objects("messages").map { MarketMessage(it, false) }
-            receiveMarketMessages(incoming, ::save) { saved ->
+            val rows = pending.objects("messages")
+            val incoming = rows.map { MarketMessage(it, false) }
+            val photos = rows.filter { it.has("photo") }.associate { it.getString("id") to it.getString("photo") }
+            receiveMarketMessages(incoming, { save(it,photos) }) { saved ->
                 request("action", JSONObject().put("op", "ack").put("ids", JSONArray(saved.map { it.id })))
             }
-        } while (incoming.size == 100)
+        } while (incoming.size == 100 || (incoming.isNotEmpty() && pending.optBoolean("more")))
     }
 
     private fun failed(e: Exception): String {
+        if (previewing || e is ApiError && e.status in listOf(401,403,404)) {
+            items = emptyList()
+            previewing = false
+        }
         if (e is ApiError && e.status == 401) {
             me = null
             messages = emptyMap()
@@ -272,11 +309,13 @@ internal class MarketState(
         var issue = ""
         if (listings || retryListings || previous != scope || rules != relations ||
             marketListingChanged(before, threads)) try {
+            owner?.let { sessions.visit(it,"market/items?scope=$scope") }
             items = list(scope)
+            previewing = false
+            owner?.let { lastScope.edit().putString(it,scope).apply() }
             retryListings = false
         } catch (e: Exception) {
             retryListings = true
-            if (e is ApiError && e.status == 403) items = emptyList()
             issue = failed(e)
         }
         if (me != null) try {
@@ -292,6 +331,9 @@ internal class MarketState(
             busy = false
             syncError = "请登录问小懂后进入集市。"
             return
+        }
+        if (scope.isEmpty()) lock.withLock {
+            lastScope.getString(owner,null)?.let { showPreview(it) }
         }
         // 回到前台时等一次短握手，首屏加载同时完成 ready 补查。旧服务或弱网不长等。
         if (live != null && !live.connected) withTimeoutOrNull(350L) { live.online.first { it } }
@@ -352,8 +394,12 @@ internal class MarketState(
         require(scope in setOf("campus", "city", "mine", "favorites"))
         jobs.launch {
             lock.withLock {
-                if (scope != this@MarketState.scope) items = emptyList()
-                this@MarketState.scope = scope
+                if (scope != this@MarketState.scope) {
+                    items = emptyList()
+                    previewing = false
+                    this@MarketState.scope = scope
+                    showPreview(scope)
+                }
                 reload(true)
             }
         }
@@ -409,8 +455,11 @@ internal class MarketState(
         sendMarketMessage(attempt, archive::prepare, { message ->
             val response = request("action", message.body())
             if (response.has("id")) {
-                save(listOf(MarketMessage(response.getString("id"), response.getString("thread"),
-                    message.clientId, response.getLong("at"), message.text, true)))
+                val id = response.getString("id")
+                val photo = message.photo
+                save(listOf(MarketMessage(id, response.getString("thread"), message.clientId, response.getLong("at"),
+                    if (photo == null) message.text else "[图片]", true, photo != null)),
+                    if (photo == null) emptyMap() else mapOf(id to photo))
             }
             response
         }, archive::clear)

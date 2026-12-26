@@ -1,9 +1,6 @@
 package cn.youpu.campus
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -11,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,34 +32,59 @@ import kotlinx.coroutines.isActive
 
 private val homeRound = RoundedCornerShape(20.dp)
 
+internal class HomeJournal {
+    var tasks by mutableStateOf<Pair<Int,List<LocalTask>>?>(null)
+    var goals by mutableStateOf(emptyList<AgentGoal>())
+}
+
 @Composable
-internal fun HomeCards(cards: List<HomeSlot>, model: CampusModel, journal: JournalSession, week: Week?,
-                       status: String, daily: DailyState?, open: (String) -> Unit) {
+internal fun rememberHomeJournal(journal: JournalSession, cards: List<HomeSlot>): HomeJournal {
+    val day = localToday()
+    val home = remember(journal,day) { HomeJournal() }
+    val tasks = cards.any { it.id == "tasks" }
+    val goals = cards.any { it.id == "goals" }
+    LaunchedEffect(home,journal.version,tasks,goals) {
+        if (tasks) journal.attempt {
+            home.tasks = journal.read {
+                val pending = pendingCount(day)
+                pending to if (pending == 0) emptyList() else today(day,minOf(3,pending))
+            }
+        }
+        if (goals) journal.attempt { home.goals = journal.read { agentGoals() } }
+    }
+    return home
+}
+
+@Composable
+internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: CampusModel, journal: JournalSession, week: Week?,
+                       status: String, daily: DailyState?, important: ImportantView, insights: HomeInsights,
+                       local: HomeJournal, records: HomeRecords, open: (String) -> Unit) {
+    val cards = layout.cards
     val date = localToday(beijing)
-    val visible = cards.filter { it.id != "daily" || daily?.status?.showCard(daily.device.pending) == true }
-    // 隐藏助手卡片不改变关注与通知偏好。
-    if (visible.none { it.id == "ai" }) AgentInsightHome(model, journal, {}, {}, {}, hidden = true)
-    if (visible.isEmpty()) {
-        OutlinedButton({ open("首页卡片") }, Modifier.fillMaxWidth()) { Text("＋ 添加首页卡片") }
+    ImportantUndo(important)
+    val visible = cards.filter {
+        when (it.id) {
+            "important" -> important.active.isNotEmpty()
+            "daily" -> daily?.status?.showCard(daily.device.pending) == true
+            else -> true
+        }
+    }
+    if (visible.isEmpty() && !layout.editing) {
+        OutlinedButton({ layout.start(); layout.adding = true }, Modifier.fillMaxWidth()) { Text("＋ 添加首页卡片") }
         return
     }
-    HomeGrid(visible) { slot, wide ->
-        val launcher = { open("首页卡片") }
-        Box(Modifier.fillMaxWidth().pointerInput(slot.id) {
-            awaitEachGesture {
-                val press = awaitFirstDown(requireUnconsumed = false)
-                awaitLongPressOrCancellation(press.id)?.let { it.consume(); launcher() }
-            }
-        }) {
-            when (slot.id) {
-                "ai" -> AgentInsightHome(model, journal, { open("聊一聊") }, { open("课程表") },
-                    { open("管理关注") }, compact = !wide)
+    EditableHomeGrid(layout,scroll,if (layout.editing) cards else visible) { slot, wide ->
+            if (slot !in visible) {
+                HomePanel(slot,{}) { Detail("有更新时显示") }
+            } else when (slot.id) {
+                "important" -> ImportantPanel(important,false,open,compact = !wide)
+                "ai" -> AgentInsightHome(model, journal, insights, open, compact = !wide)
                 "statistics" -> StatisticsSummary(journal, wide) { open("数据统计") }
                 "messages", "campus" -> MessageSummary(journal.owner, wide, slot.id == "campus") { open("消息通知") }
                 "daily" -> if (daily != null) {
                     if (wide) DailyCard(daily) { open("AI 日报") }
                     else HomePanel(slot, { open("AI 日报") }) {
-                        Text(daily.report?.takeIf { it.date == daily.status?.date }?.title ?: "查看本期日报",
+                        Text(daily.headline()?.first ?: "查看本期日报",
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Detail("最新一期 · 未读")
                     }
@@ -73,26 +94,16 @@ internal fun HomeCards(cards: List<HomeSlot>, model: CampusModel, journal: Journ
                 "tasks" -> if (wide) {
                     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, homeRound)
                         .padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        TaskPanel(journal, localToday()) { open("待办清单") }
+                        TaskPanel(journal, localToday(), local.tasks) { open("待办清单") }
                     }
                 } else HomePanel(slot, { open("待办清单") }) {
-                    val day = localToday()
-                    var tasks by remember(journal) { mutableStateOf<Pair<Int, String?>?>(null) }
-                    LaunchedEffect(journal, journal.version, day) {
-                        journal.attempt { tasks = journal.read {
-                            pendingCount(day) to today(day, 1).firstOrNull()?.takeIf { it.finished == null }?.title
-                        } }
-                    }
-                    tasks?.let {
+                    local.tasks?.let {
                         Text("剩余 ${it.first} 项", fontWeight = FontWeight.Bold)
-                        Detail(it.second ?: "今天没有未完成事项")
+                        Detail(it.second.firstOrNull()?.title ?: "今天没有未完成事项")
                     }
                 }
                 "goals" -> HomePanel(slot, { open("目标与规划") }) {
-                    var goals by remember(journal) { mutableStateOf(emptyList<AgentGoal>()) }
-                    LaunchedEffect(journal, journal.version) {
-                        journal.attempt { goals = journal.read { agentGoals() } }
-                    }
+                    val goals = local.goals
                     val active = goals.filter { it.status == "进行中" && it.parentId == null }
                     val goal = active.minByOrNull { it.end ?: java.time.LocalDate.MAX }
                     if (goal == null) Detail("新建学习目标 ›") else {
@@ -116,7 +127,7 @@ internal fun HomeCards(cards: List<HomeSlot>, model: CampusModel, journal: Journ
                         if (active.size > 1) Detail("全部 ${active.size} 个目标 ›")
                     }
                 }
-                "exam" -> HomePanel(slot, { open("考试安排") }) { HomeExams(model, journal.owner, wide) }
+                "exam" -> HomePanel(slot, { open("考试安排") }) { HomeExams(model, journal.owner, wide, records) }
                 "focus" -> HomePanel(slot, { open("番茄专注") }) { HomeFocus(journal, wide) }
                 "review" -> HomePanel(slot, { open("每日复盘") }) { HomeReview(journal, wide) }
                 "links" -> Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface,
@@ -130,7 +141,6 @@ internal fun HomeCards(cards: List<HomeSlot>, model: CampusModel, journal: Journ
                     }
                 }
             }
-        }
     }
 }
 
@@ -214,7 +224,7 @@ private fun Detail(text: String) {
 }
 
 @Composable
-private fun homeClock(): LocalDateTime {
+internal fun homeClock(): LocalDateTime {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val now by produceState(LocalDateTime.now(beijing), lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -228,15 +238,15 @@ private fun homeClock(): LocalDateTime {
 }
 
 @Composable
-private fun HomeExams(model: CampusModel, owner: String, wide: Boolean) {
+private fun HomeExams(model: CampusModel, owner: String, wide: Boolean, records: HomeRecords) {
     if (owner == GUEST || !model.academic || owner != model.reader) {
         Detail("请登录教务查看考试安排")
         return
     }
     val now = homeClock()
-    var exams by remember(owner, model.academicRevision) { mutableStateOf<List<ExamEntry>?>(null) }
-    LaunchedEffect(owner, model.academicRevision) {
-        exams = model.academics.cached(owner, "exams")?.optJSONArray("items")?.objects()?.mapNotNull {
+    var exams by remember(owner,model.academics.cleared) { mutableStateOf<List<ExamEntry>?>(null) }
+    LaunchedEffect(records) {
+        exams = records.await()["exams"]?.optJSONArray("items")?.objects()?.mapNotNull {
             it.optJSONObject("data")?.let(::ExamEntry)?.takeUnless { exam ->
                 exam.data.optBoolean("cancelled") || exam.raw?.contains("取消") == true
             }

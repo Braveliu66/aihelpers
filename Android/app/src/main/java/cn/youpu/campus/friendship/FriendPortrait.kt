@@ -119,9 +119,12 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
     val input = remember { mutableStateMapOf<String,String>() }
     var day by remember { mutableStateOf(LocalDate.now()) }
     val provider = status.field("provider")
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(Unit) {
         try {
+            preview = vm.ownSnapshot()?.takeIf { it.has("portrait") }
             val p = vm.repo.request("portrait")
+            preview = preview?.cloneJson()?.put("portrait",p)
             vm.repo.cache("portrait",p)
             rev = p.optLong("revision")
             traits = traitNames.keys.associateWith { p.trait(it) }
@@ -130,11 +133,15 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
             questions = vm.repo.request("questions")
             vault.load()?.let { endpoint = it.field("endpoint"); secret = it.field("secret"); model = it.field("model") }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { vm.error = friendError(e) }
+        catch (e: Exception) {
+            if (e is ApiError && e.status in setOf(401,403)) { preview = null; vm.revokeAccess() }
+            vm.error = friendError(e)
+        }
     }
     val q = questions
     if (q == null) {
-        if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (preview != null) OwnFriendPreview(preview!!)
+        else if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
     val tags = q.strings("tags")

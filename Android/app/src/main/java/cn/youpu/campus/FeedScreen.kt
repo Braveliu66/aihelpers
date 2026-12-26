@@ -26,11 +26,18 @@ import androidx.compose.ui.unit.sp
 import cn.youpu.campus.R.drawable as Art
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 private val feedShape = RoundedCornerShape(18.dp)
+
+private suspend fun <T> CampusModel.cachedFeed(path: String, read: (JSONObject) -> T): T? {
+    if (reader == null || reader == GUEST || reader == previewOwner) return null
+    val value = feedPreview(path) ?: return null
+    return try { read(value) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+}
 
 private fun message(e: Exception): String {
     if (e is CancellationException) throw e
@@ -81,6 +88,8 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
     var rows by remember(filter) { mutableStateOf(emptyList<Article>()) }
     var cursor by remember(filter) { mutableStateOf<String?>(null) }
     var loading by remember(filter) { mutableStateOf(true) }
+    var cacheChecked by remember(filter) { mutableStateOf(false) }
+    var hasPreview by remember(filter) { mutableStateOf(false) }
     var error by remember(filter) { mutableStateOf<String?>(null) }
     var next by remember(filter) { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
@@ -112,29 +121,44 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
     LaunchedEffect(refresh) {
         statusError = null
         try {
+            fun states(info: JSONObject) = info.items().associate { it.getString("channel") to it.getString("state") }
+            if (status.isEmpty()) model.cachedFeed("sources",::states)?.let { status = it }
             val info = model.feed("sources")
-            status = info.items().associate { it.getString("channel") to it.getString("state") }
+            status = states(info)
             val start = info.getString("starts")
             if (term != start && owner != null) {
                 seen = model.readStore.update(owner, start)
                 term = start
             }
-        } catch (e: Exception) { statusError = message(e) }
+        } catch (e: Exception) {
+            statusError = message(e)
+            status = emptyMap()
+        }
     }
     LaunchedEffect(filter) { list.scrollToItem(0) }
+    val previous = remember(filter,refresh,next) { if (next == null) emptyList() else rows }
     LaunchedEffect(filter, refresh, next, retry) {
         val after = next
         loading = true
         error = null
         try {
+            hasPreview = false
+            val path = "articles?" + filter.query(after)
+            if (rows.isEmpty() || after != null) {
+                model.cachedFeed(path) { it.items().map(::Article) }?.let { preview ->
+                    hasPreview = true
+                    rows = (previous + preview).distinctBy { it.id }
+                }
+            }
+            cacheChecked = true
             if (filter.q.isNotBlank()) delay(300)
-            val page = model.feed("articles?" + filter.query(after))
+            val page = model.feed(path)
             val result = withContext(Dispatchers.Default) { page.items().map(::Article) }
-            rows = if (after == null) result else (rows + result).distinctBy { it.id }
+            rows = reuseArticles(rows,(previous + result).distinctBy { it.id })
             cursor = page.optional("nextCursor")
         } catch (e: Exception) {
             error = message(e)
-            if (e is ApiError && e.status in listOf(401,403)) rows = emptyList()
+            rows = if (e is ApiError && e.status in listOf(401,403,404)) emptyList() else previous
         } finally { if (isActive) loading = false }
     }
     val visible = if (filter.activeOnly) rows.filter { it.until == null || Instant.parse(it.until) > now } else rows
@@ -193,7 +217,7 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
                         }
                     }) { Text("全部已读") }
             }
-            PullToRefreshBox(loading && next == null, ::reload, Modifier.weight(1f)) {
+            PullToRefreshBox(loading && cacheChecked && !hasPreview && rows.isEmpty() && next == null, ::reload, Modifier.weight(1f)) {
                 LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(14.dp, 4.dp, 14.dp, 32.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (statusError != null) item { Feedback(statusError.orEmpty(), ::reload) }
@@ -203,8 +227,8 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
                     }
                     when {
                         error != null -> item { Feedback(error.orEmpty()) { retry++ } }
-                        loading -> item { if (next != null) LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        cursor != null -> item { LaunchedEffect(cursor) { next = cursor } }
+                        loading && !hasPreview -> item { if (next != null && rows == previous) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        !loading && cursor != null -> item { LaunchedEffect(cursor) { next = cursor } }
                         visible.isEmpty() && warnings.isEmpty() && statusError == null -> item {
                             Feedback(when {
                                 status[filter.channel] == "empty" -> "这个栏目暂时没有发布内容"
@@ -212,7 +236,7 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
                                 else -> "暂无符合条件的信息"
                             })
                         }
-                        visible.isNotEmpty() -> item { Feedback("已显示全部结果") }
+                        !loading && visible.isNotEmpty() -> item { Feedback("已显示全部结果") }
                     }
                 }
             }
@@ -284,6 +308,8 @@ private fun ArticleCard(a: Article, now: Instant, read: Boolean, open: () -> Uni
 private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: String, close: () -> Unit, mark: suspend (Article) -> Unit) {
     val c = MaterialTheme.colorScheme
     var data by remember(id) { mutableStateOf<Article?>(null) }
+    var verified by remember(id) { mutableStateOf<Article?>(null) }
+    var checked by remember(id) { mutableStateOf(false) }
     var failure by remember(id) { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
@@ -295,27 +321,36 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
     }
     LaunchedEffect(id, retry) {
         failure = null
-        try { data = Article(model.feed("articles/$id")) }
+        val path = "articles/$id"
+        try {
+            if (data == null) data = model.cachedFeed(path,::Article)
+            checked = true
+            val fresh = Article(model.feed(path))
+            data = data?.takeIf { it.sameContent(fresh) } ?: fresh
+            verified = data
+        }
         catch (e: Exception) {
-            if (e is ApiError && e.status in listOf(401,403,404)) data = null
             failure = message(e)
+            data = null
+            verified = null
         }
     }
     val a = data
-    LaunchedEffect(a, model.reader, term) {
-        if (a != null) try { mark(a) } catch (e: Exception) {
+    LaunchedEffect(verified, model.reader, term) {
+        val confirmed = verified ?: return@LaunchedEffect
+        try { mark(confirmed) } catch (e: Exception) {
             if (e is CancellationException) throw e
             Toast.makeText(context, "未能保存已读状态", Toast.LENGTH_SHORT).show()
         }
     }
     MintTopBar(channels[a?.channel] ?: "信息详情", close) {
-        if (a != null && (a.channel == "notice" || !a.body.isNullOrBlank()) && validArticleLink(a.link)) {
+        if (a != null && verified != null && (a.channel == "notice" || !a.body.isNullOrBlank()) && validArticleLink(a.link)) {
             TextButton({ open(a.link) }) { Text("查看原文") }
         }
     }
     if (a == null) {
-        if (failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else Feedback(failure.orEmpty()) { retry++ }
+        if (failure != null) Feedback(failure.orEmpty()) { retry++ }
+        else if (checked) LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
     val paragraphs = remember(a.body) { a.body.orEmpty().lines().filter { it.isNotBlank() } }
@@ -338,7 +373,7 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
                         }
                     }
                 }
-                a.facts["meetingUrl"]?.takeIf { it.startsWith("https://") }?.let { url ->
+                a.facts["meetingUrl"]?.takeIf { verified != null && it.startsWith("https://") }?.let { url ->
                     OutlinedButton({ open(url) }, Modifier.fillMaxWidth()) { Text("打开线上参会入口") }
                 }
                 if (paragraphs.isNotEmpty()) {
@@ -358,7 +393,7 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
                 Text(paragraph, fontSize = 17.sp, lineHeight = 29.sp)
             }
         }
-        if (validArticleLink(a.link)) item {
+        if (verified != null && validArticleLink(a.link)) item {
             FilledTonalButton({ open(a.link) }, Modifier.fillMaxWidth().mintPress()) {
                 Text("查看原文及附件  ")
                 Glyph(Art.mint_arrow_up_right, size = 17)
@@ -375,16 +410,26 @@ private fun Filters(model: CampusModel, current: FeedFilter, cancel: () -> Unit,
     var degrees by remember { mutableStateOf(emptyList<String>()) }
     var majors by remember { mutableStateOf(emptyList<String>()) }
     var loading by remember { mutableStateOf(current.site == "employment") }
+    var checked by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(current.site) {
         if (current.site != "employment") return@LaunchedEffect
         try {
-            val options = model.feed("job-options")
-            fun names(key: String) = options.getJSONArray(key).let { a -> List(a.length()) { a.getString(it) } }
-            degrees = names("degrees")
-            majors = names("majors")
+            fun names(options: JSONObject): Pair<List<String>,List<String>> {
+                fun read(key: String) = options.getJSONArray(key).let { a -> List(a.length()) { a.getString(it) } }
+                return read("degrees") to read("majors")
+            }
+            val preview = model.cachedFeed("job-options",::names)
+            checked = true
+            loading = preview == null
+            if (preview != null) { degrees = preview.first; majors = preview.second }
+            val fresh = names(model.feed("job-options"))
+            degrees = fresh.first
+            majors = fresh.second
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            degrees = emptyList()
+            majors = emptyList()
             failed = true
         } finally { loading = false }
     }
@@ -408,7 +453,7 @@ private fun Filters(model: CampusModel, current: FeedFilter, cancel: () -> Unit,
     }) {
         if (current.site == "employment") {
             Text("学历", fontWeight = FontWeight.SemiBold)
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (loading && checked) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (failed) Text("选项加载失败，可重新打开筛选或输入专业关键词。")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (degree in (listOf("") + degrees + value.degree).distinct()) {

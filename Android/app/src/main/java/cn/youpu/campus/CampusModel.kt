@@ -44,6 +44,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     private var pending: SchoolLogin? = null
     private var submitted = false
     private var restoreOnStart = true
+    internal var restoring by mutableStateOf(false)
+        private set
     private val sessions = DeviceSession(app)
     internal val academics = AcademicStore(app, sessions)
     internal var academicRevision by mutableIntStateOf(0)
@@ -86,6 +88,12 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
 
     internal var campusDenied by mutableStateOf(false)
 
+    internal suspend fun feedPreview(path: String): org.json.JSONObject? {
+        val owner = reader ?: return null
+        if (campusDenied || preview) return null
+        return sessions.preview(owner, "campus/$path")
+    }
+
     internal suspend fun feed(path: String): org.json.JSONObject {
         val owner = reader ?: throw ApiError(401)
         try {
@@ -120,6 +128,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     )
     var collecting by mutableStateOf<String?>(null)
         private set
+    internal val localAcademics get() = collectionNotice == LOCAL_ACADEMICS
     var collectionNotice by mutableStateOf<String?>(null)
         private set
 
@@ -169,6 +178,8 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
 
     private fun run(block: suspend () -> Unit) {
         if (busy) return
+        // 用户主动操作优先于尚未完成的启动核对。
+        job?.cancel()
         busy = true
         error = null
         checkingSchool = false
@@ -212,6 +223,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     collecting = null
                     if (stage == "login" && schoolToken == null) { pending = null; stage = "failed" }
                 }
+                restoring = false
                 if (isActive) busy = false
             }
         }
@@ -225,9 +237,10 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
             error = "问小懂登录已满一年，请重新登录。"
             return
         }
-        if (busy) return
+        if (busy || job?.isActive == true) return
         if (restoreOnStart) {
             restoreOnStart = false
+            restoring = true
             run {
                 val saved = sessions.restore() ?: return@run
                 activate(saved)
@@ -236,16 +249,20 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     error = "问小懂登录已满一年，请重新登录。"
                     return@run
                 }
+                // 有效本机会话已可操作。后续仅后台校验，沿用原来的撤权和过期处理。
+                busy = false
+                restoring = false
                 try {
                     if (saved.schoolLogin) loadSavedSchedule(saved)
                     loadProfile(saved)
                 } catch (e: IOException) {
-                    if (!saved.schoolLogin || weeks.isEmpty() || e is SSLException) throw e
-                    collectionNotice = LOCAL_ACADEMICS
+                    if (e is SSLException || saved.schoolLogin && weeks.isEmpty()) throw e
+                    if (saved.schoolLogin) collectionNotice = LOCAL_ACADEMICS
                 }
             }
-        } else if (current != null && stage.isEmpty()) {
+        } else if (current != null && stage.isEmpty() && (current.schoolLogin || lastCheck == null)) {
             run {
+                busy = false
                 if (current.schoolLogin) loadSavedSchedule(current)
                 loadProfile(current)
             }

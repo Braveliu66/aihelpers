@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShareTest {
+    @Test fun verifiedShareDetectsChangedComments() {
+        fun post(text: String) = SharePost(org.json.JSONObject("""
+            {"id":"one","tab":"goods","category":"其他","title":"笔","cents":100,"priceType":"item",
+             "link":"","place":"","body":"","tried":false,"photos":["p"],"author":"A","createdAt":1000,
+             "owned":false,"liked":false,"favorited":false,"likes":0,"favorites":0,
+             "comments":[{"id":"r","author":"B","body":"$text","createdAt":1000,"replyTo":null}]}
+        """))
+        assertTrue(post("好用").same(post("好用")))
+        assertFalse(post("好用").same(post("已换新")))
+    }
+
     @Test fun pricesAreExactAndBounded() {
         assertEquals(1, shareCents("0.01"))
         assertEquals(0, shareCents("0"))
