@@ -108,10 +108,14 @@ internal fun ChatComposer(s: AssistantSession, busy: Boolean, web: Boolean, atta
                 if (config?.deepSeek == true) TextButton({ menu = true },enabled = !busy,
                     contentPadding = PaddingValues(horizontal = 3.dp)) { Text(if (web) "联网一次" else s.mode.label) }
                 Spacer(Modifier.weight(1f))
-                if (config != null) ContextMeter(s,config,settings)
-                FilledIconButton(send,enabled = !busy && s.input.isNotBlank(),shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.onSurface,contentColor = colors.surface)) {
-                    Text("↑",Modifier.semantics { contentDescription = "发送" },fontSize = 23.sp,fontWeight = FontWeight.Bold)
+                if (s.pending.isNotEmpty()) {
+                    FilledTonalButton(s::stop) { Text("停止生成") }
+                } else {
+                    if (config != null) ContextMeter(s,config,settings)
+                    FilledIconButton(send,enabled = !busy && s.input.isNotBlank(),shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.onSurface,contentColor = colors.surface)) {
+                        Text("↑",Modifier.semantics { contentDescription = "发送" },fontSize = 23.sp,fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

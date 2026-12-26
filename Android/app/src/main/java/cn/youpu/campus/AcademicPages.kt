@@ -264,10 +264,30 @@ private fun Credits(section: String, data: JSONArray, hidden: Boolean, hide: (Bo
 @Composable
 private fun Gpa(data: JSONArray, hidden: Boolean, hide: (Boolean) -> Unit) {
     Privacy(hidden, hide)
-    val labels = listOf("累计", "分学期", "分学年", "课程明细")
+    val labels = listOf("累计", "累计历史", "分学期", "分学年", "课程明细")
     var selected by remember { mutableStateOf(labels.first()) }
     Choices(labels, selected) { selected = it }
-    val group = listOf("cumulative", "semester", "year", "courses")[labels.indexOf(selected)]
+    val group = listOf("cumulative", "history", "semester", "year", "courses")[labels.indexOf(selected)]
+    if (group == "history") {
+        if (hidden) {
+            Caption("已隐藏累计学分绩与排名")
+            return
+        }
+        val snapshots = remember(data) { gpaHistory(data.objects()) }
+        Caption(when (snapshots.size) {
+            0 -> "暂无已核实的累计历史"
+            1 -> "仅有一次累计记录，尚无法比较变化。"
+            else -> "按核实时间倒序展示累计值的变化。分学期排名请查看「分学期」。"
+        })
+        snapshots.asReversed().forEach { snapshot ->
+            Sheet {
+                Heading(snapshot.checked,snapshot.data.valueOfField("average_text")
+                    ?: snapshot.data.valueOfField("average") ?: "未提供",score = true)
+                Field("专业排名",schoolRank(snapshot.data))
+            }
+        }
+        return
+    }
     val rows = remember(data, group) {
         data.objects().filter { it.optString("scope") == group }
             .mapNotNull { it.optJSONObject("data") }

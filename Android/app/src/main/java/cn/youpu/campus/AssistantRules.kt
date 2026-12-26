@@ -8,7 +8,7 @@ import java.time.temporal.TemporalAdjusters.nextOrSame
 internal sealed interface CampusCommand
 internal data class AddTask(val title: String, val day: LocalDate) : CampusCommand
 internal enum class CampusSource(val label: String) : CampusCommand {
-    TASKS("今日待办"), SCHEDULE("今日课表"), NOTICES("学校通知"), LECTURES("校园讲座"),
+    TASKS("待办"), SCHEDULE("课表"), NOTICES("学校通知"), LECTURES("校园讲座"),
     JOBS("校招实习"), DAILY("AI 日报"), EXAMS("考试安排"), GRADES("个人成绩"),
     GPA("学分绩与排名"), ROOMS("空闲教室"), HELP("添加待办"),
     OTHER_DAY("其他日期")

@@ -2066,6 +2066,28 @@ components:
         revision: {type: integer}
         checkedAt: {type: string, format: date-time}
         scoreKey: {type: string, nullable: true, description: 唯一关联的期末成绩键}
+        history:
+          type: array
+          description: 仅 gpa 累计汇总提供。按核实时间升序，含已有值基线和此后累计学分绩、专业名次或参评人数的变化点。连续相同值只保留首次核实时间。
+          items:
+            type: object
+            required: [checkedAt, data]
+            properties:
+              checkedAt: {type: string, format: date-time}
+              data:
+                type: object
+                additionalProperties: false
+                properties:
+                  from: {type: string}
+                  to: {type: string}
+                  average_text: {type: string}
+                  average: {type: number}
+                  rank:
+                    type: array
+                    description: 依次为专业名次与参评人数
+                    minItems: 2
+                    maxItems: 2
+                    items: {type: integer}
     SchoolJob:
       type: object
       required: [id, section, scope, state, updatedAt]

@@ -3,6 +3,95 @@ use youpu_school::sync::*;
 
 #[tokio::test]
 #[ignore = "isolated postgres"]
+async fn cumulative_gpa_history_only_tracks_personal_metric_changes() {
+    let db = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("select current_database()")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        "aihelper_test"
+    );
+    init(&db).await.unwrap();
+    let id = bind(&db, &uuid::Uuid::new_v4().to_string(), "test-history", None)
+        .await
+        .unwrap();
+    let other = bind(
+        &db,
+        &uuid::Uuid::new_v4().to_string(),
+        "test-history-b",
+        None,
+    )
+    .await
+    .unwrap();
+    let job = enqueue(&db, id, "gpa", "refresh").await.unwrap();
+    let summary = |value: &str, rank: i32, total: i32| {
+        record(
+            "cumulative",
+            "summary",
+            json!({"average_text":value,"rank":[rank,total],"exam_points":303}),
+        )
+    };
+    let base = summary("80.00", 8, 30);
+    save(&db, id, job, "gpa", &[base]).await.unwrap();
+    let first = filtered(&db, id, "gpa", Some("cumulative"), None)
+        .await
+        .unwrap();
+    assert_eq!(first[0]["history"][0]["checkedAt"], first[0]["checkedAt"]);
+    for point in [
+        summary("80.00", 8, 30),
+        summary("80.0", 8, 30),
+        summary("81.00", 8, 30),
+        summary("81.00", 7, 30),
+        summary("81.00", 7, 31),
+        summary("80.00", 8, 30),
+        record(
+            "semester",
+            "T",
+            json!({"average_text":"84.00","rank":[4,30]}),
+        ),
+    ] {
+        save(&db, id, job, "gpa", &[point]).await.unwrap();
+    }
+    let all = results(&db, id, "gpa").await.unwrap();
+    assert!(all[1].get("history").is_none());
+    let history = all[0]["history"].as_array().unwrap();
+    assert_eq!(history.len(), 5);
+    assert_eq!(history[0], first[0]["history"][0]);
+    assert_eq!(
+        history[0]["data"],
+        json!({"average_text":"80.00","average":80.0,"rank":[8,30]})
+    );
+    assert_eq!(history[1]["data"]["average_text"], "81.00");
+    assert_eq!(history[2]["data"]["rank"], json!([7, 30]));
+    assert_eq!(history[3]["data"]["rank"], json!([7, 31]));
+    assert_eq!(history[4]["data"], history[0]["data"]);
+    let job_b = enqueue(&db, other, "gpa", "refresh").await.unwrap();
+    save(&db, other, job_b, "gpa", &[summary("75.00", 12, 20)])
+        .await
+        .unwrap();
+    let theirs = results(&db, other, "gpa").await.unwrap();
+    assert_eq!(theirs[0]["history"].as_array().unwrap().len(), 1);
+    assert_eq!(theirs[0]["history"][0]["data"]["rank"], json!([12, 20]));
+    sqlx::query("DELETE FROM school_identity WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM academic.gpa_history WHERE owner=$1")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+#[ignore = "isolated postgres"]
 async fn scoped_jobs_and_atomic_versions() {
     let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
         .await

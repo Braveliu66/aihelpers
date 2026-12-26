@@ -2,6 +2,7 @@ package cn.youpu.campus
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,9 +11,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -106,7 +107,7 @@ private fun ChatHistory(s: AssistantSession, back: () -> Unit) {
         }
         Text("独立对话每次单独选资料。写入全局待办前会预览。",Modifier.padding(vertical = 12.dp),fontSize = 14.sp)
         if (s.error.isNotBlank()) Text(s.error,color = MaterialTheme.colorScheme.error)
-        if (s.chats.isEmpty()) Text("完成一次模型问答后，会在这里留下记录。")
+        if (s.chats.isEmpty()) Text("这里会保留普通问答。校园查询和一次性资料问答不存入历史。")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.chats,key = { it.id }) { item ->
                 Surface(shape = bubble,color = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -144,26 +145,30 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     val thread = s.current
     val busy = s.busy || journal.writing
     val colors = MaterialTheme.colorScheme
-    var query by remember { mutableStateOf(requested) }
-    var toolOnly by remember { mutableStateOf(requested != null) }
-    LaunchedEffect(requested) { if (requested != null) handled() }
+    var query by remember { mutableStateOf<CampusSource?>(null) }
+    LaunchedEffect(requested) {
+        if (requested != null) {
+            handled()
+            if (thread.isolated || requested !in s.allowed) query = requested
+            else s.lookup(model,requested,question = "")
+        }
+    }
     var export by remember { mutableStateOf<AddTask?>(null) }
     var schedule by remember { mutableStateOf<CampusItem?>(null) }
     var web by remember { mutableStateOf(false) }
     var searchPreview by remember { mutableStateOf("") }
     var selected by remember(s.local) { mutableStateOf<CampusItem?>(null) }
     var attachPreview by remember { mutableStateOf(false) }
-    var privatePreview by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
+    val dragging by list.interactionSource.collectIsDraggedAsState()
+    var follow by remember { mutableStateOf(true) }
+    var replyHeight by remember(s.pending) { mutableIntStateOf(0) }
+    var viewportHeight by remember { mutableIntStateOf(0) }
+    val temporary = remember(s.transientTurns) { s.transientTurns.groupBy { it.position } }
     val local = s.local
     val config = s.config
     val operation = remember(s.input,local) { UUID.randomUUID() }
 
-    fun source(value: CampusSource) {
-        toolOnly = false
-        if (value in availableSources && (thread.isolated || value !in s.allowed)) query = value
-        else s.lookup(model,value)
-    }
     fun send() {
         val question = s.input.trim()
         if (question.isEmpty() || busy) return
@@ -183,25 +188,34 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             if (request != null) library(request) else goal(target.orEmpty())
             return
         }
-        when (val action = parseCampusCommand(question,LocalDate.now(beijing))) {
-            is CampusSource -> source(action)
-            is AddTask -> if (thread.isolated) export = action else s.add(action,operation)
-            null -> when {
-                needsPlan(question) && !thread.isolated -> plan(question,-1)
-                config == null -> page("settings")
-                Regex("成绩|考试|课表|待办|绩点|学分绩|教室").containsMatchIn(question) -> privatePreview = true
-                else -> s.send(question,false)
-            }
+        val action = parseCampusCommand(question,LocalDate.now(beijing))
+        when {
+            action is AddTask -> if (thread.isolated) export = action else s.add(action,operation)
+            config == null && needsPlan(question) && !thread.isolated -> plan(question,-1)
+            config == null -> page("settings")
+            else -> s.send(model,question,false)
         }
     }
-    LaunchedEffect(thread.turns.size,local,s.pending,s.error) {
-        val n = thread.turns.size + (if (local != null) 1 else 0) + (if (s.pending.isNotEmpty()) 1 else 0)
-        if (n > 0) list.scrollToItem(n - 1)
+    val count = thread.turns.size + s.transientTurns.size + (if (local != null) 1 else 0) +
+        (if (s.pending.isNotEmpty()) 1 else 0)
+    LaunchedEffect(s.pending) {
+        if (s.pending.isNotEmpty()) follow = true
+    }
+    LaunchedEffect(local) {
+        if (local != null && s.pending.isEmpty()) list.scrollToItem(count - 1)
+    }
+    LaunchedEffect(dragging,list.canScrollForward) {
+        if (dragging) follow = false else if (!list.canScrollForward) follow = true
+    }
+    LaunchedEffect(follow,dragging,count,s.pending,local,replyHeight,viewportHeight) {
+        if (!follow || dragging || count == 0 || (local != null && s.pending.isEmpty())) return@LaunchedEffect
+        // 滚动本身也会改变 layoutInfo。只在内容或视口尺寸改变时请求下一次布局对齐末尾。
+        list.requestScrollToItem(count)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         ChatHeader(s,busy,back,page)
         if (thread.isolated) Text("仅用本对话与单独选择的资料",fontSize = 13.sp,color = colors.primary)
-        if (thread.turns.isEmpty() && local == null && s.pending.isEmpty()) {
+        if (count == 0) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
                 Image(painterResource(R.drawable.frog),null,Modifier.size(60.dp))
@@ -209,24 +223,38 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                 Text("今天想聊点什么？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
                 if (config == null) TextButton({ page("settings") }) { Text("连接自己的模型") }
             }
-        } else LazyColumn(Modifier.weight(1f).fillMaxWidth(),state = list,verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(vertical = 12.dp)) {
-            items(thread.turns) { turn ->
-                ChatBubble(turn.question,true)
-                Spacer(Modifier.height(8.dp))
-                ChatBubble(turn.answer.text,false)
-                if (turn.search || turn.service != config?.endpoint) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    val info = buildList {
-                        if (turn.search) add(if (turn.answer.sources.isEmpty()) "未取得完整来源，请核实" else "联网 · 请核对原文")
-                        if (turn.service != config?.endpoint) add("来自其他配置，不会随下一条发送")
+        } else LazyColumn(Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewportHeight = it.height },
+            state = list,verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(top = 12.dp)) {
+            for (position in 0..thread.turns.size) {
+                temporary[position]?.let { turns ->
+                    items(turns) { turn ->
+                        LiveAnswer(turn)
+                        if (!thread.isolated && !turn.incomplete && needsPlan(turn.question)) {
+                            TextButton({ plan(turn.question + "\n" + turn.text,-1) },enabled = !busy) { Text("拟定可编辑计划") }
+                        }
                     }
-                    Text(info.joinToString("  ·  "),color = colors.onSurfaceVariant,fontSize = 12.sp)
                 }
-                turn.answer.sources.forEachIndexed { i, url -> SourceLink("来源 ${i + 1}",url) }
-                if (!thread.isolated && !turn.search && turn == thread.turns.last()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton({ library(LibraryRequest("memory",turn.answer.text)) },enabled = !busy) { Text("保存为学习方法") }
-                        TextButton({ library(LibraryRequest("skills",turn.answer.text)) },enabled = !busy) { Text("整理为技能") }
+                val turn = thread.turns.getOrNull(position) ?: continue
+                item {
+                    UserBubble(turn.question)
+                    Spacer(Modifier.height(8.dp))
+                    AssistantReply(turn.answer.text)
+                    if (turn.search || turn.service != config?.endpoint) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        val info = buildList {
+                            if (turn.search) add(if (turn.answer.sources.isEmpty()) "未取得完整来源，请核实" else "联网 · 请核对原文")
+                            if (turn.service != config?.endpoint) add("来自其他配置，不会随下一条发送")
+                        }
+                        Text(info.joinToString("  ·  "),color = colors.onSurfaceVariant,fontSize = 12.sp)
+                    }
+                    turn.answer.sources.forEachIndexed { i, url -> SourceLink("来源 ${i + 1}",url) }
+                    if (!thread.isolated && !turn.search && position == thread.turns.lastIndex) {
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            if (needsPlan(turn.question)) TextButton({ plan(turn.question + "\n" + turn.answer.text,-1) },
+                                enabled = !busy) { Text("拟定可编辑计划") }
+                            TextButton({ library(LibraryRequest("memory",turn.answer.text)) },enabled = !busy) { Text("保存为学习方法") }
+                            TextButton({ library(LibraryRequest("skills",turn.answer.text)) },enabled = !busy) { Text("整理为技能") }
+                        }
                     }
                 }
             }
@@ -261,9 +289,18 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                 }
             }
             if (s.pending.isNotEmpty()) item {
-                ChatBubble(s.pending,true)
-                Text(if (s.compacting) "正在压缩上下文…" else "正在等待模型回复…",Modifier.padding(8.dp),color = colors.primary)
+                Column(Modifier.onSizeChanged { replyHeight = it.height }) {
+                    UserBubble(s.pending)
+                    Spacer(Modifier.height(8.dp))
+                    if (s.partial.isNotEmpty()) AssistantReply(s.partial,streaming = true)
+                    else Text(when {
+                        s.compacting -> "正在压缩上下文…"
+                        s.stage.isNotBlank() -> s.stage
+                        else -> "正在等待模型回复…"
+                    },Modifier.padding(8.dp),color = colors.primary)
+                }
             }
+            item { Spacer(Modifier.height(1.dp)) }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (s.error.isNotBlank()) Text(s.error,color = colors.error,fontSize = 14.sp)
@@ -280,7 +317,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     query?.let { value ->
         ConfirmAction("本次查询${value.label}？","仅在当前页面展示，不自动发送给模型，也不存入对话历史。","允许一次",{ query = null }) {
             query = null
-            s.lookup(model,value,true,if (toolOnly) "" else s.input)
+            s.lookup(model,value,true,"")
         }
     }
     export?.let { task ->
@@ -292,23 +329,50 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     if (searchPreview.isNotBlank()) ConfirmAction("只发送这一条公开问题",
         "DeepSeek 可能将检索词交给搜索服务，并按用量计费。请删除姓名、成绩等私人信息，不附加历史记录。\n\n$searchPreview",
         "联网一次",{ searchPreview = "" }) {
-        s.send(searchPreview,true)
+        s.send(model,searchPreview,true)
         searchPreview = ""
         web = false
     }
     val row = selected
-    if (privatePreview && config != null) ConfirmAction("作为普通问题发送？",
-        "暂未匹配本机工具，不会查询校园资料。普通问答会带同地址的对话上下文并保存历史，可能计费。\n${config.endpoint}\n${s.input}",
-        "发送",{ privatePreview = false }) { privatePreview = false; s.send(s.input.trim(),false) }
+    if (config != null) s.permission?.let { source ->
+        AlertDialog(onDismissRequest = { s.authorize(null) },title = { Text("允许模型使用${source.label}？") },
+            text = {
+                Text("仅发送与问题相关的资料。\n${ToolRegistry.describe(source)}\n\n接收模型 · ${config.model}\n${config.endpoint}\n\n" +
+                    "同一问题可按需补查本类资料，最多 4 次问答请求，分次计费。本次问答不存入历史。" +
+                    if (thread.isolated || s.guest) "仅允许本次使用。" else "可在「模型与 API」撤销授权。",
+                    Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = { TextButton({ s.authorize(false) }) { Text("仅允许一次") } },
+            dismissButton = {
+                TextButton({ s.authorize(null) }) { Text("拒绝") }
+                if (!thread.isolated && !s.guest) TextButton({ s.authorize(true) }) { Text("今后允许此类") }
+            })
+    }
     if ((row != null || s.material.isNotBlank()) && attachPreview && config != null) {
         val material = listOfNotNull(s.material.takeIf { it.isNotBlank() },row?.let { it.title + "\n" + it.details }).joinToString("\n")
         ConfirmAction("仅本次发给模型？","${config.endpoint}\n${config.model} · 可能计费，不附历史，不启用搜索。\n\n$material\n\n${s.input}",
             "发送本次",{ attachPreview = false }) {
-            s.send(s.input.trim(),false,material)
+            s.send(model,s.input.trim(),false,material)
             selected = null
             attachPreview = false
         }
     }
+}
+
+@Composable
+private fun LiveAnswer(turn: LiveTurn) {
+    var expanded by remember(turn) { mutableStateOf(false) }
+    UserBubble(turn.question)
+    Spacer(Modifier.height(8.dp))
+    if (turn.text.isNotBlank()) AssistantReply(turn.text,turn.chart)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (turn.incomplete) "未完成 · 不存入历史" else "不存入历史",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,fontSize = 12.sp)
+        if (turn.detail.isNotBlank()) TextButton({ expanded = !expanded }) {
+            Text(if (expanded) "收起来源" else "查看来源")
+        }
+    }
+    if (expanded) Text(turn.detail,color = MaterialTheme.colorScheme.onSurfaceVariant,fontSize = 13.sp)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -325,13 +389,13 @@ private fun ChooseTaskDay(title: String, dismiss: () -> Unit, add: (AddTask) -> 
 }
 
 @Composable
-private fun ChatBubble(value: String, mine: Boolean) {
+private fun UserBubble(value: String) {
     val colors = MaterialTheme.colorScheme
-    if (mine) Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
-        Surface(Modifier.widthIn(max = 440.dp),shape = bubble,color = colors.surfaceContainer) {
+    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
+        Surface(Modifier.widthIn(max = 440.dp),shape = bubble,color = colors.onSurface.copy(alpha = .065f)) {
             SelectionContainer { Text(value,Modifier.padding(horizontal = 16.dp,vertical = 10.dp),lineHeight = 24.sp) }
         }
-    } else SelectionContainer { Text(value,Modifier.padding(horizontal = 4.dp,vertical = 6.dp),lineHeight = 25.sp) }
+    }
 }
 
 @Composable

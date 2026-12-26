@@ -10,6 +10,53 @@ import org.junit.Test
 class CampusToolTest {
     private val today = LocalDate.of(2026, 12, 21)
     private val now = LocalDateTime.of(2026,12,21,10,0)
+    @Test fun aCourseQuestionNeverFallsBackToUnrelatedScores() {
+        fun course(name: String) = record(name,JSONObject().put("course",
+            JSONObject().put("课程名称",name).put("最终成绩","86")))
+        val data = JSONObject().put("items",JSONArray().put(course("高等数学（一）")).put(course("大学英语")))
+        fun ask(text: String) = academicAnswer(CampusSource.GRADES,data,text,now,false)
+        for (text in listOf("我的数学成绩是多少？","高数考了几分","高等数学(一)成绩")) {
+            assertEquals(listOf("高等数学（一）"),ask(text).rows.map { it.title })
+        }
+        assertTrue(ask("物理成绩").rows.isEmpty())
+        assertTrue(ask("我的成绩").rows.isEmpty())
+        assertEquals(2,ask("列出全部成绩").rows.size)
+    }
+
+    @Test fun aToolMayNotExpandTheQuestionOrDiscloseAmbiguousScores() {
+        fun course(term: String, name: String, retry: String = "") = record(name,JSONObject()
+            .put("kind","期末成绩查询").put("course", JSONObject().put("课程名称",name)
+                .put("补考重修标记",retry).put("最终成绩","87")),term)
+        val data = JSONObject().put("items",JSONArray().put(course("2025秋季","高等数学（一）"))
+            .put(course("2026春季","高等数学（一）","重修")).put(course("2026秋季","大学英语")))
+        fun ask(text: String, course: String = "", term: String = "", kind: String = "", all: Boolean = false) =
+            academicAnswer(CampusSource.GRADES,data,text,now,false,
+                query = CampusQuery(CampusSource.GRADES,course = course,term = term,kind = kind,all = all))
+        val choices = ask("数学成绩",all = true)
+        assertEquals(2,choices.rows.size)
+        assertTrue(choices.rows.all { "数学" in it.title && "87" !in it.details && it.watchId.isEmpty() })
+        assertFalse(choices.attachable)
+        assertTrue("87" in ask("高数2025年秋季学期成绩","高等数学").rows.single().details)
+        assertTrue("重修" in ask("那重修呢","数学",kind = "重修").rows.single().details)
+        assertEquals("大学英语",ask("那英语呢","英语").rows.single().title)
+        assertTrue(ask("物理成绩","英语",all = true).rows.isEmpty())
+        assertTrue(ask("物理全部成绩",all = true).rows.isEmpty())
+        assertTrue(ask("我的数学成绩","数学","2023春").rows.isEmpty())
+        assertEquals(3,ask("列出所有成绩",all = true).rows.size)
+        assertTrue(ask("高数期中成绩").rows.isEmpty())
+    }
+
+    @Test fun examToolFiltersCourseAndDistinguishesMissingSyncFromNoMatch() {
+        val data = JSONObject().put("items",JSONArray().put(record("a",JSONObject().put("课程名称","高等数学")
+            .put("考试具体时间","2026年12月21日").put("start","15:00").put("end","17:00"))))
+        fun ask(name: String) = academicAnswer(CampusSource.EXAMS,data,name + "哪天考",now,false,
+            query = CampusQuery(CampusSource.EXAMS, course = name))
+        assertEquals("高等数学",ask("高数").rows.single().title)
+        assertTrue(ask("英语").rows.isEmpty())
+        assertTrue(academicAnswer(CampusSource.EXAMS,data,"英语什么时候考",now,false).rows.isEmpty())
+        assertTrue("同步" in academicAnswer(CampusSource.GRADES,JSONObject().put("items",JSONArray()),
+            "数学成绩",now,false).heading)
+    }
     private fun record(key: String, data: JSONObject, scope: String = "2026秋") =
         JSONObject().put("scope",scope).put("key",key).put("checkedAt","2026-12-21T00:00:00Z").put("data",data)
 
