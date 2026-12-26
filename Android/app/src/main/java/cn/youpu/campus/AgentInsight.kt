@@ -11,6 +11,17 @@ internal data class InsightFact(
     val day: LocalDate? = null, val checked: String = "", val revision: String = "", val link: String = "",
     val channel: String? = null, val expires: Instant? = null
 ) {
+    fun destination(): String? = when (source) {
+        CampusSource.NOTICES, CampusSource.LECTURES -> "校园资讯:$id"
+        CampusSource.JOBS -> "校招信息:$id"
+        CampusSource.EXAMS -> "考试安排"
+        CampusSource.GRADES, CampusSource.GPA -> "查成绩"
+        CampusSource.TASKS -> "待办清单"
+        CampusSource.SCHEDULE -> "课程表"
+        CampusSource.ROOMS -> "空闲教室"
+        CampusSource.DAILY -> "AI 日报"
+        else -> null
+    }
     // 核实时间改变不等于事实发生变化。
     val ref get() = "${source.name}:$id"
     val key get() = readOwner("insight",listOf(ref,title,detail,day,revision).joinToString("\u0000"))
@@ -72,7 +83,10 @@ internal fun assessFact(
             if (day == null) {
                 if (watched || changed) InsightNote(fact,"时间待定，请到考试安排核对。",40) else null
             } else when {
-                changed -> InsightNote(fact,"考试安排有更新，请核对时间和地点。",80)
+                changed -> InsightNote(fact,"考试安排有更新，请核对时间和考场，重新安排复习进度。",80)
+                day == today -> InsightNote(fact,"今天考试，请核对考场、证件和出发时间。",90)
+                previous == null -> InsightNote(fact,
+                    "距离考试还有 ${java.time.temporal.ChronoUnit.DAYS.between(today,day)} 天，建议先核对考场，再安排复习和模拟练习。",60)
                 why != null || day <= today.plusDays(7) -> InsightNote(fact,
                     (why ?: "考试临近") + "，建议先核对考场和复习进度。",56)
                 else -> null
@@ -82,6 +96,12 @@ internal fun assessFact(
             InsightNote(fact,"成绩信息已更新，可在教务页核对后调整学习目标。",65) else null
         CampusSource.SCHEDULE -> if (changed || watched)
             InsightNote(fact,if (changed) "课表有变化，请核对上课地点和节次。" else "留意已关注课程的时间与地点。",74) else null
+        CampusSource.NOTICES -> when {
+            importantNotice(fact.title,fact.expires?.toEpochMilli(),System.currentTimeMillis()) ->
+                InsightNote(fact,"请先核对适用对象和截止时间，确认是否需要调整安排。",72)
+            why != null -> InsightNote(fact,why + "，请核对原文。",if (watched) 63 else 38)
+            else -> null
+        }
         CampusSource.TASKS -> if (watched || fact.revision < today.toString())
             InsightNote(fact,"尚未勾选完成，可先核对进度。需要时把任务拆小或调整日期。",50) else null
         CampusSource.ROOMS -> if (watched || active.any { "自习" in it.title && it.date == today } ||

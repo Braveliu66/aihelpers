@@ -38,6 +38,7 @@ private val toolGroups = linkedMapOf(
         Tool("空闲教室", Art.mint_landmark, Tone.Violet, "空教室 自习室"),
         Tool("教务个人数据", Art.mint_graduation_cap, Tone.Blue, "学籍 教务处 个人信息")),
     "学习与规划" to listOf(
+        Tool("重要事情", Art.ic_bell, Tone.Orange, "重要事件 已收起"),
         Tool("待办清单", Art.mint_list_checks, Tone.Blue, "今日任务"),
         Tool("番茄专注", Art.mint_timer, Tone.Coral, "番茄钟 定时器"),
         Tool("每日复盘", Art.mint_notebook_pen, Tone.Orange, "日记"),

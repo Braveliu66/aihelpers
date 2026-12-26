@@ -60,22 +60,15 @@ private fun AddTaskButton(add: () -> Unit) {
 }
 
 @Composable
-internal fun TaskPanel(session: JournalSession, day: LocalDate, more: () -> Unit): Unit = key(session) {
-    var rows by remember { mutableStateOf<List<LocalTask>?>(null) }
-    var count by remember { mutableIntStateOf(0) }
+internal fun TaskPanel(session: JournalSession, day: LocalDate, preview: Pair<Int,List<LocalTask>>?, more: () -> Unit): Unit = key(session) {
+    var rows by remember { mutableStateOf(preview?.second) }
+    val count = preview?.first ?: 0
     var editing by remember { mutableStateOf<LocalTask?>(null) }
     var completed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(session.version, day) {
-        session.attempt {
-            val (total, preview) = session.read {
-                val pending = pendingCount(day)
-                pending to if (pending == 0) emptyList() else today(day, minOf(3, pending))
-            }
-            count = total
-            // 写入成功后再播放勾选和收拢，离开页面不会取消存储操作。
-            if (completed != null && android.animation.ValueAnimator.areAnimatorsEnabled()) delay(440)
-            rows = preview
-        }
+    LaunchedEffect(preview) {
+        // 写入成功后再播放勾选和收拢，离开页面不会取消存储操作。
+        if (completed != null && android.animation.ValueAnimator.areAnimatorsEnabled()) delay(440)
+        rows = preview?.second
         completed = null
     }
     val c = MaterialTheme.colorScheme

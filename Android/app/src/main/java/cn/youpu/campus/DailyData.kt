@@ -58,6 +58,8 @@ internal class DailyReport(v: JSONObject) {
     val summary = v.getString("summary")
     val url = v.getString("url")
     val pages = dailySections(title, summary, url, v.items().map(::DailyItem))
+    fun sameContent(other: DailyReport) = date == other.date && title == other.title &&
+        summary == other.summary && url == other.url && pages == other.pages
 }
 
 internal fun validDailyLink(value: String) = runCatching {

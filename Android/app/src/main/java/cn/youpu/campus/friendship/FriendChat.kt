@@ -44,6 +44,30 @@ internal fun FriendList(vm: FriendshipViewModel, open: (String)->Unit) {
 }
 
 @Composable
+private fun LocalFriendMessages(messages: List<MarketMessage>) {
+    FriendTitle("聊天记录", R.drawable.mint_messages_square)
+    FriendHint("聊天仅保存在本机，未收取正文最多中转 72 小时。")
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(scroll),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        messages.forEach { message ->
+            val colors = MaterialTheme.colorScheme
+            val edge = 5.dp
+            val radius = 17.dp
+            val shape = if (message.mine) RoundedCornerShape(radius, radius, edge, radius)
+                else RoundedCornerShape(radius, radius, radius, edge)
+            Column(Modifier.align(if (message.mine) Alignment.End else Alignment.Start).widthIn(max = 265.dp)
+                .background(if (message.mine) colors.primaryContainer else colors.background, shape)
+                .padding(horizontal = 13.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(message.text)
+                Text(friendDate(message.at), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
+    }
+    LaunchedEffect(messages.size) { scroll.scrollTo(scroll.maxValue) }
+}
+
+@Composable
 internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: JournalSession, leave: ()->Unit) {
     val updates by vm.updates.collectAsState()
     var revision by remember { mutableIntStateOf(0) }
@@ -59,24 +83,30 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
     }
     LaunchedEffect(thread,updates,revision) {
         try {
+            // 仅在刚从在线好友列表进入的会话中预览本机记录，好友卡和发信仍等本次核验。
+            messages = vm.repo.history(thread)
             val item = vm.repo.request("conversations").rows("items").find { it.field("id") == thread }
             conversation = item
-            if (item == null) { vm.error = "会话已结束。"; return@LaunchedEffect }
+            if (item == null) { messages = emptyList(); vm.error = "会话已结束。"; return@LaunchedEffect }
             pending = vm.repo.unsent(thread)
-            messages = vm.repo.history(thread)
             if (vm.visible && item.optInt("unread") > 0) messages.lastOrNull { !it.mine && it.clientId.isNotBlank() }?.let {
                 vm.repo.request("relationships/$thread","PUT",friendJson("action" to "read","lastId" to it.id))
                 vm.refresh()
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (e is ApiError && e.status in setOf(401,403,404)) conversation = null
+            if (e is ApiError && e.status in setOf(401,403,404)) {
+                messages = emptyList()
+                conversation = null
+                if (e.status == 401) vm.revokeAccess()
+            }
             vm.error = friendError(e)
         }
     }
     val c = conversation
     if (c == null) {
-        if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (messages.isNotEmpty()) FriendPanel { LocalFriendMessages(messages) }
+        else if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
     val peer = c.getJSONObject("peer")
@@ -102,26 +132,7 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
         InvitationEditor(vm,thread,activities,invite) { edit = null; revision++ }
     }
     FriendPanel {
-        FriendTitle("聊天记录", R.drawable.mint_messages_square)
-        FriendHint("聊天仅保存在本机，未收取正文最多中转 72 小时。")
-        val scroll = rememberScrollState()
-        Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(scroll),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            messages.forEach { message ->
-                val colors = MaterialTheme.colorScheme
-                val edge = 5.dp
-                val radius = 17.dp
-                val shape = if (message.mine) RoundedCornerShape(radius, radius, edge, radius)
-                    else RoundedCornerShape(radius, radius, radius, edge)
-                Column(Modifier.align(if (message.mine) Alignment.End else Alignment.Start).widthIn(max = 265.dp)
-                    .background(if (message.mine) colors.primaryContainer else colors.background, shape)
-                    .padding(horizontal = 13.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(message.text)
-                    Text(friendDate(message.at), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-            }
-        }
-        LaunchedEffect(messages.size) { scroll.scrollTo(scroll.maxValue) }
+        LocalFriendMessages(messages)
         val draft = pending
         if (draft == null) FriendInput("消息",text,1000) { text = it }
         else {

@@ -37,10 +37,12 @@ internal class ExperienceStore(private val app: Application, private val owner: 
         }
     }
 
+    suspend fun preview(path: String) = session.preview(owner, "experiences$path")
     suspend fun get(path: String = "") = session.request(owner, "experiences$path")
     suspend fun post(body: JSONObject) = session.request(owner, "experiences", "POST", body)
+    fun detailPath(id: String, draft: Boolean) = "?id=$id" + if (draft) "&mine=draft" else ""
     suspend fun detail(id: String, draft: Boolean = false) =
-        get("?id=$id" + if (draft) "&mine=draft" else "").getJSONArray("items").getJSONObject(0)
+        get(detailPath(id,draft)).rows("items").firstOrNull { it.optString("id") == id } ?: throw ApiError(404)
     suspend fun picture(id: String) = session.picture(owner, "experiences/photos/$id", false) {
         val jpeg = image(id, false)
         withContext(Dispatchers.Default) { decodeSharePhoto(jpeg, false) }

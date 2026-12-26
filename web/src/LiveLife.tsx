@@ -1,3 +1,5 @@
+import { TradeBubble, TradePicker, jpeg } from './TradeMessages'
+import { Discussion } from './Discussion'
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowLeft,
@@ -239,7 +241,7 @@ function useRecent(host: LiveHost, tab: string, visible: boolean) {
 }
 
 export function ExperienceDigest({ host }: { host: LiveHost }) {
-  const q = useQuery<Page<Story>>(host.online ? '/experiences' : null)
+  const q = useQuery<Page<Story>>(host.online ? '/experiences' : null, true)
   if (!host.online) return <p className="muted">联网后查看校园经验</p>
   if (q.loading || q.error || !q.data) return <State query={q} />
   if (!q.data.items.length) return <p className="muted">暂时没有公开帖子</p>
@@ -319,13 +321,22 @@ function MarketChat({ host, thread, item }: ChatProps) {
     const load = async () => {
       if (document.hidden) return
       try {
-        const batch = await request<{ messages: Message[]; partial: boolean }>('/market/pending')
-        if (!active) return
-        const rows = batch.messages.filter((m) => m.thread === threadId)
+        const rows: Message[] = []
+        const params = new URLSearchParams({ images: 'true', thread: threadId })
+        let partial = false
+        while (active) {
+          const batch = await request<{ messages: Message[]; partial: boolean; more?: boolean }>('/market/pending?' + params)
+          if (!active) return
+          partial ||= batch.partial
+          rows.push(...batch.messages.filter(m => m.thread === threadId))
+          const next = batch.messages.at(-1)?.id
+          if (!next || !batch.more || rows.length >= 100 || params.get('after') === next) break
+          params.set('after', next)
+        }
         receive(rows)
-        show(batch.partial ? '部分消息暂时无法获取' : '')
+        show(partial ? '部分消息暂时无法获取' : '')
         // 已读不代表已收妥。只标记实际展示到的消息，保留手机的领取机会。
-        if (unread && last && !document.hidden && !batch.partial && rows.some((m) => m.id === last)) {
+        if (unread && last && !document.hidden && !partial && rows.some((m) => m.id === last)) {
           await request('/market/action', {
             method: 'POST',
             body: JSON.stringify({ op: 'read', thread: threadId, lastId: last }),
@@ -353,16 +364,20 @@ function MarketChat({ host, thread, item }: ChatProps) {
 
   function send(e: FormEvent) {
     e.preventDefault()
-    const body = text.trim()
+    submit(text.trim())
+  }
+  function submit(body: string, photo?: string, done?: () => void) {
     if (!body || busy || (!thread && !item)) return
-    if (attempt.current.text !== body) attempt.current = { text: body, clientId: crypto.randomUUID() }
+    const key = photo ? 'photo:' + photo : 'text:' + body
+    if (attempt.current.text !== key) attempt.current = { text: key, clientId: crypto.randomUUID() }
     const clientId = attempt.current.clientId
     const destination = thread ? { op: 'send', thread: thread.id } : { op: 'ask', item: item!.id }
-    void act(marketAction, { ...destination, clientId, text: body }, (result) => {
+    void act(marketAction, { ...destination, clientId, ...(photo ? { photo } : { text: body }) }, (result) => {
       const id = result.thread || threadId
       if (id && result.id)
-        remember({ thread: id, id: result.id, at: result.at || Date.now(), text: body, mine: true })
-      write('')
+        remember({ thread: id, id: result.id, at: result.at || Date.now(), text: body, photo, mine: true })
+      if (photo) done?.()
+      else write('')
       attempt.current = { text: '', clientId: '' }
       reload()
       if (!thread && id) {
@@ -396,7 +411,8 @@ function MarketChat({ host, thread, item }: ChatProps) {
         onChange={(e) => write(e.target.value)}
       />
       <footer>
-        <small>Ctrl + Enter 发送</small>
+        {thread ? <TradePicker busy={busy} peer={thread.peer.name} send={(photo, done) => submit('[图片]', photo, done)} />
+          : <small>Ctrl + Enter 发送</small>}
         <button className="btn primary" disabled={busy || !text.trim()}>
           <Send size={15} />
           {thread ? '发送' : '发送联系申请'}
@@ -445,10 +461,8 @@ function MarketChat({ host, thread, item }: ChatProps) {
         {hint && <small role="status">{hint}</small>}
         {!messages.length && !hint && <small>暂无可显示的消息</small>}
         {messages.map((m) => (
-          <p key={m.id} className={m.mine ? 'mine' : ''}>
-            {m.text}
-            <time>{dateText(m.at)}</time>
-          </p>
+          <TradeBubble key={m.id} name={m.mine ? inbox.data?.me.name || '我' : thread.peer.name}
+            mine={m.mine} text={m.text} photo={m.photo} time={dateText(m.at)} />
         ))}
       </div>
       {thread.state === 'accepted' ? (
@@ -563,7 +577,7 @@ function Market({ host }: { host: LiveHost }) {
   const q = useQuery<Page<Item>>(inbox.data && !isChat(host.id) ? '/market/items?scope=' + scope : null)
   const items = q.data?.items || []
   const item = items.find((x) => x.id === (suffix || prefix))
-  useRecent(host, market, !!item && !inbox.error && !inbox.loading && !q.error && !q.loading)
+  useRecent(host, market, !!item && !inbox.error && !inbox.loading && !q.error && !q.loading && !q.checking)
   const back = () => host.go('校园生活', market)
   if (inbox.loading || !inbox.data) return <State query={inbox} />
   const box = inbox.data
@@ -603,7 +617,7 @@ function Market({ host }: { host: LiveHost }) {
     return (
       <>
         <Back close={back} />
-        <div className="ll-columns">
+        <div className="ll-columns" inert={q.checking}>
           <article className="card ll-block">
             {item.photo && <Gallery paths={['/market/photo/' + item.id]} title={item.title} />}
             <Author name={item.seller.name} ms={item.createdAt} />
@@ -914,7 +928,7 @@ function Board({ host, tab }: { host: LiveHost; tab: string }) {
     <>
       <div hidden={!!host.id}>
         <div className="ll-actions">
-          <button className="btn primary" onClick={() => open('new')} disabled={!list.data || !!list.error}>
+          <button className="btn primary" onClick={() => open('new')} disabled={!list.data || !!list.error || list.checking}>
             <Plus size={15} />
             {tab === shares ? '发布分享' : '发布经验或求助'}
           </button>
@@ -995,17 +1009,19 @@ function Detail({
   back: () => void
   edit: (p: Story | Share) => void
 }) {
-  const { busy, act } = useAction(host)
+  const { busy: saving, act } = useAction(host)
   const [reply, target] = useState('')
   const [message, set] = useState('')
   const [report, reporting] = useState(false)
+  const [discuss, show] = useState(false)
   const draft = host.id.startsWith('draft:')
   const id = encodeURIComponent(draft ? host.id.slice(6) : host.id)
   const path = tab === shares ? '/shares/' + id : '/experiences?id=' + id + (draft ? '&mine=draft' : '')
   const validId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)
   const q = useQuery<Share | Page<Story>>(validId ? path : null)
   const p = q.data && ('items' in q.data ? q.data.items[0] : q.data)
-  useRecent(host, tab, !!p && !q.loading && !q.error)
+  const busy = saving || q.checking
+  useRecent(host, tab, !!p && !q.loading && !q.error && !q.checking)
   if (!validId)
     return (
       <>
@@ -1030,7 +1046,7 @@ function Detail({
   }
   function comment() {
     const body = message.trim()
-    if (!body) return
+    if (busy || !body) return
     const done = () => {
       set('')
       target('')
@@ -1053,7 +1069,7 @@ function Detail({
       <div className="ll-actions">
         <Back close={back} />
         {p.owned && (!story || p.state === 'published' || p.state === 'returned') && (
-          <button className="btn" onClick={() => edit(p)}>
+          <button className="btn" disabled={busy} onClick={() => edit(p)}>
             编辑
           </button>
         )}
@@ -1061,7 +1077,7 @@ function Detail({
           刷新
         </button>
       </div>
-      <div className="ll-columns">
+      <div className="wx-thread">
         <article className="card ll-block">
           <Author name={p.author} ms={(story ? p.created : p.createdAt) * 1000} />
           <h2>{p.title}</h2>
@@ -1121,13 +1137,26 @@ function Detail({
             </div>
           )}
         </article>
-        {active && (
-          <section className="card ll-block">
-            <h3>
-              {help ? '回答' : '评论'} · {posts.length}
-            </h3>
+        {active && <button className="btn wx-open" onClick={() => show(true)}>
+          {help ? '回答与追问' : '评论'} · {posts.length}
+        </button>}
+        {active && (discuss || report) && (
+          <Discussion posts={posts} help={help} accepted={story ? p.accepted : null}
+            close={() => { show(false); reporting(false); if (report) { target(''); set('') } }}
+            reply={id => { target(id); reporting(false); if (report) set('') }}
+            actions={r => <>
+              {help && !r.parent && <>
+                <button disabled={busy} onClick={() => interaction('like', !r.liked, r.id)}>
+                  {r.liked ? '已赞' : '赞'} {r.likes}
+                </button>
+                {p.owned && <button disabled={busy} onClick={() =>
+                  p.accepted === r.id ? interaction('solve',false) : interaction('solve',true,r.id)}>
+                  {p.accepted === r.id ? '取消采纳' : p.accepted ? '改采纳' : '采纳'}
+                </button>}
+              </>}
+              {story && <button onClick={() => { target(r.id); reporting(true); set('') }}>举报</button>}
+            </>}>
             <form
-              className="ll-write"
               onSubmit={(e) => {
                 e.preventDefault()
                 comment()
@@ -1151,7 +1180,7 @@ function Detail({
                 required
                 maxLength={story && !report ? 5000 : 500}
                 placeholder={report ? '请描述举报理由' : help ? '写下你的回答…' : '发表评论…'}
-                rows={3}
+                rows={1}
                 value={message}
                 onChange={(e) => set(e.target.value)}
               />
@@ -1160,98 +1189,11 @@ function Detail({
                 {report ? '提交举报' : reply ? '发送回复' : help ? '发布回答' : '发表评论'}
               </button>
             </form>
-            {posts.map((r) => {
-              const parent = posts.find((x) => x.id === (r.parent || r.replyTo))
-              return (
-                <div key={r.id} className="ll-comment">
-                  <Author name={r.author} ms={Number(r.created || r.createdAt) * 1000} />
-                  {parent && (
-                    <small>
-                      回复 {parent.author} · {parent.body.slice(0, 40)}
-                    </small>
-                  )}
-                  <p>{r.body}</p>
-                  <div className="ll-actions">
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        target(r.id)
-                        reporting(false)
-                        set('')
-                      }}
-                    >
-                      回复
-                    </button>
-                    {help && !r.parent && (
-                      <>
-                        <button
-                          disabled={busy}
-                          className="btn"
-                          onClick={() => interaction('like', !r.liked, r.id)}
-                        >
-                          {r.liked ? '已赞' : '赞'} {r.likes}
-                        </button>
-                        {p.accepted === r.id ? (
-                          <strong>已采纳</strong>
-                        ) : (
-                          p.owned && (
-                            <button
-                              disabled={busy}
-                              className="btn"
-                              onClick={() => interaction('solve', true, r.id)}
-                            >
-                              采纳
-                            </button>
-                          )
-                        )}
-                      </>
-                    )}
-                    {story && (
-                      <button
-                        className="btn"
-                        onClick={() => {
-                          target(r.id)
-                          reporting(true)
-                          set('')
-                        }}
-                      >
-                        举报
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </section>
+          </Discussion>
         )}
       </div>
     </>
   )
-}
-
-// Match the three services' 512 KiB JPEG limit. Drawing on canvas removes original metadata.
-async function jpeg(file: File) {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type))
-    throw Error('仅支持 JPG、PNG 和 WebP 图片')
-  const img = await createImageBitmap(file)
-  try {
-    const canvas = document.createElement('canvas')
-    for (const max of [1440, 1024, 720]) {
-      const scale = Math.min(1, max / Math.max(img.width, img.height))
-      canvas.width = Math.max(1, Math.round(img.width * scale))
-      canvas.height = Math.max(1, Math.round(img.height * scale))
-      const ctx = canvas.getContext('2d')
-      if (!ctx) break
-      ctx.fillStyle = '#ffffff'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-      const result = canvas.toDataURL('image/jpeg', 0.84).split(',')[1]
-      if (result && result.length <= 699048) return result
-    }
-    throw Error('图片过大，请换一张图片')
-  } finally {
-    img.close()
-  }
 }
 
 type EditorProps = {

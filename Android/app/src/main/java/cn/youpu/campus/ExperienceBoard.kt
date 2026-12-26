@@ -40,6 +40,13 @@ internal class ExperienceDraft(val kind: String, val base: JSONObject? = null, v
         .put("photos",JSONArray(photos)).apply { if (source == null && base != null) put("id",base.getString("id")) }
 }
 
+internal fun experienceRows(old: List<JSONObject>, fresh: List<JSONObject>): List<JSONObject> {
+    val previous = old.associateBy { it.getString("id") }
+    return fresh.map { next ->
+        previous[next.getString("id")]?.takeIf { it.toString() == next.toString() } ?: next
+    }
+}
+
 internal class ExperienceBoard(app: Application, owner: String, private val scope: CoroutineScope) {
     val store = ExperienceStore(app, owner)
     val filters = mutableStateListOf(ExperienceFilter("story"),ExperienceFilter("help"))
@@ -51,6 +58,8 @@ internal class ExperienceBoard(app: Application, owner: String, private val scop
     var current by mutableStateOf<JSONObject?>(null)
     var draft by mutableStateOf<ExperienceDraft?>(null)
     var busy by mutableStateOf(false)
+    var previewing by mutableStateOf(false)
+        private set
     var denied by mutableStateOf(false)
     var message by mutableStateOf("")
     var prompt by mutableStateOf(false)
@@ -79,7 +88,13 @@ internal class ExperienceBoard(app: Application, owner: String, private val scop
                     else -> "操作未完成，请检查内容并重试"
                 }
             } catch (_: Exception) { message = "未完成，请检查网络及本机存储后重试" }
-            finally { busy = false }
+            finally {
+                if (previewing) {
+                    if (current != null) current = null else items = emptyList()
+                    previewing = false
+                }
+                busy = false
+            }
         }
     }
 
@@ -89,8 +104,18 @@ internal class ExperienceBoard(app: Application, owner: String, private val scop
             more = false
             return
         }
+        val list = mine != "inbox" && mine != "menu"
+        fun page(offset: Int) = if (mine.isEmpty()) filters[tab].path(offset) else "?mine=$mine&offset=$offset"
         if (!append) {
-            me = store.get("/me")
+            if (list && items.isEmpty() && !denied) {
+                val cached = store.preview(page(0))?.rows("items")
+                if (cached != null) {
+                    items = cached
+                    previewing = true
+                }
+            }
+            val profile = store.get("/me")
+            if (me.toString() != profile.toString()) me = profile
             denied = false
             try {
                 if (store.reconcile(me)) me = store.get("/me")
@@ -103,29 +128,43 @@ internal class ExperienceBoard(app: Application, owner: String, private val scop
                 message = "尚未确认最新讨论，请检查本机存储并刷新"
             }
         }
-        if (mine == "inbox" || mine == "menu") return
-        val offset = if (append) items.size else 0
-        val path = if (mine.isEmpty()) filters[tab].path(offset) else "?mine=$mine&offset=$offset"
-        val data = store.get(path)
-        items = (if (append) items else emptyList()) + data.rows("items")
-        more = data.optBoolean("more")
+        if (!list) return
+        val incoming = if (append) items.toMutableList() else mutableListOf<JSONObject>()
+        do {
+            val data = store.get(page(incoming.size))
+            val rows = data.rows("items")
+            incoming.addAll(rows)
+            more = data.optBoolean("more") && rows.isNotEmpty()
+        } while (!append && !previewing && more && incoming.size < items.size)
+        items = experienceRows(items,incoming.distinctBy { it.getString("id") })
+        previewing = false
     }
     fun show(section: String, next: Int = tab) = run {
         current = null
+        if (mine != section || next != tab) items = emptyList()
         mine = section
         tab = next
-        items = emptyList()
         more = false
         load()
     }
-    fun open(p: JSONObject) = run {
-        current = if (p.has("localStory")) p else store.detail(p.getString("id"),p.optString("state") != "published")
+    suspend fun readDetail(id: String, draft: Boolean = false, withProfile: Boolean = false) {
+        current = store.preview(store.detailPath(id,draft))?.rows("items")?.firstOrNull { it.optString("id") == id }
+        previewing = current != null
+        if (withProfile) me = store.get("/me")
+        val verified = store.detail(id,draft)
+        if (current?.toString() != verified.toString()) current = verified
+        previewing = false
     }
-    fun act(op: String, reply: String? = null, enabled: Boolean? = null, body: String = "") = run {
+    fun open(p: JSONObject) = run {
+        if (p.has("localStory")) current = p
+        else readDetail(p.getString("id"),p.optString("state") != "published")
+    }
+    fun act(op: String, reply: String? = null, enabled: Boolean? = null, body: String = "", sent: () -> Unit = {}) = run {
         val p = current ?: return@run
         val id = p.getString("id")
         val result = store.post(JSONObject().put("op",op).put("id",id).put("reply",reply)
             .put("enabled",enabled).put("body",body))
+        sent()
         if (op == "withdraw") { current = null; load() }
         else {
             current = store.detail(id)

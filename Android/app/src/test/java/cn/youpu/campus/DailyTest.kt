@@ -5,6 +5,17 @@ import org.junit.Test
 import java.time.Instant
 
 class DailyTest {
+    @Test fun recheckingSameIssueDetectsCorrectionsAndWithdrawalsInsideSections() {
+        fun report(title: String, withdrawn: Boolean = false) = DailyReport(org.json.JSONObject()
+            .put("date","2026-12-24").put("title","本期日报").put("summary","导读").put("url","")
+            .put("items",org.json.JSONArray().put(org.json.JSONObject().put("id","one")
+                .put("section","行业动态").put("title",title).put("withdrawn",withdrawn))))
+        val cached = report("原条目")
+        assertTrue(cached.sameContent(report("原条目")))
+        assertFalse(cached.sameContent(report("已更正")))
+        assertFalse(cached.sameContent(report("原条目",true)))
+    }
+
     @Test fun sixSectionsKeepUserOrderWithoutDuplicates() {
         val defaults = listOf("头条","模型发布/更新","行业动态","论文研究","技巧与观点","快讯")
         assertEquals(defaults, dailyTabs(null))
@@ -44,6 +55,20 @@ class DailyTest {
         assertTrue(issue.copy(date = "2026-12-25", readDate = date).showCard(date))
         assertFalse(issue.copy(subscribed = false).showCard(""))
         assertFalse(issue.copy(date = "").showCard(""))
+    }
+
+    @Test fun finishingOfflineClearsTheCachedIssueEvenAfterPendingIsFlushed() {
+        val (through,unread) = dailyAfterFinish(date,"",date)
+        assertEquals(date,through)
+        assertNull(unread)
+        assertNull(dailyAfterFinish(date,"","2026-12-23").second)
+        assertNull(dailyAfterFinish(date,"",null).second)
+    }
+
+    @Test fun finishingAnOlderIssueKeepsANewerCardAndNeverRollsBackPending() {
+        val newer = "2026-12-25"
+        assertEquals(date to newer,dailyAfterFinish(date,"",newer))
+        assertEquals(newer to null,dailyAfterFinish(date,newer,newer))
     }
 
     @Test fun reminderRequiresConfirmedUnreadNewIssueAfterBeijing0830() {

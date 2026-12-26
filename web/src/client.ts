@@ -40,6 +40,19 @@ export class ApiError extends Error {
 export const sessionKey = 'wxd:session'
 const pending = new Map<string, ReturnType<typeof send>>()
 const cache = new BrowseCache()
+// 仅允许显示同一标签页已核验并展示过的页面。图片、消息及授权仍须先联网。
+function showable(path: string) {
+  const route = path.split('?')[0]
+  return /^\/school\/(schedule\/snapshot|exams|scores|gpa|profile|progress|rooms|cet|innovation|jobs)$/.test(route)
+    || /^\/campus\/(articles(\/[^/]+)?|sources|job-options)$/.test(route)
+    || /^\/ai-daily\/(latest|favorites)$/.test(route)
+    || /^\/(experiences|shares(\/[^/]+)?|market\/items)$/.test(route)
+}
+function recent<T>(path: string) {
+  if (!navigator.onLine || !showable(path)) return
+  const entry = cache.get(path)
+  if (entry?.displayed) return entry.data as T
+}
 let generation = 0
 const revisions = new Map<string, number>()
 let cacheSession: string | null = null
@@ -77,7 +90,8 @@ async function send(path: string, init: RequestInit, photo = false) {
   headers.set('X-Student-Web', '1')
   if (sid) headers.set('X-Web-Session', sid)
   if (init.body) headers.set('Content-Type', 'application/json')
-  const previous = sid && !init.method ? cache.get(path) : undefined
+  const entry = sid && !init.method ? cache.get(path) : undefined
+  const previous = entry?.tag ? entry : undefined
   const schedule = path === '/school/schedule/snapshot'
   if (previous && !schedule) headers.set('If-None-Match', previous.tag)
   const url = schedule && previous ? path + '?version=' + previous.tag : path
@@ -109,6 +123,7 @@ async function send(path: string, init: RequestInit, photo = false) {
   }
   if (!res.ok) {
     if (res.status === 403 || res.status === 404) invalidate(path)
+    if (res.status === 403) cache.clear()
     if (res.status === 401 && sid) {
       clearResponses()
       window.dispatchEvent(new Event('expired'))
@@ -120,16 +135,19 @@ async function send(path: string, init: RequestInit, photo = false) {
   const data = photo && res.headers.get('content-type')?.startsWith('image/')
     ? await res.blob() : await res.json()
   if (sid !== sessionStorage.getItem(sessionKey)) throw new ApiError(401)
+  if (path === '/school/profile/verification' && data?.bound !== true) cache.purge('/school')
   // The snapshot API omits weeks on an authorized version match.
   if (schedule && data.weeks === null) {
     if (!previous || !current() || previous.tag !== data.version) throw new ApiError(409)
     return previous.data
   }
   const tag = schedule ? (/^[a-f0-9]{64}$/.test(data.version) ? data.version : null) : res.headers.get('etag')
-  if (sid && tag && !init.method && !current()) throw new ApiError(409)
-  if (sid && tag && !init.method) {
-    const size = Number(res.headers.get('content-length') || 0)
-    cache.put(path, tag, data, size, started)
+  if (sid && !init.method && (tag || showable(path))) {
+    if (!current()) throw new ApiError(409)
+    // A streamed JSON response may omit Content-Length.
+    const size = Number(res.headers.get('content-length')) ||
+      (showable(path) ? new TextEncoder().encode(JSON.stringify(data)).length : 0)
+    cache.put(path, tag || '', data, size, started)
   }
   return data
 }
@@ -155,9 +173,13 @@ function sharedRead(path: string, photo: boolean) {
   pending.set(path, next)
   return next
 }
-export function useQuery<T>(path: string | null) {
+export function useQuery<T>(path: string | null, keepCard = false) {
   const [attempt, bump] = useState(0)
-  const [state, update] = useState<{ path: string | null; data?: T; error?: string }>({ path: null })
+  const sid = session()
+  const epoch = generation
+  const [state, update] = useState<{ path: string | null; data?: T; error?: string; checked?: number; epoch?: number }>({ path: null })
+  const current = path && state.path === path && state.epoch === epoch ? state : undefined
+  const view = path && sid && !current ? recent<T>(path) : undefined
   const reload = useCallback(() => bump((n) => n + 1), [])
   useEffect(() => {
     if (!path) {
@@ -166,22 +188,31 @@ export function useQuery<T>(path: string | null) {
     }
     let active = true
     const school = path.startsWith('/school/') && path !== '/school/profile/verification'
-    update((prev) => (school && prev.path === path ? prev : { path: null }))
+    const keep = school || keepCard || showable(path)
+    update(prev => keep && prev.path === path && prev.epoch === epoch && prev.data !== undefined
+      ? prev : { path: null })
     request<T>(path).then(
       (data) => {
-        if (active) update({ path, data })
+        if (!active || epoch !== generation || sid !== cacheSession) return
+        const entry = sid && showable(path) && cache.get(path)
+        if (entry && entry.data === data) entry.displayed = true
+        update({ path, epoch, data, checked: attempt })
       },
       (e) => {
-        if (active)
+        if (active) {
+          const entry = cache.get(path)
+          if (entry) entry.displayed = false
           update((prev) =>
             school &&
+            prev.epoch === epoch &&
             prev.path === path &&
             prev.data !== undefined &&
             e instanceof ApiError &&
             [0, 502, 503, 504, 521].includes(e.status)
               ? prev
-              : { path, error: e.message }
+              : { path, epoch, error: e.message }
           )
+        }
       }
     )
     if (school) window.addEventListener('refresh-school', reload)
@@ -191,11 +222,14 @@ export function useQuery<T>(path: string | null) {
       if (school) window.removeEventListener('refresh-school', reload)
       window.removeEventListener('refresh-web', reload)
     }
-  }, [path, attempt, reload])
+  }, [path, sid, epoch, attempt, reload, keepCard])
   return {
-    data: path && path === state.path ? state.data : undefined,
-    loading: !!path && path !== state.path,
-    error: path === state.path ? state.error || '' : '',
+    data: current ? current.data : view,
+    loading: !!path && !current && view === undefined,
+    error: current?.error || '',
+    checked: current?.checked,
+    preview: view !== undefined || (!!path && showable(path) && current?.data !== undefined && current.checked !== attempt),
+    checking: !!path && !current?.error && current?.checked !== attempt,
     reload,
   }
 }

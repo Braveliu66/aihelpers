@@ -165,9 +165,9 @@ export function LiveDigest({ host, name }: Props & { name: string }) {
   const page = useQuery<ArticlePage>(
     host.online && (channel || name === jobs)
       ? '/campus/articles?limit=5&' + (channel ? 'channel=' + channel : 'site=employment&activeOnly=true')
-      : null
+      : null, true
   )
-  const issue = useQuery<Issue>(host.online && name === daily ? '/ai-daily/latest' : null)
+  const issue = useQuery<Issue>(host.online && name === daily ? '/ai-daily/latest' : null, true)
   const { seen } = useRead()
   if (!host.online) return <p className="live-status">联网后查看</p>
   if (name === daily) {
@@ -298,6 +298,7 @@ export function LiveCampus({ host }: Props) {
 
 const blank = { q: '', publisher: '', from: '', to: '', degree: '', major: '' }
 function Feed({ host, sub }: Props & { sub: string }) {
+  const [watches, watch] = useLocal<Record<string,number>>('watched-articles',{})
   const hiring = sub === jobs
   const [filters, setFilters] = useState({ ...blank, q: (host.query || '').trim().slice(0, 128) })
   const [draft, setDraft] = useState(filters)
@@ -333,13 +334,14 @@ function Feed({ host, sub }: Props & { sub: string }) {
       ? detail.data
       : undefined
   const denied = fail || (/403|身份|无权/.test(detail.error) ? detail : undefined)
+  const checking = feed.checking || detail.checking || sources.checking
   const saved = item && host.stars.some((a) => a.page === '校园' && a.id === item.id)
   const link = (x: Article) => ({ page: '校园', sub, id: x.id, title: x.title })
   useEffect(() => {
-    if (!item || denied) return
+    if (!item || denied || checking) return
     if (!seen(item)) mark([item])
     host.visit(link(item))
-  }, [item?.id, item?.revision, sources.data?.starts])
+  }, [item?.id, item?.revision, sources.data?.starts, checking])
   function changePage(next: string[] = []) {
     setPages(next)
     if (list.current) list.current.scrollTop = 0
@@ -438,7 +440,7 @@ function Feed({ host, sub }: Props & { sub: string }) {
           >
             重置
           </button>
-          <button type="button" disabled={!items?.length || busy} onClick={readAll}>
+          <button type="button" disabled={!items?.length || busy || checking} onClick={readAll}>
             <ListChecks size={16} />
             全部已读
           </button>
@@ -583,7 +585,13 @@ function Feed({ host, sub }: Props & { sub: string }) {
               <div className="campText">
                 {item.body?.trim() || item.summary?.trim() || '更多信息请查看原文。'}
               </div>
-              <div className="campActions">
+              <div className="campActions" inert={checking}>
+                <button className="btn" aria-pressed={item.id in watches} onClick={() => watch(old => {
+                  const next = {...old}
+                  if (item.id in next) delete next[item.id]
+                  else next[item.id] = item.revision
+                  return next
+                })}>{item.id in watches ? '取消关注' : '帮我盯着'}</button>
                 <button className="btn" aria-pressed={saved} onClick={() => host.star(link(item))}>
                   <Bookmark size={16} fill={saved ? 'currentColor' : 'none'} />
                   {saved ? '已收藏' : '收藏'}
@@ -645,9 +653,14 @@ function Daily({ host }: Props) {
       : latest.filter((x, i) => latest.findIndex((y) => y.id === x.id) === i)
   const bookmarks = new Set(saved.data?.items.map((x) => x.id))
   const read = reader?.readDate === report?.date
+  const checking = issue.checking || saved.checking || status.checking
+  const focused = useRef('')
+  useEffect(() => {
+    if (!host.id) focused.current = ''
+  }, [host.id])
 
   async function write(path: string, body?: object, remove = false) {
-    if (busy) return
+    if (busy || checking) return
     setBusy(true)
     try {
       await request('/ai-daily/' + path, {
@@ -679,7 +692,10 @@ function Daily({ host }: Props) {
         className="card live-item"
         key={x.id}
         ref={(element) => {
-          if (element && host.id && x.id === host.id) element.scrollIntoView({ block: 'nearest' })
+          if (element && host.id && x.id === host.id && focused.current !== host.id) {
+            focused.current = host.id
+            element.scrollIntoView({ block: 'nearest' })
+          }
         }}
       >
         {x.withdrawn ? (
@@ -700,7 +716,7 @@ function Daily({ host }: Props) {
           )}
           {x.id && (
             <button
-              disabled={busy || saved.loading || !!saved.error}
+              disabled={busy || checking || saved.loading || !!saved.error}
               className="btn"
               aria-pressed={starred}
               onClick={() => write('favorites/' + encodeURIComponent(x.id), undefined, starred)}
@@ -720,7 +736,7 @@ function Daily({ host }: Props) {
         {reader ? (
           <button
             className="btn"
-            disabled={busy}
+            disabled={busy || checking}
             onClick={() => write('subscription', { subscribed: !reader.subscribed })}
           >
             {reader.subscribed ? <BellOff size={15} /> : <Bell size={15} />}
@@ -794,7 +810,7 @@ function Daily({ host }: Props) {
           )}
           <button
             className="btn primary campFinished"
-            disabled={busy || !reader || read}
+            disabled={busy || checking || !reader || read}
             onClick={() => write('read', { date: report.date })}
           >
             <Check size={16} />

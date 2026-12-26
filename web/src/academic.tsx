@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ChevronRight, MapPin, Eye, EyeOff, X, Info } from 'lucide-react'
+import { HomeTile, useHomePlan } from './HomePlacement'
 import { useLocal, type LinkItem } from './shared'
 import { useQuery, type LiveHost } from './client'
 import {
@@ -27,7 +28,7 @@ import {
   type Week,
 } from './academicData'
 
-type State = { loading: boolean; error: string; reload: () => void; canRetry: boolean }
+type State = { loading: boolean; error: string; reload: () => void; canRetry: boolean; preview: boolean }
 function useSchool<T>(h: LiveHost, section: string, enabled = true) {
   const active = enabled && h.verified && h.online
   const q = useQuery<T>(active ? '/school/' + section : null)
@@ -59,7 +60,7 @@ function Status({ q, empty, children }: { q: State; empty?: string; children?: R
     )
   if (q.loading) return <p className="muted">正在读取已保存的记录…</p>
   if (empty) return <p className="muted">{empty}</p>
-  return <>{children}</>
+  return <div style={{ display:'contents' }} inert={q.preview}>{children}</div>
 }
 function useClock() {
   const [now, set] = useState(Date.now)
@@ -97,7 +98,7 @@ function SchoolLinks({ host: s, slot: x }: { host: LiveHost; slot: Slot }) {
   )
 }
 export function LiveAgenda({ host: h }: { host: LiveHost }) {
-  const [hidden] = useLocal<string[]>('hidden', [])
+  const {hidden} = useHomePlan()
   const lessons = !hidden.includes('今日课表'),
     exams = !hidden.includes('考试倒计时')
   const sq = useSchedule(h, lessons)
@@ -108,7 +109,7 @@ export function LiveAgenda({ host: h }: { host: LiveHost }) {
   return (
     <>
       {lessons && (
-        <section>
+        <HomeTile name="今日课表"><section>
           <button className="side-title" onClick={() => h.go('教务', '课程表')}>
             今日课表
             <ChevronRight />
@@ -146,10 +147,10 @@ export function LiveAgenda({ host: h }: { host: LiveHost }) {
               </span>
             </p>
           )}
-        </section>
+        </section></HomeTile>
       )}
       {exams && h.verified && (
-        <section>
+        <HomeTile name="考试倒计时"><section>
           <button className="side-title" onClick={() => h.go('教务', '考试安排')}>
             考试倒计时
             <ChevronRight />
@@ -172,7 +173,7 @@ export function LiveAgenda({ host: h }: { host: LiveHost }) {
               </button>
             )}
           </Status>
-        </section>
+        </section></HomeTile>
       )}
     </>
   )

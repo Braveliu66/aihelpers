@@ -5,6 +5,19 @@ import org.junit.Test
 import java.time.LocalTime
 
 class HomeLayoutTest {
+    @Test fun directResizeAndDropKeepHiddenSlotsAndLinks() {
+        val links = HomeSlot("links",true,listOf("闲置集市","课程表"))
+        val saved = listOf(links,HomeSlot("daily"),HomeSlot("tasks",false),HomeSlot("course"))
+        val smaller = resizeHome(saved,"links")
+        assertFalse(smaller.first().wide)
+        assertEquals(saved, resizeHome(smaller,"links"))
+        val moved = moveHome(smaller,"course","links")
+        assertEquals(listOf("course","links","daily","tasks"),moved.map { it.id })
+        assertEquals(links.links,moved[1].links)
+        assertEquals(moved,decodeHome(encodeHome(moved)))
+        assertEquals(listOf(1,2),homeRows(moved.filterNot { it.id=="daily" },true).map { it.size })
+    }
+
     @Test fun courseHeroUsesRealBellTimesAndDoesNotGuessMissingSlots() {
         val first = Lesson("A", 1, 1, "", "")
         val second = first.copy(slot = 2)
@@ -18,7 +31,7 @@ class HomeLayoutTest {
     }
 
     @Test fun freshLayoutPrioritizesClassTasksAndAssistantWithoutRewritingSavedOrder() {
-        assertEquals(listOf("course","tasks","ai"), decodeHome(null).take(3).map { it.id })
+        assertEquals(listOf("course","important","tasks","ai"), decodeHome(null).take(4).map { it.id })
         assertTrue(defaultHome.first().wide)
         val old = "daily:1:;tasks:1:;course:0:;goals:0:;ai:1:"
         assertEquals(old, encodeHome(decodeHome(old)))
@@ -32,7 +45,29 @@ class HomeLayoutTest {
         assertEquals(listOf("个人知识库"), searchTools("个人资料库"))
         assertEquals(listOf("查成绩"), searchTools("查分"))
         assertEquals(listOf("好物分享"), searchTools("美食"))
-        assertEquals(18, searchTools("").distinct().size)
+        assertEquals(listOf("重要事情"), searchTools("已收起"))
+        assertEquals(19, searchTools("").distinct().size)
+    }
+
+    @Test fun compactCardsFillGapsAndSnapToEitherRow() {
+        val a = HomeSlot("tasks",false)
+        val b = HomeSlot("course")
+        val c = HomeSlot("ai",false)
+        val d = HomeSlot("focus",false)
+        val source = listOf(a,b,c,d)
+        assertEquals(listOf(a,c,b,d), alignHome(source))
+        assertEquals(listOf(a,d,b), alignHome(source - c))
+        assertEquals(listOf(b,a,c), dropHome(listOf(a,c,b),"tasks","course"))
+        assertEquals(listOf(c,a,b), dropHome(listOf(a,c,b),"ai","tasks"))
+        assertEquals(source, dropHome(source,"tasks","tasks"))
+        val cells = mapOf("a" to androidx.compose.ui.geometry.Rect(0f,0f,100f,90f),
+            "b" to androidx.compose.ui.geometry.Rect(110f,0f,210f,90f),
+            "c" to androidx.compose.ui.geometry.Rect(0f,100f,210f,200f))
+        fun nearest(x: Float,y: Float) = nearestHome(cells.keys,cells,androidx.compose.ui.geometry.Offset(x,y))
+        assertEquals("a", nearest(103f,25f))
+        assertEquals("b", nearest(108f,40f))
+        assertEquals("c", nearest(70f,98f))
+        assertEquals("c", nearest(40f,215f))
     }
 
     @Test fun onlyAdjacentHalfCardsShareARow() {

@@ -5,6 +5,19 @@ import org.junit.Test
 import org.json.JSONObject
 
 class AcademicStoreTest {
+    @Test fun identicalAcademicRecheckKeepsOtherSectionsAndReference() {
+        val first = JSONObject("""{"items":[{"data":{"room":"A"}}]}""")
+        val same = JSONObject(first.toString()).put("savedDay","2026-12-27")
+        val changed = JSONObject("""{"items":[{"data":{"room":"B"}}]}""")
+        assertSame(first, retainedAcademic(first,same))
+        assertSame(changed, retainedAcademic(first,changed))
+        assertSame(changed, retainedAcademic(null,changed))
+        assertFalse(shouldReadAcademic(same,false,"2026-12-27"))
+        assertTrue(shouldReadAcademic(same,false,"2026-12-28"))
+        assertTrue(shouldReadAcademic(same,true,"2026-12-27"))
+        assertTrue(shouldReadAcademic(null,false,"2026-12-27"))
+    }
+
     @Test fun pushInvalidatesOnlyPrivateSectionsAndLateDownloadsCannotClearANewerHint() {
         val changes = AcademicChanges()
         assertFalse(changes.pending("a", "scores"))

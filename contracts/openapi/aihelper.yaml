@@ -1024,9 +1024,13 @@ paths:
     get:
       operationId: marketPending
       security: [{session: []}]
+      parameters:
+        - {in: query, name: images, schema: {type: boolean, default: false}, description: 仅支持保存图片的客户端或只读网页显式开启，旧客户端不领取图片}
+        - {in: query, name: thread, schema: {type: string, format: uuid}, description: 仅查询当前账号收到的指定会话消息}
+        - {in: query, name: after, schema: {type: string, format: uuid}, description: 只读翻页时传入上一批末条消息 id，不确认收妥}
       responses:
         '200':
-          description: 最多 100 条待接收消息。按 id 去重，本机完整保存后 ack，最长 72 小时。partial 表示部分学校暂不可用。
+          description: 最多 100 条待接收消息。按 id 去重，本机完整保存后 ack，最长 72 小时。图片按字节提前分批，partial 表示存在未获取的消息。
           content:
             application/json:
               schema:
@@ -1034,6 +1038,7 @@ paths:
                 required: [messages, partial]
                 properties:
                   partial: {type: boolean}
+                  more: {type: boolean, description: 本批达到大小限制，有内容时可继续请求下一批}
                   messages:
                     type: array
                     items:
@@ -1044,7 +1049,8 @@ paths:
                         thread: {type: string, format: uuid}
                         clientId: {type: string, format: uuid}
                         at: {type: integer, format: int64, description: Unix 毫秒}
-                        text: {type: string}
+                        text: {type: string, description: '图片消息显示「[图片]」'}
+                        photo: {type: string, format: byte, description: 清除元数据后重新编码的 JPEG，仅 images=true 时提供}
         '401': {description: 会话无效}
   /api/v1/market/action:
     post:
@@ -1053,7 +1059,7 @@ paths:
       description: |
         publish 发商品，reserve 需 item 和 thread，release、sold、withdraw 需 item。售出和下架删除商品及图片，已有会话保留。
         favorite 需 item 与 favorite，report 需 reason 和 item 或 peer。profile 需 name 和 showGender。
-        ask 需 item，send 需 thread，均需 clientId 和 text，重试复用原 clientId。accept、ignore 需 thread。
+        ask 需 item 和 text，只能发送文字。send 需已接受联系的 thread，text 和 photo 二选一。两者均需 clientId，重试复用原 clientId。accept、ignore 需 thread。
         read 需 thread 与 lastId，finish 需 item 与该组最新可见 lastId。ack 需 ids。relation 需 peer 和 mode。
         mute 静默接收，block 双向禁止联系，normal 解除自己的限制。中转学校由服务端确定。
       requestBody:

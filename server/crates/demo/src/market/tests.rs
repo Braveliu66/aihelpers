@@ -115,6 +115,70 @@ async fn fixture(db: &PgPool, school: bool) -> String {
 }
 #[tokio::test]
 #[ignore = "requires isolated aihelper_test"]
+async fn private_photos_need_consent_and_an_image_capable_recipient() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::init(&db).await.unwrap();
+    let r = Market {
+        relays: relay::Relays::for_test(&db).await,
+        db: db.clone(),
+    }
+    .routes();
+    let (s, b, x) = (
+        fixture(&db, true).await,
+        fixture(&db, false).await,
+        fixture(&db, false).await,
+    );
+    let listing = json!({"op":"publish","scope":"city","title":"台灯","price":900,"condition":"九成新",
+        "category":"其他","description":"可调光","place":"图书馆"});
+    let item = call(&r, &s, "action", listing, 200).await["id"].clone();
+    let mut buf = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut buf)
+        .encode_image(&image::RgbImage::new(8, 4))
+        .unwrap();
+    let photo = STANDARD.encode(buf);
+    let ask = json!({"op":"ask","item":item,"clientId":Uuid::new_v4(),"text":"你好"});
+    let mut invalid = ask.clone();
+    invalid["photo"] = json!(photo);
+    call(&r, &b, "action", invalid, 400).await;
+    let t = call(&r, &b, "action", ask, 200).await["thread"].clone();
+    let send = json!({"op":"send","thread":t,"clientId":Uuid::new_v4(),"photo":photo});
+    call(&r, &b, "action", send.clone(), 409).await;
+    call(&r, &s, "action", json!({"op":"accept","thread":t}), 200).await;
+    call(&r, &x, "action", send.clone(), 403).await;
+    let mut bad = send.clone();
+    bad["photo"] = json!("ZmFrZQ==");
+    call(&r, &s, "action", bad, 400).await;
+    let result = call(&r, &s, "action", send.clone(), 200).await;
+    assert_eq!(call(&r, &s, "action", send, 200).await, result);
+    for token in [&b, &x] {
+        assert_eq!(
+            call(&r, token, "pending", Value::Null, 200).await["messages"],
+            json!([])
+        );
+    }
+    let path = format!("pending?images=true&thread={}", t.as_str().unwrap());
+    assert_eq!(
+        call(&r, &x, &path, Value::Null, 200).await["messages"],
+        json!([])
+    );
+    let batch = call(&r, &b, &path, Value::Null, 200).await;
+    let msg = &batch["messages"][0];
+    assert_eq!(msg["id"], result["id"]);
+    assert_eq!(msg["text"], "[图片]");
+    let bytes = STANDARD.decode(msg["photo"].as_str().unwrap()).unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 8);
+    call(&r, &b, "action", json!({"op":"ack","ids":[msg["id"]]}), 200).await;
+    assert_eq!(
+        call(&r, &b, &path, Value::Null, 200).await["messages"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
 async fn product_deletion_mute_block_and_receipts() {
     let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
         .await

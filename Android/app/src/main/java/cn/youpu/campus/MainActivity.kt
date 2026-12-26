@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<CampusModel>()
-    private val pairing = mutableStateOf(if (BuildConfig.PAIRED_API) "正在检查本机配对…" else null)
+    private val pairing = mutableStateOf(if (BuildConfig.PAIRED_API) "" else null)
     internal val dailyLink = mutableStateOf(false)
     internal val friendLink = mutableStateOf(false)
     internal val messageLink = mutableStateOf<Pair<String,String>?>(null)
@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
                 Surface(color = colors.background) {
                     val message = pairing.value
                     if (message == null) CampusScreen(model)
-                    else Box(Modifier.fillMaxSize().safeDrawingPadding().padding(32.dp), contentAlignment = Alignment.Center) {
+                    else if (message.isNotEmpty()) Box(Modifier.fillMaxSize().safeDrawingPadding().padding(32.dp), contentAlignment = Alignment.Center) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(applicationInfo.loadLabel(packageManager).toString(),
                                 style = MaterialTheme.typography.headlineSmall, color = colors.primary)

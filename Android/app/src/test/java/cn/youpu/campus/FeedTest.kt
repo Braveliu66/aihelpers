@@ -5,6 +5,20 @@ import org.junit.Test
 import java.time.Instant
 
 class FeedTest {
+    @Test fun freshPageReusesUnchangedCardsAndDropsWithdrawnArticles() {
+        fun article(id: String, title: String = id, revision: Int = 1) = Article(org.json.JSONObject()
+            .put("id",id).put("title",title).put("revision",revision).put("channel","notice")
+            .put("link","").put("publishedAt","2026-12-24T08:00:00Z").put("facts",org.json.JSONObject()))
+        val cached = listOf(article("a"),article("b"),article("c"),article("d"))
+        val latest = listOf(article("d"),article("a",revision = 2),article("b","新标题"))
+        val updated = reuseArticles(cached,latest)
+        assertEquals(listOf("d","a","b"),updated.map { it.id })
+        assertSame(cached.last(),updated.first())
+        assertSame(latest[1],updated[1])
+        assertSame(latest[2],updated[2])
+        assertEquals(cached,reuseArticles(cached,cached.map { article(it.id) }))
+    }
+
     @Test fun recruitmentFiltersApplyToPagesAndVersionsOnlyWhenChosen() {
         val jobs = FeedFilter("employment", degree = "本科", major = " 计算机 ")
         val query = jobs.query()

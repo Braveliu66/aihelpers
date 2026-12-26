@@ -17,6 +17,51 @@ class ContentCacheTest {
         }
     }
 
+    @Test fun previewNeedsVisitAndOnlineCheckInTheSameSession() {
+        val cache = SessionPages()
+        val path = "campus/articles?channel=jobs"
+        val page = ContentPage("\"v1\"", "{}", 10)
+        val first = cache.epoch
+        cache.checked("a", first, page)
+        assertNull(cache.visit("a",path,page,11)) // background check only
+        cache.checked("a",first,page)
+        assertEquals("{}",cache.visit("a",path,page,11))
+        assertNull(cache.visit("b",path,page,11))
+        assertNull(cache.visit("a",path,page.copy(),11)) // disk reload
+        assertNull(cache.visit("a",path,page,expiresAt(path,10)))
+        cache.reset()
+        assertNull(cache.visit("a",path,page,11))
+        cache.checked("a",first,page) // old in-flight response
+        assertNull(cache.visit("a",path,page,11))
+        cache.checked("a",cache.epoch,page)
+        assertEquals("{}",cache.visit("a",path,page,11))
+    }
+
+    @Test fun aWriteOnlyWithdrawsTheAffectedPreviewsUntilRechecked() {
+        val cache = SessionPages()
+        val page = ContentPage("","{}",10)
+        for (route in listOf("shares","experiences")) {
+            cache.visit(route,route,null,10)
+            cache.checked(route,cache.epoch,page)
+        }
+        cache.changed("shares")
+        assertNull(cache.visit("shares","shares",page,11))
+        assertEquals("{}",cache.visit("experiences","experiences",page,11))
+        cache.checked("shares",cache.epoch,page)
+        assertEquals("{}",cache.visit("shares","shares",page,11))
+    }
+
+    @Test fun previewExcludesDeliveryPermissionsAndPhotos() {
+        val cache = SessionPages()
+        val page = ContentPage("","{}",10)
+        for (path in listOf("market/inbox","market/pending","market/photo/a","shares/photos/a",
+                "ai-daily/subscription","friendship/relationships","school/profile/verification","notices")) {
+            cache.visit(path,path,page,11)
+            cache.checked(path,cache.epoch,page)
+            assertNull(cache.visit(path,path,page,11))
+        }
+    }
+
     @Test fun exactPageAndCorruption() {
         val page = ContentPage("\"v1\"", "{\n\"items\":[]}")
         assertEquals(page, ContentPage.decode(page.encode()))

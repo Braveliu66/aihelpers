@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarketClientTest {
+    @Test fun photoRetryKeepsItsOwnerAndDirection() {
+        val attempt = MarketSend("me","send","thread","",photo = "sensitive")
+        assertTrue(attempt.canResume("me"))
+        assertFalse(attempt.canResume("other"))
+        assertFalse(attempt.toString().contains("sensitive"))
+        val mine = MarketMessage("mine","thread",attempt.clientId,2,"[图片]",true,true)
+        val peer = mine.copy(id="other",mine=false,at=1)
+        val rows = mergeMarketMessages(listOf(mine),listOf(peer,mine))
+        assertEquals(listOf(false,true),rows.map { it.mine })
+        assertTrue(rows.all { it.hasPhoto })
+    }
+
     @Test fun marketHealthControlsFallbackAndRetriesAreBounded() {
         assertEquals(60_000L, marketCheckDelay(true, 0))
         assertEquals(15_000L, marketCheckDelay(false, 0))

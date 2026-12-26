@@ -78,12 +78,9 @@ internal data class ShareDraft(
 private val shareDate = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(beijing)
 private fun JSONObject.created() = shareDate.format(Instant.ofEpochSecond(getLong("createdAt")))
 
-internal class ShareComment(j: JSONObject) {
-    val id = j.getString("id")
-    val author = j.getString("author")
-    val text = j.getString("body")
-    val date = j.created()
-    val replyTo = if (j.isNull("replyTo")) null else j.getString("replyTo")
+internal data class ShareComment(val id: String, val author: String, val text: String, val date: String, val replyTo: String?) {
+    constructor(j: JSONObject) : this(j.getString("id"),j.getString("author"),j.getString("body"),j.created(),
+        if (j.isNull("replyTo")) null else j.getString("replyTo"))
 }
 
 internal class SharePost(j: JSONObject) {
@@ -99,6 +96,10 @@ internal class SharePost(j: JSONObject) {
     val favorited = j.getBoolean("favorited")
     val likes = j.getInt("likes")
     val favorites = j.getInt("favorites")
+    fun same(other: SharePost) = id == other.id && draft == other.draft && author == other.author &&
+        date == other.date && owned == other.owned && liked == other.liked && favorited == other.favorited &&
+        likes == other.likes && favorites == other.favorites && comments == other.comments
+
     val comments = j.optJSONArray("comments")?.let { array ->
         List(array.length()) { ShareComment(array.getJSONObject(it)) }
     }.orEmpty()

@@ -12,9 +12,22 @@ internal class FriendshipRepository(private val app: Application, val owner: Str
     private val lock = Mutex()
     fun file(name: String) = EncryptedFile(app, friendshipFile(owner, name))
     // 仅缓存本人资料与报名摘要。揭晓和好友卡必须在线核实权限，不落盘。
+    private fun active() = app.getSharedPreferences("active-session", Application.MODE_PRIVATE)
+        .getString("owner",null) == owner
+    var snapshotAllowed = true
+    suspend fun snapshot(): JSONObject? = lock.withLock {
+        if (!snapshotAllowed || !active()) return@withLock null
+        try { file("snapshot").load()?.takeIf { active() && it.optLong("updated") > 0 } }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
     suspend fun cache(name: String, value: JSONObject) = lock.withLock {
+        require(name in setOf("round","portrait","profile"))
+        if (!snapshotAllowed || !active()) return@withLock
         val store = file("snapshot")
         val current = store.load() ?: JSONObject()
+        if (current.optJSONObject(name)?.toString() == value.toString()) return@withLock
         current.put(name,value).put("updated", System.currentTimeMillis())
         store.save(current)
     }
@@ -30,7 +43,9 @@ internal class FriendshipRepository(private val app: Application, val owner: Str
             MarketMessage(it, it.getBoolean("mine")).also { message -> require(message.thread == thread) }
         }
 
-    suspend fun history(thread: String) = lock.withLock { load(thread) }
+    suspend fun history(thread: String) = lock.withLock {
+        if (!active()) emptyList() else load(thread).takeIf { active() }.orEmpty()
+    }
     private suspend fun save(messages: List<MarketMessage>) {
         messages.groupBy { it.thread }.forEach { (thread, batch) ->
             val merged = mergeMarketMessages(load(thread), batch)

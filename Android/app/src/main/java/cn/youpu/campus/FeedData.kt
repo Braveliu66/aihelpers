@@ -96,11 +96,21 @@ internal class Article(v: JSONObject) {
             if (!value.isNullOrBlank()) put(k, value)
         }
     }
+    fun sameContent(other: Article) = id == other.id && revision == other.revision &&
+        channel == other.channel && title == other.title && link == other.link && publisher == other.publisher &&
+        summary == other.summary && body == other.body && until == other.until && date == other.date && facts == other.facts
+
     fun preview() = when (channel) {
         "job", "internship" -> listOfNotNull(facts["positions"] ?: facts["jobCategories"], facts["degrees"], facts["location"], facts["deadline"]?.let { "截止 $it" })
         "fair", "lecture" -> listOfNotNull(facts["speaker"], facts["eventDate"], facts["eventTime"], facts["location"] ?: facts["meeting"])
         else -> listOfNotNull(facts["deadline"]?.let { "截止 $it" }, facts["eventTime"], facts["location"], facts["audience"], facts["registrationTime"])
     }.joinToString("  ·  ")
+}
+
+internal fun reuseArticles(previous: List<Article>, latest: List<Article>): List<Article> {
+    if (previous.isEmpty()) return latest
+    val prior = previous.associateBy { it.id }
+    return latest.map { item -> prior[item.id]?.takeIf { it.sameContent(item) } ?: item }
 }
 
 internal fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)

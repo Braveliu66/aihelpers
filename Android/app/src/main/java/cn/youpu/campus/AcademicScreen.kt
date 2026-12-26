@@ -81,41 +81,39 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
     key(owner, page) {
         val path = if (page == "hub") "jobs" else page
         var retry by remember { mutableIntStateOf(0) }
-        var loading by remember { mutableStateOf(true) }
-        var error by remember { mutableStateOf<String?>(null) }
-        var data by remember(path) { mutableStateOf<JSONObject?>(null) }
-        var jobs by remember { mutableStateOf(JSONArray()) }
-        var gpa by remember { mutableStateOf<JSONArray?>(null) }
         val store = model.academics
+        var records by remember(store.cleared) { mutableStateOf(emptyMap<String,JSONObject>()) }
+        var loading by remember { mutableStateOf(true) }
+        var localChecked by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
         var handled by remember { mutableIntStateOf(0) }
         val revision = if (page == "rooms") 0 else store.changes.revision
         LaunchedEffect(owner, path, retry, model.academicRevision, revision) {
             loading = true
             error = null
+            val names = when (page) {
+                "scores" -> listOf(path,"gpa","jobs")
+                "rooms","hub" -> listOf(path)
+                else -> listOf(path,"jobs")
+            }
             try {
-                data = store.cached(owner, path)
-                if (page == "scores") gpa = store.cached(owner, "gpa")?.optJSONArray("items")
-                if (page != "hub" && page != "rooms") jobs = store.cached(owner, "jobs")?.optJSONArray("items") ?: JSONArray()
-                val force = retry != handled
-                if (force || data == null || store.changes.pending(owner, path)) {
-                    data = store.fetch(owner, path, force)
-                    handled = retry
+                store.readPage(owner,names,records,retry != handled) {
+                    if (model.reader == owner) records = it
+                    localChecked = true
                 }
-                if (page != "hub" && page != "rooms" && store.changes.pending(owner, "jobs"))
-                    jobs = store.fetch(owner, "jobs").optJSONArray("items") ?: JSONArray()
-                if (page == "scores" && store.changes.pending(owner, "gpa"))
-                    gpa = store.fetch(owner, "gpa").optJSONArray("items")
-                if (page == "hub") jobs = data?.optJSONArray("items") ?: JSONArray()
+                handled = retry
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (e is ApiError && e.status in setOf(401, 403)) {
-                    data = null
-                    gpa = null
-                    jobs = JSONArray()
+                if (e is ApiError && e.status in setOf(401,403)) {
+                    records = emptyMap()
+                    if (e.status == 401 && model.reader == owner) model.logout()
                 }
                 error = schoolError(e)
             } finally { loading = false }
         }
+        val data = records[path]
+        val jobs = records["jobs"]?.optJSONArray("items") ?: JSONArray()
+        val gpa = records["gpa"]?.optJSONArray("items")
         val rows = data?.optJSONArray("items") ?: JSONArray()
         val rooms = data?.optJSONObject("batch")
         val states = jobs.objects().distinctBy { it.optString("section") }
@@ -136,13 +134,13 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                     TextButton({ model.refreshSection(page) }, enabled = !model.busy) { Text("同步教务") }
                 }
             }
-            if (loading && data == null && page != "hub") {
+            if (localChecked && loading && data == null && page != "hub") {
                 Box(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(16.dp)) { MintPlaceholder() }
-            } else if (loading || model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else if (model.busy && !model.restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = if (page == "rooms") 10.dp else 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(if (page == "rooms") 9.dp else 12.dp)) {
-                if (model.busy) Text(model.collecting ?: "正在同步…")
+                if (model.busy && !model.restoring) Text(model.collecting ?: "正在同步…")
                 model.error?.let { Text(it, color = colors.error) }
                 error?.let {
                     Text(if (data != null) "$it 显示已保存资料。" else it, color = colors.error)
@@ -161,7 +159,7 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                 }
                 val termMismatch = current != null && rooms != null && rooms.optString("term") != current.term
                 if (termMismatch) Text("空教室快照属于其他学期，请等待本学期更新。")
-                else if (page == "rooms") Rooms(rooms, current, model.weeks)
+                else if (page == "rooms" && rooms != null) Rooms(rooms, current, model.weeks)
                 else if (page == "hub" || data != null) {
                     AcademicPage(page, rows, gpa, hidden, ::hide, ::open)
                 }

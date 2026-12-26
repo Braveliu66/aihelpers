@@ -22,16 +22,22 @@ internal fun FriendEditor(vm: FriendshipViewModel, page: String, status: JSONObj
     val path = when (page) { "搭子需求" -> "activities"; "性格与价值观" -> "answers"; else -> "profile" }
     var questions by remember { mutableStateOf(JSONObject()) }
     var data by remember { mutableStateOf<JSONObject?>(null) }
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(Unit) {
         try {
+            if (path == "profile") preview = vm.ownSnapshot()?.takeIf { it.has(path) }
             questions = vm.repo.request("questions")
             data = vm.repo.request(path).also { if (path == "profile") vm.repo.cache(path,it) }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { vm.error = friendError(e) }
+        catch (e: Exception) {
+            if (e is ApiError && e.status in setOf(401,403)) { preview = null; vm.revokeAccess() }
+            vm.error = friendError(e)
+        }
     }
     val initial = data
     if (initial == null) {
-        if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (preview != null) OwnFriendPreview(preview!!)
+        else if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
     val save: (JSONObject) -> Unit = { payload -> vm.execute {

@@ -42,7 +42,7 @@ import cn.youpu.campus.R.drawable as Art
 internal fun DailyCard(state: DailyState, open: () -> Unit) {
     val status = state.status ?: return
     if (!status.showCard(state.device.pending)) return
-    val report = state.report?.takeIf { it.date == status.date }
+    val headline = state.headline()
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(20.dp)).background(colors.surface)
         .clickable(onClick = open).padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -52,8 +52,8 @@ internal fun DailyCard(state: DailyState, open: () -> Unit) {
             Text(status.date + " · 未读", fontSize = 13.sp, color = colors.primary)
             Glyph(Art.ic_chevron_right)
         }
-        Text(report?.title ?: "查看本期日报", fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (!report?.summary.isNullOrBlank()) Text(report.summary, color = colors.onSurfaceVariant,
+        Text(headline?.first ?: "查看本期日报", fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (!headline?.second.isNullOrBlank()) Text(headline.second, color = colors.onSurfaceVariant,
             fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -198,7 +198,7 @@ internal fun DailyScreen(state: DailyState, close: () -> Unit) {
         Box(width) {
             MintTopBar(if (saved) "我的收藏" else "AI 日报", ::back) {
                 if (!saved) {
-                    IconButton({ options = true }, Modifier.mintPress(), enabled = state.status != null) {
+                    IconButton({ options = true }, Modifier.mintPress(), enabled = state.status != null && !state.busy) {
                         Glyph(Art.ic_bell, if (state.status?.subscribed == true) "已订阅" else "订阅",
                             if (state.status?.subscribed == true) colors.primary else LocalContentColor.current, 19)
                     }
@@ -211,7 +211,8 @@ internal fun DailyScreen(state: DailyState, close: () -> Unit) {
                 }
             }
         }
-        if (state.busy) LinearProgressIndicator(width)
+        if (state.busy && !state.checkingCache && (if (saved) state.favorites == null else report == null))
+            LinearProgressIndicator(width)
         if (state.error.isNotEmpty()) Text(state.error, Modifier.padding(horizontal = 16.dp), color = colors.error)
         if (saved) {
             Box(width.weight(1f).mintEnter("saved")) { Stories(state, state.favorites.orEmpty(), true) }

@@ -166,10 +166,9 @@ private fun LearningStatistics(journal: JournalSession, range: StatRange, tab: S
     val view by journal.focus.view.collectAsStateWithLifecycle()
     val focus = view?.takeIf { it.canSee && it.owner==journal.owner }
     var loading by remember { mutableStateOf(true) }
-    var data by remember { mutableStateOf<StudyData?>(null) }
+    var data by remember(journal,tab,zone,focus != null) { mutableStateOf<StudyData?>(null) }
     LaunchedEffect(focus?.version,journal.version,zone) {
         loading=true
-        data=null
         journal.attempt {
             val records = if (focus!=null && (tab=="总览" || tab=="专注")) journal.focus.history(journal.owner) else emptyList()
             data=journal.read {
@@ -181,7 +180,7 @@ private fun LearningStatistics(journal: JournalSession, range: StatRange, tab: S
         }
         loading=false
     }
-    if (loading) { LinearProgressIndicator(Modifier.fillMaxWidth()); return }
+    if (loading && data == null) return
     val study = data ?: run { StatHint("暂时读不到本机记录，请稍后重试。"); return }
     val days = remember(range) { range.dates() }
     val sum = study.duration(range)

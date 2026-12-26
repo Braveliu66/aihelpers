@@ -39,14 +39,15 @@ internal fun Scores(data: JSONArray, gpa: JSONArray?, hidden: Boolean, hide: (Bo
     val colors = MaterialTheme.colorScheme
     val scores = remember(data) { scoreEntries(data) }
     val terms = remember(scores) { scores.map { it.term }.distinct() }
-    var term by remember(terms) { mutableStateOf(terms.firstOrNull()) }
+    var term by remember { mutableStateOf(terms.firstOrNull()) }
+    LaunchedEffect(terms) { term?.let { if (it !in terms) term = terms.firstOrNull() } }
     var picking by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var examOnly by remember { mutableStateOf(false) }
     var rank by remember { mutableStateOf(false) }
     val visible = remember(scores, term, search, examOnly) { scores.filter { it.matches(term, search, examOnly) } }
     var limit by remember(term, search, examOnly) { mutableIntStateOf(20) }
-    var expanded by remember(term, search, examOnly) { mutableStateOf<ScoreEntry?>(null) }
+    var expanded by remember(term, search, examOnly) { mutableStateOf<Any?>(null) }
     val summary = remember(gpa, term, hidden) { gradeSummary(gpa?.objects().orEmpty(), term, hidden) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("成绩概览", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
@@ -96,9 +97,10 @@ internal fun Scores(data: JSONArray, gpa: JSONArray?, hidden: Boolean, hide: (Bo
         }
         visible.take(limit).forEachIndexed { i, score ->
             if (i > 0) HorizontalDivider(Modifier.padding(start = 64.dp, end = 16.dp), color = colors.onSurface.copy(alpha = .08f))
-            key(score) {
-                CourseScore(score, term == null, hidden, expanded == score) {
-                    expanded = if (expanded == score) null else score
+            val entry = score.rowKey ?: score
+            key(entry) {
+                CourseScore(score, term == null, hidden, expanded == entry) {
+                    expanded = if (expanded == entry) null else entry
                 }
             }
         }

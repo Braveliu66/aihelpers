@@ -6,6 +6,15 @@ import java.time.Instant
 import java.time.LocalDate
 
 class AgentInsightTest {
+    @Test fun adviceLinksToItsExactSource() {
+        fun target(source: CampusSource) = InsightFact(source,"abc123","同名内容","详情").destination()
+        assertEquals("校园资讯:abc123",target(CampusSource.NOTICES))
+        assertEquals("校招信息:abc123",target(CampusSource.JOBS))
+        assertEquals("考试安排",target(CampusSource.EXAMS))
+        assertEquals("查成绩",target(CampusSource.GRADES))
+        assertEquals("待办清单",target(CampusSource.TASKS))
+    }
+
     private val day = LocalDate.parse("2026-12-23")
     private val exam = InsightFact(CampusSource.EXAMS,"秋:X","高等数学","周五",day.plusDays(2))
     private val task = LocalTask("one","高等数学期末复习",day.plusDays(3))

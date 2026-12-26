@@ -11,6 +11,7 @@ import java.time.Instant
 import java.time.LocalDate
 
 private val insightLock = Mutex()
+internal val insightPermissions = androidx.compose.runtime.mutableIntStateOf(0)
 internal val adviceReady = MutableSharedFlow<String>(extraBufferCapacity = 1)
 internal const val INSIGHT_NOTIFICATION = 342
 internal fun cancelInsightNotice(context: Context, owner: String) =
@@ -73,8 +74,10 @@ internal suspend fun insightState(context: Context, owner: String,
     val state = InsightState(vault.load() ?: JSONObject())
     require(preferences.getString("owner",null) == owner)
     if (edit != null) {
+        val revision = state.revision
         edit(state)
         vault.save(state.data)
+        if (state.revision != revision) insightPermissions.intValue++
     }
     state
 }
@@ -113,7 +116,7 @@ internal fun InsightState.compare(facts: List<InsightFact>, tasks: List<LocalTas
         val prior = if (ambiguous || old?.optBoolean("ambiguous") == true) null
             else old?.optString(if (same) "prior" else "day")?.takeIf(String::isNotEmpty)?.let(LocalDate::parse)
         val changed = if (same) old?.optBoolean("changed") == true else old != null ||
-            fact.source in listOf(CampusSource.GRADES,CampusSource.GPA) &&
+            fact.source in listOf(CampusSource.EXAMS,CampusSource.GRADES,CampusSource.GPA) &&
                 data.optBoolean("observed-${fact.source.name}")
         history.put(fact.ref,JSONObject().put("key",fact.key).put("day",fact.day?.toString())
             .put("prior",prior?.toString()).put("changed",changed).put("ambiguous",ambiguous)

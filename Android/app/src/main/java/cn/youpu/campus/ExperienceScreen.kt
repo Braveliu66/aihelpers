@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -67,10 +66,7 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
         if (initialPost == null) b.show("") else b.run {
             val id = runCatching { java.util.UUID.fromString(initialPost).toString() }.getOrNull()
             if (id == null) b.message = "帖子链接无效，请返回查看最新消息"
-            else {
-                b.me = b.store.get("/me")
-                b.current = b.store.detail(id)
-            }
+            else b.readDetail(id,withProfile = true)
         }
     }
     OnLiveUpdate(live, "experience") {
@@ -112,7 +108,7 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
                 TextButton({ b.show("menu") }) { Text("我的") }
             }
         }
-        if (b.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (b.busy && !b.previewing && (draft != null || p == null && b.items.isEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (b.message.isNotEmpty()) {
             Text(b.message,Modifier.padding(vertical=8.dp),color=MaterialTheme.colorScheme.primary)
             if (!b.denied && mine.isEmpty() && p == null && draft == null && b.items.isEmpty())
@@ -183,8 +179,13 @@ private fun ExperienceSearch(b: ExperienceBoard, list: LazyListState) {
     var query by remember { mutableStateOf(f.query) }
     var filter by remember { mutableStateOf(false) }
     fun apply(next: ExperienceFilter) = b.run {
-        b.filters[b.tab]=next.copy(query=query)
-        list.scrollToItem(0)
+        val filter = next.copy(query=query)
+        if (filter != f) {
+            b.items = emptyList()
+            b.more = false
+            b.filters[b.tab] = filter
+            list.scrollToItem(0)
+        }
         b.load()
     }
     Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -226,8 +227,8 @@ private fun Picks(options:Map<String,String>,selected:Set<String>,onSelect:(Stri
 @Composable
 private fun ExperienceList(b:ExperienceBoard,list: LazyListState) {
     LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)) {
-        if(b.items.isEmpty()&&!b.busy) item { Text(if(b.mine=="local") "本机暂无已转换记录" else "暂无匹配的帖子") }
-        items(b.items) { p ->
+        if (b.items.isEmpty() && (!b.busy || b.previewing)) item { Text(if(b.mine=="local") "本机暂无已转换记录" else "暂无匹配的帖子") }
+        items(b.items,key = { it.getString("id") }) { p ->
             Surface({ b.open(p) },Modifier.fillMaxWidth().mintPress(),shape=marketRound) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
                     Text(p.stateName()+"  ·  "+p.strings("categories").joinToString(" / "),color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
@@ -313,7 +314,7 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
     val accepted=p.optString("accepted")
     val solved=p.optBoolean("solved")
     val replies=p.rows("replies")
-    val byId=replies.associateBy{it.getString("id")}
+    var discussion by remember(id) { mutableStateOf(false) }
     val conversion=p.optJSONObject("conversion")
     val label=conversionLabel(mine,solved,conversion?.optString("state").orEmpty())
     var action by remember(id){mutableStateOf("")}
@@ -334,7 +335,7 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
             if(p.optString("reason").isNotBlank()) Text("退回原因 · "+p.getString("reason"))
             Text(p.getString("body"),Modifier.padding(vertical=14.dp),fontSize=17.sp,lineHeight=27.sp)
         }
-        items(p.strings("photos")) { pic -> ExperiencePicture(b,pic,local) }
+        if (!b.previewing) items(p.strings("photos")) { pic -> ExperiencePicture(b,pic,local) }
         item {
             if(local) {
                 Text("历史讨论 · 仅本机可见")
@@ -342,7 +343,7 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
                     TextButton({b.run{b.current=b.store.detail(p.getString("localStory"))}}){Text("查看经验帖")}
                     TextButton({ask("delete")}){Text("删除本机记录")}
                 }
-            } else {
+            } else if (!b.previewing) {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     if(public) {
                         if(help&&mine) TextButton({b.act("solve",enabled=!solved)}){
@@ -363,41 +364,35 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
                 if (!public && mine && p.optBoolean("hasPublished")) TextButton({b.run{b.current=b.store.detail(id)}}){Text("查看已公开版本")}
             }
             HorizontalDivider()
-            if(public||local) Text((if(help)"回答与追问" else "评论")+" · "+replies.size,
-                Modifier.padding(top=10.dp),fontWeight=FontWeight.Bold)
-        }
-        items(replies,key={it.getString("id")}) { r ->
-            val rid=r.getString("id")
-            val parent=byId[r.optString("parent")]
-            val answer=help&&r.isNull("parent")
-            val chosen=rid==accepted
-            Column(Modifier.fillMaxWidth().padding(start=if(r.isNull("parent"))0.dp else 18.dp)
-                .background(if(chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.35f),
-                    RoundedCornerShape(14.dp)).padding(12.dp)) {
-                if(chosen) Text("✓ 已采纳",fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
-                Text(r.getString("author")+" · "+r.time(),fontSize=12.sp)
-                if(parent!=null) Text("回复 "+parent.getString("author")+" · "+parent.getString("body").take(40),fontSize=12.sp)
-                Text(r.getString("body"),Modifier.padding(top=6.dp))
-                if(public) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    if(answer){
-                        TextButton({b.act("like",rid,!r.getBoolean("liked"))}){
-                            Text((if(r.getBoolean("liked"))"已赞 " else "赞 ")+r.getInt("likes"))
-                        }
-                        if(mine) TextButton({b.act("solve",if(chosen)null else rid,!chosen)}){
-                            Text(if(chosen)"取消采纳" else if(!p.isNull("accepted"))"改采纳" else "采纳")
-                        }
-                    }
-                    TextButton({ask("reply",rid)}){Text(if(answer)"追问" else "回复")}
-                    if(r.optBoolean("owned")) TextButton({ask("remove",rid)}){Text("删除")}
-                    else TextButton({ask("report",rid)}){Text("举报")}
-                }
+            if(public||local) TextButton({ discussion = true },Modifier.fillMaxWidth()) {
+                Text((if(help)"回答与追问" else "评论")+" · "+replies.size)
             }
         }
+    }
+    if (discussion && (public || local)) {
+        val byId = replies.associateBy { it.getString("id") }
+        DiscussionSheet(replies.map {
+            DiscussionRow(it.getString("id"),if (it.isNull("parent")) null else it.getString("parent"),
+                it.getString("author"),it.getString("body"),it.time(),it.getString("id") == accepted)
+        },b.busy,5000,{ discussion = false },help,local || b.previewing,actions = { rid ->
+            val r = byId.getValue(rid)
+            if (help && r.isNull("parent")) {
+                val chosen = rid == accepted
+                TextButton({b.act("like",rid,!r.getBoolean("liked"))},enabled = !b.busy) {
+                    Text((if(r.getBoolean("liked"))"已赞 " else "赞 ")+r.getInt("likes"))
+                }
+                if(mine) TextButton({b.act("solve",if(chosen)null else rid,!chosen)},enabled = !b.busy) {
+                    Text(if(chosen)"取消采纳" else if(!p.isNull("accepted"))"改采纳" else "采纳")
+                }
+            }
+            if(r.optBoolean("owned")) TextButton({ask("remove",rid)}){Text("删除")}
+            else TextButton({ask("report",rid)}){Text("举报")}
+        }) { parent, body, done -> b.act("reply",parent,body = body,sent = done) }
     }
     if (public) Row(Modifier.fillMaxWidth().padding(vertical = 7.dp).background(
         MaterialTheme.colorScheme.surface.copy(.94f), marketRound).padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilledTonalButton({ ask("reply") }, Modifier.weight(1f).mintPress(), enabled = !b.busy,
+        FilledTonalButton({ discussion = true }, Modifier.weight(1f).mintPress(), enabled = !b.busy,
             contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (help) "写回答" else "写评论") }
         if (help && label != null) Button({ b.convert(p) }, Modifier.weight(1f).mintPress(), enabled = !b.busy,
             contentPadding = PaddingValues(horizontal = 8.dp)) { Text(label) }
@@ -415,12 +410,12 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
         confirmButton={Button({b.convert(p)}){Text("转为经验帖")}},
         dismissButton={TextButton({b.prompt=false}){Text("暂时不了")}})
     if(action.isNotEmpty()) {
-        val input=action=="report"||action=="reply"
+        val input=action=="report"
         AlertDialog(onDismissRequest={action=""},title={Text(when(action){
             "report"->"举报原因"; "delete"->"删除本机记录？"; "withdraw"->"撤下帖子及讨论？"
-            "remove"->"删除发言？"; else->if(target!=null)"回复" else if(help)"写回答" else "评论"
+            else->"删除发言？"
         })},text={
-            if(input) OutlinedTextField(text,{text=it.take(if(action=="report")500 else 5000)},minLines=3)
+            if(input) OutlinedTextField(text,{text=it.take(500)},minLines=3)
             else Text("确认后无法恢复。")
         },confirmButton={TextButton({
             if(action=="delete") b.run{b.store.delete(p);b.current=null;b.load()}

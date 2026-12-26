@@ -95,14 +95,15 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
     val weeks = model.weeks
     if (weeks.isEmpty()) return
     val current = weeks.indexOfFirst { it.number == model.currentWeek }.coerceAtLeast(0)
-    val pager = rememberPagerState(initialPage = current) { weeks.size }
-    LaunchedEffect(weeks.size, current) { pager.scrollToPage(current) }
+    // 同学期内由 HorizontalPager 的周次键保持位置，换学期才回到当前周。
+    val pager = key(weeks.first().term) { rememberPagerState(initialPage = current) { weeks.size } }
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val page = pager.currentPage.coerceIn(weeks.indices)
     val week = weeks[page]
     var picking by remember { mutableStateOf(false) }
-    var details by remember(week) { mutableStateOf<List<Lesson>>(emptyList()) }
+    var selectedSlot by remember(week.term,week.number) { mutableStateOf<Pair<Int,Int>?>(null) }
+    val details = selectedSlot?.let { week.at(it.first,it.second) }.orEmpty()
     val context = LocalContext.current
     val owner = model.reader
     val times = remember(owner) { (1..6).associateWith { slot -> owner?.let { classTimes(context, it, slot) } } }
@@ -125,7 +126,7 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             SyncStatus(model)
             model.error?.let { Text(it, color = colors.error) }
-            if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (model.busy && !model.restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).heightIn(min = 44.dp).mintPress().clickable { picking = true },
@@ -185,7 +186,7 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
                                     Box(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 1.5.dp)
                                         .background(if (active) colors.primaryContainer else Color.Transparent)
                                         .padding(vertical = 2.dp)) {
-                                        if (lessons.isNotEmpty()) CourseTile(lessons, active && next == slot) { details = lessons }
+                                        if (lessons.isNotEmpty()) CourseTile(lessons, active && next == slot) { selectedSlot = d to slot }
                                     }
                                 }
                             }
@@ -223,7 +224,7 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
     if (details.isNotEmpty()) {
         val entry = details.first()
         val time = times[entry.slot]?.let { " · ${it.first}–${it.second}" }.orEmpty()
-        AcademicSheet("${week.dates.getOrNull(entry.day - 1).orEmpty()} 周${weekdays[entry.day - 1]}", { details = emptyList() }) {
+        AcademicSheet("${week.dates.getOrNull(entry.day - 1).orEmpty()} 周${weekdays[entry.day - 1]}", { selectedSlot = null }) {
             Text("第${entry.slot * 2 - 1}–${entry.slot * 2}节$time", color = colors.onSurfaceVariant)
             details.forEach { lesson ->
                 val (bg, tint) = academicTone(lesson.name.hashCode())

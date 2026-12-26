@@ -178,11 +178,29 @@ async fn respond(db: &PgPool, me: &User, body: &Value, accept: bool) -> Reply {
     ok()
 }
 
+// 文本不允许 NUL。图片标记和内容一起加密，只在支持图片的客户端领取。
+const PHOTO: &str = "\0jpeg:";
+
 async fn send(m: &Market, me: &User, body: &Value, ask: bool) -> Reply {
-    let text = body["text"].as_str().ok_or(INVALID)?.trim();
-    if text.is_empty() || text.chars().count() > 1000 || text.contains('\0') {
-        return Err(INVALID);
-    }
+    let text = if let Some(photo) = body.get("photo") {
+        if ask || body.get("text").is_some() {
+            return Err(INVALID);
+        }
+        let encoded = photo.as_str().ok_or(INVALID)?.to_owned();
+        let jpeg = tokio::task::spawn_blocking(move || listings::clean_jpeg(&encoded))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+        if jpeg.len() > 768 * 1024 {
+            return Err(INVALID);
+        }
+        format!("{PHOTO}{}", STANDARD.encode(jpeg))
+    } else {
+        let text = body["text"].as_str().ok_or(INVALID)?.trim();
+        if text.is_empty() || text.chars().count() > 1000 || text.contains('\0') {
+            return Err(INVALID);
+        }
+        text.to_owned()
+    };
     let client = uuid(&body["clientId"])?;
     let mut tx = m.db.begin().await.map_err(db_error)?;
     let (group, peer): (Uuid, i64) = if ask {
@@ -281,7 +299,7 @@ async fn send(m: &Market, me: &User, body: &Value, ask: bool) -> Reply {
     .map_err(db_error)?;
     // 中转失败回滚主库。主库提交失败时密文没有可读引用，由中转库独立到期清除。
     m.relays
-        .put(&school, mid, thread, me.id, peer, text)
+        .put(&school, mid, thread, me.id, peer, &text)
         .await?;
     tx.commit().await.map_err(db_error)?;
     Ok(Json(json!({"ok":true,"thread":thread,"id":mid,"at":at})))
@@ -321,24 +339,32 @@ pub async fn action(m: &Market, me: &User, op: &str, body: &Value) -> Reply {
     }
 }
 
-pub async fn pending(m: &Market, owner: i64) -> Reply {
+pub(super) async fn pending(m: &Market, owner: i64, query: Pending) -> Reply {
     let batches: Vec<(String, Vec<Uuid>)> = sqlx::query_as(
         "SELECT school,array_agg(id ORDER BY id) FROM (
             SELECT g.school,d.id,row_number() OVER(PARTITION BY g.school ORDER BY d.id) AS n
             FROM market.delivery d JOIN market.thread t ON t.id=d.thread
             JOIN market.grp g ON g.id=t.group_id WHERE d.recipient=$1 AND d.status='waiting'
              AND t.state<>'closed' AND d.sent_at>now()-interval '72 hours'
+             AND ($2::uuid IS NULL OR d.thread=$2) AND ($3::uuid IS NULL OR d.id>$3)
         ) q WHERE n<=100 GROUP BY school",
     )
     .bind(owner)
+    .bind(query.thread)
+    .bind(query.after)
     .fetch_all(&m.db)
     .await
     .map_err(db_error)?;
     let mut bodies = BTreeMap::new();
     let mut partial = false;
+    let mut more = false;
     for (school, ids) in batches {
         match m.relays.get(&school, owner, &ids).await {
-            Ok(rows) => bodies.extend(rows),
+            Ok(rows) => {
+                more |=
+                    rows.iter().map(|(_, body)| body.len()).sum::<usize>() >= relay::BATCH_BYTES;
+                bodies.extend(rows);
+            }
             Err(_) => partial = true,
         }
     }
@@ -358,15 +384,32 @@ pub async fn pending(m: &Market, owner: i64) -> Reply {
     .fetch_all(&m.db)
     .await
     .map_err(db_error)?;
-    let messages: Vec<Value> = rows
-        .into_iter()
-        .map(|(id, t, c, at)| {
-            json!({
-                "id":id,"thread":t,"clientId":c,"at":at,"text":bodies[&id]
-            })
-        })
-        .collect();
-    Ok(Json(json!({"messages":messages,"partial":partial})))
+    let mut messages = Vec::new();
+    let mut size = 0;
+    for (id, t, c, at) in rows {
+        let body = &bodies[&id];
+        if size >= relay::BATCH_BYTES {
+            more = true;
+            break;
+        }
+        let mut message = json!({"id":id,"thread":t,"clientId":c,"at":at});
+        if let Some(photo) = body.strip_prefix(PHOTO) {
+            if !query.images {
+                partial = true;
+                continue;
+            }
+            message["photo"] = json!(photo);
+            message["text"] = json!("[图片]");
+        } else {
+            message["text"] = json!(body);
+        }
+        size += body.len();
+        messages.push(message);
+    }
+    more |= bodies.len() > 100;
+    Ok(Json(
+        json!({"messages":messages,"partial":partial,"more":more}),
+    ))
 }
 
 async fn purge(m: &Market, owner: Option<i64>) -> ResultCode<()> {

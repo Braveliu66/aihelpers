@@ -146,51 +146,100 @@ private suspend fun notifyRisk(context: Context, journal: JournalSession, report
         "目标与规划", important = true), quiet = quiet)
 }
 
+internal class HomeInsights {
+    var report by mutableStateOf<InsightReport?>(null)
+    var failed by mutableStateOf(false)
+    var retry by mutableIntStateOf(0)
+}
+
 @Composable
-internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, chat: ()->Unit,
-                              schedule: ()->Unit, manage: ()->Unit, compact: Boolean = false, hidden: Boolean = false) {
+internal fun rememberHomeInsights(model: CampusModel, journal: JournalSession, records: HomeRecords): HomeInsights {
     val context = LocalContext.current
     val owner = journal.owner
     val today = localToday(beijing)
-    val scope = rememberCoroutineScope()
-    var report by remember(journal) { mutableStateOf<InsightReport?>(null) }
-    var failed by remember(journal) { mutableStateOf(false) }
-    var retry by remember { mutableIntStateOf(0) }
-    var draft by remember { mutableStateOf<Pair<InsightReport,List<PlanItem>>?>(null) }
+    val home = remember(journal,today) { HomeInsights() }
+    val retry = home.retry
     val guest = owner == GUEST
     val cache = remember(journal,today,retry) { InsightFeedCache() }
-    LaunchedEffect(journal) {
+    LaunchedEffect(home) {
         if (!guest) adviceReady.collect { id ->
             if (id != owner || model.reader != owner) return@collect
-            val fresh = report ?: return@collect
+            val fresh = home.report ?: return@collect
             journal.attempt {
                 val state = insightState(context,owner)
-                if (report === fresh && state.candidate()?.key == fresh.notes.firstOrNull()?.fact?.key)
-                    report = fresh.copy(state=state)
+                if (home.report === fresh && state.candidate()?.key == fresh.notes.firstOrNull()?.fact?.key)
+                    home.report = fresh.copy(state=state)
             }
         }
     }
-    LaunchedEffect(journal,journal.version,model.academicRevision,model.weeks,today,retry) {
+    LaunchedEffect(home,journal.version,records,model.weeks,model.live?.revision("campus"),retry) {
         if (guest) return@LaunchedEffect
-        failed = false
-        report = null
+        home.failed = false
         try {
-            val fresh = refreshInsights(model,journal,cache)
+            val fresh = refreshInsights(model,journal,cache,records) { local ->
+                val old = home.report
+                val remote = old?.notes.orEmpty().filter { it.fact.source in setOf(CampusSource.NOTICES,
+                    CampusSource.LECTURES,CampusSource.JOBS,CampusSource.DAILY) && it.fact.expires?.isAfter(Instant.now()) != false }
+                val merged = local.copy(notes = (local.notes + remote).sortedByDescending { it.rank },
+                    warnings = old?.warnings ?: local.warnings)
+                if (merged.state.candidate()?.key != merged.notes.firstOrNull()?.fact?.key)
+                    merged.state.data.remove("advice")
+                if (model.reader == owner && !merged.sameCard(old)) home.report = merged
+            }
             if (model.reader == owner) {
-                report = fresh
+                if (!fresh.sameCard(home.report)) home.report = fresh
                 notifyRisk(context,journal,fresh)
             }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { failed = true }
+        catch (_: Exception) { home.failed = true }
     }
-    if (hidden) return
-    val current = report?.takeIf { owner == model.reader && model.account?.canUse(owner,Instant.now().epochSecond) == true }
-    val note = current?.notes?.firstOrNull()
+    return home
+}
+
+@Composable
+internal fun AdviceDetails(note: InsightNote, advice: String, close: ()->Unit, open: (String)->Unit,
+                           plan: ()->Unit, original: (String)->Unit) {
+    val fact = note.fact
+    AlertDialog(onDismissRequest = close, title = { Text(fact.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(fact.detail)
+                Text("奶蛙建议",color = MaterialTheme.colorScheme.primary,fontWeight = FontWeight.Bold)
+                Text(note.reason)
+                if (advice.isNotBlank()) Text(advice)
+                AgentCaption(listOf(fact.source.label,fact.checked).filter { it.isNotBlank() }.joinToString(" · "))
+                if (fact.link.isNotEmpty()) TextButton({ original(fact.link) }) { Text("查看原文") }
+                if (note.plan.isNotEmpty()) TextButton({ close(); plan() }) { Text("核对调整草案") }
+            }
+        },
+        confirmButton = {
+            fact.destination()?.let { target ->
+                TextButton({ close(); open(target) }) { Text("查看" + fact.source.label) }
+            }
+        },
+        dismissButton = { TextButton(close) { Text("关闭") } })
+}
+
+@Composable
+internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home: HomeInsights,
+                              open: (String)->Unit, compact: Boolean) {
+    val context = LocalContext.current
+    val owner = journal.owner
+    val guest = owner == GUEST
+    val today = localToday(beijing)
+    val scope = rememberCoroutineScope()
+    val chat = { open("聊一聊") }
+    val manage = { open("管理关注") }
+    val schedule = { open("课程表") }
+    var draft by remember(home) { mutableStateOf<Pair<InsightReport,List<PlanItem>>?>(null) }
+    val current = home.report?.takeIf { owner == model.reader && model.account?.canUse(owner,Instant.now().epochSecond) == true }
+    val now = homeClock().atZone(beijing).toInstant()
+    val note = current?.notes?.firstOrNull()?.takeUnless { it.fact.expires?.let { end -> end <= now } == true }
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
     val panel = Modifier.fillMaxWidth().clip(shape)
         .background(Brush.horizontalGradient(listOf(colors.surface,colors.surface,colors.primaryContainer.copy(alpha = .62f))))
-    val retryable = !guest && (failed || current?.state?.enabled?.isNotEmpty() == true ||
+    val retryable = !guest && (home.failed || current?.state?.enabled?.isNotEmpty() == true ||
         current?.state?.watches?.isNotEmpty() == true)
     draft?.let { (from,items) ->
         Dialog(onDismissRequest = { if (!journal.writing) draft = null },
@@ -203,16 +252,8 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, chat:
             }
         }
     }
-    if (note == null || compact) {
+    if (note == null) {
         var options by remember { mutableStateOf(false) }
-        val lessons = model.weeks.firstOrNull { it.number == model.currentWeek }?.onDate(today)
-        val subtitle = when {
-            note != null -> note.fact.title
-            failed -> "建议暂时不可用"
-            !current?.warnings.isNullOrEmpty() -> "有来源待核实"
-            !guest && !compact && lessons != null -> if (lessons.isEmpty()) "今天没有课" else "今天有 ${lessons.size} 次课"
-            else -> "今天想了解什么？"
-        }
         Column(Modifier.mintPress().then(panel).clickable(onClickLabel = "和奶蛙聊天",onClick = chat)
             .padding(horizontal = if (compact) 12.dp else 16.dp,vertical = 11.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
@@ -222,72 +263,84 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, chat:
                 }
                 Column(Modifier.weight(1f)) {
                     Text("问问奶蛙",fontWeight = FontWeight.SemiBold,fontSize = 16.sp,lineHeight = 22.sp)
-                    if (!compact) Text(subtitle,color = colors.onSurfaceVariant,fontSize = 13.sp,lineHeight = 19.sp)
                 }
                 if (!guest) Box {
                     IconButton({ options = true }) { Glyph(R.drawable.mint_ellipsis,"管理关注与安排",colors.onSurfaceVariant) }
                     DropdownMenu(options,{ options = false }) {
                         DropdownMenuItem(text = { Text("管理关注") },onClick = { options = false; manage() })
                         if (!compact) DropdownMenuItem(text = { Text("查看安排") },onClick = { options = false; schedule() })
-                        if (retryable) DropdownMenuItem(text = { Text("重新核对") },onClick = { options = false; retry++ })
+                        if (retryable) DropdownMenuItem(text = { Text("重新核对") },onClick = { options = false; home.retry++ })
                     }
                 }
                 if (!compact) Box(Modifier.size(34.dp).background(colors.surface,CircleShape),contentAlignment = Alignment.Center) {
                     Glyph(R.drawable.mint_sparkles,size = 18)
                 }
             }
-            if (compact) {
-                Text(subtitle,maxLines = 2,overflow = TextOverflow.Ellipsis,color = colors.onSurfaceVariant,fontSize = 13.sp)
-                if (note != null) Text(note.reason,style = MaterialTheme.typography.bodySmall)
-            }
         }
         return
     }
+    val fact = note.fact
+    var details by remember(current.notes) { mutableStateOf<InsightNote?>(null) }
+    val advice = current.state.data.optString("advice")
     val uri = LocalUriHandler.current
+    fun original(link: String) {
+        runCatching { uri.openUri(link) }.onFailure {
+            Toast.makeText(context,"无法打开原文",Toast.LENGTH_SHORT).show()
+        }
+    }
+    details?.let { selected ->
+        AdviceDetails(selected, if (selected == note) advice else "", { details = null },open,
+            { draft = current to selected.plan },::original)
+    }
+    val suggestion = panel.clickable(onClickLabel = "查看建议详情") { details = note }
+    if (compact) {
+        Column(suggestion.padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("奶蛙建议",fontWeight = FontWeight.SemiBold)
+            Text(note.fact.title,maxLines = 2,overflow = TextOverflow.Ellipsis,color = colors.primary)
+            Text(note.reason,maxLines = 3,overflow = TextOverflow.Ellipsis,fontSize = 13.sp)
+            TextButton(manage) { Text("管理关注") }
+        }
+        return
+    }
     var expanded by remember(note.fact.key) { mutableStateOf(false) }
-    Column(panel.padding(16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(suggestion.padding(16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.frog),null,Modifier.size(40.dp))
             Spacer(Modifier.width(8.dp))
             Text("奶蛙建议",Modifier.weight(1f),fontWeight = FontWeight.SemiBold)
             if (!guest) TextButton(manage) { Text("管理关注") }
         }
-        val fact = note.fact
-        Text(if (note.rank >= 60) "重要事项 · ${fact.title}" else fact.title,
+        Text(fact.title,
             style = MaterialTheme.typography.titleMedium,color = MaterialTheme.colorScheme.primary)
         Text(note.reason)
         Text(fact.detail)
         Text(listOf(fact.source.label,fact.checked).filter { it.isNotBlank() }.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall)
-        val advice = current.state.data.optString("advice")
         if (advice.isNotBlank()) Text("模型建议 · $advice")
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             if (note.plan.isNotEmpty()) Button({ draft = current to note.plan }) { Text("核对调整草案") }
             else if (fact.source != CampusSource.TASKS)
                 TextButton({ draft = current to listOf(PlanItem("核对${fact.title}",today)) }) { Text("加入待办") }
-            if (fact.link.isNotEmpty()) TextButton({
-                runCatching { uri.openUri(fact.link) }.onFailure {
-                    Toast.makeText(context,"无法打开原文",Toast.LENGTH_SHORT).show()
-                }
-            }) { Text("查看原文") }
+            if (fact.link.isNotEmpty()) TextButton({ original(fact.link) }) { Text("查看原文") }
             TextButton({ scope.launch { journal.attempt {
                 insightState(context,owner) { it.dismiss(fact.key) }
                 cancelInsightNotice(context,owner)
-                retry++
+                home.report = null
+                home.retry++
             } } }) { Text("忽略此条") }
         }
         if (current.notes.size > 1) TextButton({ expanded = !expanded }) {
             Text(if (expanded) "收起" else "还有 ${current.notes.size-1} 条相关事项")
         }
         if (expanded) current.notes.drop(1).forEach {
-            Text("${it.fact.title} · ${it.reason}\n${it.fact.detail}")
+            Text("${it.fact.title} · ${it.reason}\n${it.fact.detail}",Modifier.clickable { details = it })
             if (it.plan.isNotEmpty()) TextButton({ draft = current to it.plan }) { Text("核对调整草案") }
         }
         if (current.warnings.isNotEmpty()) AgentCaption("有来源待核实，可在管理关注查看。")
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(chat) { Text("聊一聊") }
             FilledTonalButton(schedule) { Text("查看安排") }
-            if (retryable) TextButton({ retry++ }) { Text("重新核对") }
+            if (retryable) TextButton({ home.retry++ }) { Text("重新核对") }
         }
     }
 }

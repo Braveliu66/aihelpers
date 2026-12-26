@@ -56,7 +56,15 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     val reader = model.reader?.takeUnless { guest }
     val homePrefs = remember(owner) { context.getSharedPreferences("home-layout", android.content.Context.MODE_PRIVATE) }
     val homeKey = when { guest -> GUEST; model.preview -> previewOwner; else -> owner }
-    var home by remember(homeKey) { mutableStateOf(decodeHome(homePrefs.getString(homeKey, null))) }
+    var home by remember(homeKey) {
+        val raw = homePrefs.getString(homeKey, null)
+        mutableStateOf(if (homePrefs.getBoolean("events:$homeKey",false)) decodeHome(raw) else upgradeHome(raw))
+    }
+    val placement = remember(homeKey, home) { HomePlacement(home) }
+    LaunchedEffect(homeKey) {
+        if (!homePrefs.getBoolean("events:$homeKey",false)) homePrefs.edit()
+            .putString(homeKey,encodeHome(home)).putBoolean("events:$homeKey",true).apply()
+    }
     var initialArticle by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     var initialMessage by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     val live = model.live?.takeUnless { guest }
@@ -133,13 +141,14 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     }
     fun openFunction(destination: String) {
         val name = destination.substringBefore(':')
-        if (site == "messages" || site == "message-settings") site = ""
+        if (site in listOf("messages","message-settings","important")) site = ""
         initialArticle = destination.substringAfter(':', "").takeIf { it.isNotBlank() }
         initialMessage = null
         dialog = ""
         when (name) {
             "课程表" -> openSchedule()
             "数据统计" -> site = "statistics"
+            "重要事情" -> site = "important"
             "首页卡片" -> site = "home-edit"
             "消息通知", "消息中心" -> site = "messages"
             "通知设置" -> site = "message-settings"
@@ -186,8 +195,22 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         dialog == "个人资料明文导出" -> "export"
         else -> site
     }
+    // 只在当前账号授权期间共享读取结果，切换页面不重建订阅或重复请求。
+    val local = rememberHomeJournal(journal,placement.cards)
+    val gradesHidden = context.getSharedPreferences("school-display",0).getBoolean(owner,false)
+    val records = remember(journal,academic,gradesHidden,model.academics.homeRevision,model.academicRevision) {
+        HomeRecords(model.academics,owner,academic,gradesHidden)
+    }
+    val (important,insights) = key(journal,academic,gradesHidden,insightPermissions.intValue,model.campusDenied,model.academics.cleared) {
+        rememberImportant(model,journal,records,site == "important" || placement.cards.any { it.id == "important" }) to
+            rememberHomeInsights(model,journal,records)
+    }
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize().background(colors.background).mintEnter(route)) {
+        if (site == "important") {
+            key(owner) { ImportantScreen(important,{ site = "" },::openFunction) }
+            return@Box
+        }
         if (site == "home-edit") {
             key(homeKey) {
                 HomeEditor(home, cancel = { site = "" }) {
@@ -290,6 +313,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             return@Box
         }
         BackHandler(tab != 0 || guest) { if (tab == 0) leaveGuest() else tab = 0 }
+        val arranging = tab == 0 && placement.editing
+        BackHandler(arranging) { placement.cancel() }
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
             val state = scroll[tab]
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -298,24 +323,28 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 Column(Modifier.fillMaxSize().mintEnter(tab).verticalScroll(state)
                     .padding(horizontal = 18.dp).padding(top = topGap + 42.dp * (fontScale - 1f),
                         bottom = 106.dp * fontScale), verticalArrangement = Arrangement.spacedBy(if (tab == 1) 9.dp else 13.dp)) {
-                    if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (academic) SyncStatus(model)
+                    if (model.busy && !model.restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (academic && (tab != 0 || !model.localAcademics || model.collecting != null)) SyncStatus(model)
                     if (!guest && model.error != null) Panel {
                         Text(model.error.orEmpty(), color = colors.error)
                         if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }
                     }
                     when (tab) {
-                        0 -> HomeCards(home, model, journal, week, status, daily, ::openFunction)
+                        0 -> HomeCards(placement, state, model, journal, week, status, daily, important, insights, local, records, ::openFunction)
                         1 -> CampusTools(homePrefs, homeKey, week, toolQuery, { toolQuery = it }, ::openFunction)
                         else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) {
                             openFunction(if (it == "消息通知") "通知设置" else it)
                         }
                     }
                 }
-                CampusTitle(tab, state, week, journal.owner, ::openFunction)
+                if (arranging) HomePlacementTitle(placement) else CampusTitle(tab, state, week, journal.owner, ::openFunction)
             }
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)) {
-                MintNavigation(tab) { tab = it }
+                if (arranging) HomePlacementActions(placement) {
+                    homePrefs.edit().putString(homeKey, encodeHome(placement.cards)).apply()
+                    home = placement.cards
+                    placement.cancel()
+                } else MintNavigation(tab) { tab = it }
             }
         }
     }

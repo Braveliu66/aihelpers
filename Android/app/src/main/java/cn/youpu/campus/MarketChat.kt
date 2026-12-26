@@ -2,13 +2,20 @@ package cn.youpu.campus
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.*
+import java.util.Base64
 import androidx.compose.foundation.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import cn.youpu.campus.R.drawable as Art
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MarketChat(pages: MarketPages, id: String) {
     val market = pages.market
@@ -40,8 +48,9 @@ internal fun MarketChat(pages: MarketPages, id: String) {
         if (thread.unread > 0 && latest?.id == thread.lastId) read()
     }
     MarketTop(thread.peer.name, pages::back) { MarketPeerMenu(pages, thread.peer) }
-    Text(thread.peer.identity, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
-    if (accepted) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    val typing = WindowInsets.isImeVisible
+    if (!typing && thread.peer.identity.isNotBlank()) Text(thread.peer.identity, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+    if (accepted && !typing) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = marketGap, verticalAlignment = Alignment.CenterVertically) {
         if (thread.mode == "mute") Text("静默接收", fontSize = 13.sp)
         if (thread.visible) TextButton({
@@ -65,7 +74,7 @@ internal fun MarketChat(pages: MarketPages, id: String) {
             }
         }
     }
-    if (gone) {
+    if (typing) Unit else if (gone) {
         Text(if (thread.ended == "sold") "商品已售出" else "商品已下架", Modifier.padding(vertical = 8.dp))
     } else if (thread.title.isBlank()) {
         Text("商品暂不可见", Modifier.padding(vertical = 8.dp))
@@ -87,24 +96,20 @@ internal fun MarketChat(pages: MarketPages, id: String) {
         }
     }
     val scroll = rememberLazyListState()
-    LaunchedEffect(latest?.id) {
+    LaunchedEffect(latest?.id,typing) {
         if (messages.isNotEmpty()) scroll.scrollToItem(messages.lastIndex)
     }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, verticalArrangement = marketGap,
             contentPadding = PaddingValues(vertical = 14.dp)) {
             if (messages.isEmpty()) item { Text("本机暂无聊天记录", fontSize = 13.sp) }
-            items(messages, key = { it.id }) { message ->
-                Column(Modifier.fillMaxWidth(),
-                    horizontalAlignment = if (message.mine) Alignment.End else Alignment.Start) {
-                    Text(marketTime(message.at), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Surface(Modifier.widthIn(max = 282.dp).padding(top = 4.dp),
-                        shape = if (message.mine) RoundedCornerShape(18.dp, 5.dp, 18.dp, 18.dp)
-                            else RoundedCornerShape(5.dp, 18.dp, 18.dp, 18.dp),
-                        color = if (message.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
-                        Text(message.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                if (index == 0 || message.at - messages[index - 1].at >= 300_000L) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp),contentAlignment = Alignment.Center) {
+                        Text(marketTime(message.at),fontSize = 12.sp,color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                MessageBubble(market,thread,message)
             }
         }
         when {
@@ -119,6 +124,71 @@ internal fun MarketChat(pages: MarketPages, id: String) {
             !accepted -> Text("联系申请已关闭")
             else -> ComposeMessage(market, thread, latest)
         }
+    }
+}
+
+@Composable
+private fun MessageBubble(market: MarketState, thread: MarketThread, message: MarketMessage) {
+    val mine = message.mine
+    val colors = MaterialTheme.colorScheme
+    val name = (if (mine) market.me?.name else thread.peer.name).orEmpty().trim().ifEmpty { if (mine) "我" else "对" }
+    @Composable fun avatar() {
+        Box(Modifier.size(34.dp).background(if (mine) colors.primary else colors.tertiaryContainer,CircleShape),
+            contentAlignment = Alignment.Center) {
+            Text(name.substring(0,name.offsetByCodePoints(0,1)),color = if (mine) colors.onPrimary else colors.onTertiaryContainer,
+                fontWeight = FontWeight.Bold,fontSize = 15.sp)
+        }
+    }
+    val shape = if (mine) RoundedCornerShape(16.dp,4.dp,16.dp,16.dp) else RoundedCornerShape(4.dp,16.dp,16.dp,16.dp)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,if (mine) Alignment.End else Alignment.Start)) {
+        if (!mine) avatar()
+        Box(Modifier.weight(1f,fill = false).widthIn(max = 282.dp)) {
+            if (message.hasPhoto) {
+                var open by remember { mutableStateOf(false) }
+                MarketPhoto(market,message.id,true,Modifier.size(168.dp).clip(shape).clickable { open = true },chat = message)
+                if (open) Dialog({ open = false }) {
+                    MarketPhoto(market,message.id,true,Modifier.fillMaxWidth().fillMaxHeight(.78f).clip(marketRound)
+                        .clickable { open = false },full = true,chat = message)
+                }
+            } else Surface(shape = shape,color = if (mine) colors.primaryContainer else colors.surface) {
+                Text(message.text,Modifier.padding(horizontal = 13.dp,vertical = 10.dp),fontSize = 16.sp,lineHeight = 23.sp)
+            }
+        }
+        if (mine) avatar()
+    }
+}
+
+@Composable
+private fun ChatPhotoPicker(market: MarketState, thread: MarketThread, enabled: Boolean) {
+    val context = LocalContext.current
+    val jobs = rememberCoroutineScope()
+    var photo by remember { mutableStateOf<ByteArray?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) jobs.launch {
+            loading = true
+            try {
+                photo = withContext(Dispatchers.IO) { preparePhoto(context.contentResolver,uri) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(context,"图片无法读取或过大，请重新选择",android.widget.Toast.LENGTH_SHORT).show()
+            } finally {
+                loading = false
+            }
+        }
+    }
+    TextButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+        enabled = enabled && !loading,contentPadding = PaddingValues(4.dp)) { Text(if (loading) "处理中" else "图片") }
+    photo?.let { bytes ->
+        AlertDialog({ photo = null },title = { Text("发给 ${thread.peer.name}") },text = {
+            MarketPhoto(market,"",true,Modifier.fillMaxWidth().height(240.dp).clip(marketRound),bytes,true)
+        },confirmButton = {
+            Button({
+                market.action(marketOp("send","thread" to thread.id,"photo" to Base64.getEncoder().encodeToString(bytes)))
+                photo = null
+            },enabled = enabled) { Text("发送图片") }
+        },dismissButton = { TextButton({ photo = null }) { Text("取消") } })
     }
 }
 
@@ -143,6 +213,7 @@ private fun ComposeMessage(market: MarketState, thread: MarketThread, latest: Ma
     }
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, marketRound).padding(8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
+        ChatPhotoPicker(market,thread,enabled)
         MarketField("发消息", text, 1000, Modifier.weight(1f), lines = 3) { text = it }
         Button({
             val draft = text

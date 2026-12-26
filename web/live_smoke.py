@@ -270,7 +270,7 @@ def run(browser):
         # The local host can serve the Web app while the WAN is down.
         page.route('**/student/api/v1/me', lambda route: route.fulfill(status=502), times=1)
         page.reload()
-        click('仅打开本机学习记录')
+        # An already verified local gateway session resumes home automatically.
         expect(page.locator('.agenda')).to_contain_text('离线学习')
         expect(page.locator('.status')).to_contain_text('仅存本机')
         expect(page.locator('.feed-grid')).not_to_contain_text('期末考试')
