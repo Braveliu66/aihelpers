@@ -160,7 +160,7 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, model: CampusModel, jour
                     vm == null -> {
                         FriendPanel(accent = true) {
                             FriendWelcome()
-                            Text("每周认识一位本校同学。聊聊生活，约场球，或者从一项共同爱好开始。")
+                            Text("每周推荐最多 3 位本校同学。选一位想认识的人，彼此选中就能开聊。")
                         }
                         FriendPanel {
                             FriendHint("示例 · 虚构资料")
@@ -255,7 +255,7 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
                 "expired" -> Text("上轮已结束。本周可以重新报名，不会自动补配。")
                 "empty" -> Text("上轮没有合适的人。可以调整偏好，下周再见。")
                 "computing" -> Text("正在为你寻找合适的人…")
-                else -> FriendLink(if (state == "ready") "打开本周匹配卡" else "已互选 · 查看匹配卡") {
+                else -> FriendLink(if (state == "ready") "查看本周推荐" else "已互选 · 查看匹配卡") {
                     result(status.getString("resultRoundId"))
                 }
             }
@@ -367,9 +367,9 @@ private fun ConfirmRegistration(vm: FriendshipViewModel, status: JSONObject, dra
     val ready = enough && profile != null && !profile!!.optBoolean("paused") && (mode == "friendship" || activities.isNotEmpty())
     AlertDialog(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surface, title = { FriendTitle("确认本周意愿", R.drawable.mint_check) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${friendModes[mode]} · ${genders[target]} · 最多 1 人")
-            FriendHint("双方选择的性别都须符合。若一方选综合，优先匹配综合人选，未配成再按共同意愿匹配交朋友或找搭子。")
-            Text("配对后会向对方展示你的教务性别（${genders[status.field("gender")]}）和在读认证。",fontWeight = FontWeight.Bold)
+            Text("${friendModes[mode]} · ${genders[target]} · 最多推荐 3 人")
+            FriendHint("双方性别偏好都须符合。综合优先推荐综合人选，剩余名额按共同意愿推荐。每周可选一人，互选前可以改选，互选后锁定。")
+            Text("揭晓时，最多 3 位候选人能看到你的交友卡、本周公开回答、教务性别（${genders[status.field("gender")]}）和在读认证。",fontWeight = FontWeight.Bold)
             if (profile?.optBoolean("paused") == true) FriendLink("去交友卡恢复匹配") { dismiss(); open("我的交友卡") }
             if (profile != null && mode != "friendship" && activities.isEmpty())
                 FriendLink("去填写活动和可用时间") { dismiss(); open("搭子需求") }
@@ -385,7 +385,7 @@ private fun ConfirmRegistration(vm: FriendshipViewModel, status: JSONObject, dra
         Button({ vm.execute {
             val body = friendJson("mode" to mode,"targetGender" to target,"allowLowerScore" to draft.lower,
                 "profileRevision" to profile!!.optLong("revision"),"portraitRevision" to portrait.optLong("revision"),
-                "activityIds" to JSONArray(activities),"weeklyAnswer" to draft.answer.trim(),"confirmDisplay" to true)
+                "activityIds" to JSONArray(activities),"weeklyAnswer" to draft.answer.trim(),"confirmDisplay" to true,"confirmThree" to true)
             try { vm.repo.request("rounds/${status.getString("roundId")}/registration","PUT",body) }
             finally { dismiss() }
             vm.refresh(showCache = true)

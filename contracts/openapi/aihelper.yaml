@@ -368,6 +368,25 @@ paths:
           description: "仅向本人返回已揭晓匹配卡"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendResult"}}}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/friendship/rounds/{id}/candidates:
+    get:
+      operationId: "friendCandidates"
+      summary: "按适配度返回本人可选的双向候选，互选后只返回成功的一张卡"
+      security: [{session: []}]
+      parameters: [{$ref: '#/components/parameters/ContentVersion'}, {name: "id",in: "path",required: true,schema: {type: "string",format: "date"}}]
+      responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '200':
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
+          description: "仅包含本人的选择，不透露他人的单向选择"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, maxItems: 3, items: {$ref: '#/components/schemas/FriendResult'}}
+        default: {$ref: "#/components/responses/FriendError"}
   /api/v1/friendship/history:
     get:
       operationId: "friendHistory"
@@ -398,7 +417,7 @@ paths:
   /api/v1/friendship/matches/{id}/decision:
     put:
       operationId: "friendDecide"
-      summary: "接受或拒绝配对"
+      summary: "accept 选择或改选一人，pending 撤回，decline 跳过该卡，互选后锁定"
       security: [{session: []}]
       parameters: [{name: "id",in: "path",required: true,schema: {type: "string",format: "uuid"}}]
       requestBody:
@@ -408,9 +427,9 @@ paths:
             schema:
               type: "object"
               required: ["decision"]
-              properties: {decision: {type: "string",enum: ["accept", "decline"]}}
+              properties: {decision: {type: "string",enum: ["accept", "decline", "pending"]}}
       responses:
-        '200': {description: "接受或拒绝配对",content: {"application/json":{schema: {$ref: "#/components/schemas/FriendOk"}}}}
+        '200': {description: "已更新本人选择",content: {"application/json":{schema: {$ref: "#/components/schemas/FriendOk"}}}}
         default: {$ref: "#/components/responses/FriendError"}
   /api/v1/friendship/relationships:
     get:
@@ -1948,6 +1967,7 @@ components:
         activityIds: {type: "array",items: {type: "string"}}
         weeklyAnswer: {type: "string"}
         confirmDisplay: {type: "boolean"}
+        confirmThree: {type: "boolean",default: false,description: "本轮确认最多向三人展示，缺省时保留一人上限"}
     FriendResult:
       type: "object"
       properties:

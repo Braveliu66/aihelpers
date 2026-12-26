@@ -120,7 +120,7 @@ paths:
         - {in: query, name: id, schema: {type: string, format: uuid}}
       responses:
         '200':
-          description: 只返回管理所需的资料，批次含 summary，规则含 config。指定审核记录 id 获取交友卡详情时，content.avatar 可含待审的 128×128 JPEG 数据 URI，列表不返回图片。
+          description: 只返回管理所需的资料，批次含 summary。每轮 recommended 为获推荐人数，matches 为推荐组合数，mutual 为互选成功对数，缺项按零计。规则含 config。指定审核记录 id 获取交友卡详情时，content.avatar 可含待审的 128×128 JPEG 数据 URI，列表不返回图片。
           content:
             application/json:
               schema:

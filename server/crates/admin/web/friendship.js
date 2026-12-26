@@ -11,9 +11,9 @@ export function friendshipAdmin({reviewModal,esc,btn,button,select,panel,pairs,p
 
  function rounds(rows,s){
     return panel('服务与待办',pairs({'待审资料':s.pending,'待处理举报与申诉':s.reports,'当前拉黑记录':s.blocks,'待收消息':s.waiting,'近 24 小时 AI 请求失败':s.errors}))+
-      panel('每周匹配',table('周五批次|状态|报名|交友 / 搭子 / 综合|有效配对|匹配率|互选率|耗时|失败次数|详情',rows.map(x=>[
+      panel('每周匹配',table('周五批次|状态|报名|交友 / 搭子 / 综合|推荐组合|推荐覆盖率|获推荐者互选率|耗时|失败次数|详情',rows.map(x=>[
         esc(x.id),pill(states[x.state]||x.state),x.registrations||0,[x.friends||0,x.partners||0,x.combined||0].join(' / '),
-        x.matches||0,rate(2*x.matches,x.registrations),rate(x.mutual,x.matches),x.duration_ms==null?'—':x.duration_ms+' 毫秒',x.failures,
+        x.matches||0,rate(x.recommended,x.registrations),rate(2*x.mutual,x.recommended),x.duration_ms==null?'—':x.duration_ms+' 毫秒',x.failures,
         btn('查看','friend-detail',x.id)])))+
       panel('交流与活动',table('批次|48 小时双向|次日至第七天双向|四周后双向|邀约确认|活动履约反馈|满意度 / 样本',rows.map(x=>[
         esc(x.id),rate(x.replied,x.mutual),rate(x.week,x.mutual),rate(x.later,x.mutual),

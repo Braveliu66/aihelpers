@@ -65,6 +65,18 @@ pub async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
         .execute(&mut *tx)
         .await?;
     }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT to_regclass('friendship.available_match') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        sqlx::raw_sql(include_str!(
+            "../../../../migrations/030_friendship_candidates.sql"
+        ))
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await
 }
 
@@ -103,6 +115,7 @@ pub fn routes(s: Market) -> Router {
                 .delete(rounds::cancel),
         )
         .route("/rounds/{id}/result", get(rounds::result))
+        .route("/rounds/{id}/candidates", get(rounds::candidates))
         .route("/matches/{id}/decision", put(rounds::decide))
         .route("/history", get(rounds::history))
         .route("/blocks", get(moderation::blocks))

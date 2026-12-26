@@ -12,6 +12,9 @@ WITH rounds AS (
  SELECT m.id,m.round_id,m.reveal_at,r.id IS NOT NULL AS mutual
  FROM friendship.match m JOIN rounds t ON t.id=m.round_id
  LEFT JOIN friendship.relationship r ON m.id=r.id WHERE NOT m.void
+), coverage AS (
+ SELECT p.round_id,count(DISTINCT mm.account) AS recommended
+ FROM pairs p JOIN friendship.match_member mm ON p.id=mm.match_id GROUP BY p.round_id
 ), messages AS (
  SELECT p.id,
  count(DISTINCT sender) FILTER(WHERE d.sent_at<=p.reveal_at+interval '48 hours')=2 AS replied,
@@ -30,8 +33,9 @@ WITH rounds AS (
  count(*) FILTER(WHERE met) AS met,count(met) AS answered
  FROM pairs p JOIN friendship.feedback f ON p.id=f.match_id GROUP BY round_id
 )
-SELECT to_jsonb(t)||coalesce(to_jsonb(s),'{}')||coalesce(to_jsonb(r),'{}')||
+SELECT to_jsonb(t)||coalesce(to_jsonb(s),'{}')||coalesce(to_jsonb(r),'{}')||coalesce(to_jsonb(c),'{}')||
  coalesce(to_jsonb(i),'{}')||coalesce(to_jsonb(f),'{}')
 FROM rounds t LEFT JOIN signups s ON s.round_id=t.id
+LEFT JOIN coverage c ON c.round_id=t.id
 LEFT JOIN results r ON r.round_id=t.id LEFT JOIN invites i ON i.round_id=t.id
 LEFT JOIN feedback f ON f.round_id=t.id ORDER BY t.id DESC
