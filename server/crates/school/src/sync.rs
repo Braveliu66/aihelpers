@@ -171,6 +171,16 @@ pub async fn init(db: &PgPool) -> Result<()> {
         sqlx::raw_sql(include_str!("../../../migrations/025_notices.sql"))
             .execute(&mut *tx).await.map_err(|_| "notice_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('academic.gpa_history') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/027_gpa_history.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "gpa_history_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 
@@ -261,8 +271,17 @@ pub async fn filtered_json(
             table(section)?
         )
     };
+    let history = if section == "gpa" && scope.is_none_or(|s| s == "cumulative") {
+        "|| CASE WHEN r.scope='cumulative' THEN jsonb_build_object('history',(
+            SELECT jsonb_agg(jsonb_build_object('checkedAt',h.checked_at,'data',h.data)
+                             ORDER BY h.checked_at,h.revision)
+            FROM academic.gpa_history h WHERE h.owner=$1 AND h.item=r.item))
+            ELSE '{}'::jsonb END"
+    } else {
+        ""
+    };
     let sql=format!("SELECT coalesce(jsonb_agg(jsonb_build_object('key',item,'scope',scope,'data',data,
-        'revision',revision,'checkedAt',checked_at,'scoreKey',score) ORDER BY scope,item),'[]'::jsonb)::text
+        'revision',revision,'checkedAt',checked_at,'scoreKey',score) {history} ORDER BY scope,item),'[]'::jsonb)::text
         FROM ({source}) r WHERE $3::text IS NULL OR item=$3");
     let raw: String = sqlx::query_scalar(&sql)
         .bind(id)

@@ -120,6 +120,9 @@ internal class AcademicStore(private val app: Application, private val sessions:
             lock.withLock {
                 if (activeOwner() == owner) {
                     val current = if (section == "rooms") null else read(owner, section)
+                    if (section == "gpa") withContext(Dispatchers.Default) {
+                        mergeGpaHistory(current?.optJSONObject(section),data)
+                    }
                     val saved = (current ?: JSONObject().put("owner", owner)).put(section, data)
                     try {
                         file(owner, section).save(saved)

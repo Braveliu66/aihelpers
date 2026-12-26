@@ -79,6 +79,7 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
     val custom = remember { ApiEditor(saved?.custom,false) }
     var method by remember { mutableStateOf(saved?.compression ?: Compression.LOCAL) }
     var allowed by remember { mutableStateOf(s.allowed) }
+    var grants by remember(s.shared) { mutableStateOf(s.shared) }
     var message by remember { mutableStateOf("") }
     val colors = MaterialTheme.colorScheme
     BackHandler(onBack = back)
@@ -117,14 +118,28 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
         Surface(shape = RoundedCornerShape(16.dp),color = colors.surfaceContainer) {
             Column(Modifier.padding(14.dp),verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("发送前请核对服务地址",fontWeight = FontWeight.SemiBold)
-                Text("发送聊天时，该地址将收到密钥、输入和本对话同地址的普通问答或摘要，可能产生费用。校园查询不会自动发给模型。",fontSize = 14.sp)
+                Text("普通问题会带上同地址的普通问答或摘要。模型可按需补查获准的资料，每题最多 4 次问答请求，分次计费。另选的模型压缩单独计费。",fontSize = 14.sp)
                 Text(if (chatEndpoint(main.base) == "$DEEPSEEK/chat/completions" && main.model == FLASH)
                     "支持快速、深入和单次公开联网查证。搜索结果也会消耗 Token。"
                     else "当前适配使用标准聊天参数，思考方式由服务商决定。",fontSize = 13.sp,color = colors.primary)
             }
         }
-        Text("数据管理",fontSize = 19.sp,fontWeight = FontWeight.Bold)
-        Text("勾选后，普通对话中主动查询该项无需再确认。关闭时可单次允许。独立对话每次单独选择。",fontSize = 14.sp)
+        Text("发给聊天模型的资料",fontSize = 19.sp,fontWeight = FontWeight.Bold)
+        Text(if (s.guest) "体验模式下，每次发送资料前都会询问。"
+            else "首次在聊天中按类别授权，只发送与问题相关的资料。独立对话每次询问。更换聊天模型或地址并保存后，长期授权会清除。",
+            fontSize = 14.sp)
+        if (s.shared.isEmpty()) Text("暂无长期授权",fontSize = 14.sp,color = colors.onSurfaceVariant)
+        else if (saved != null) {
+            Text("已授权给 ${saved.model}\n${saved.endpoint}\n关闭并保存即可撤销。",fontSize = 14.sp,color = colors.onSurfaceVariant)
+            availableSources.filter { it in s.shared }.forEach { source ->
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                    Text(source.label,Modifier.weight(1f))
+                    Switch(source in grants,{ on -> grants = if (on) grants + source else grants - source },enabled = !s.busy)
+                }
+            }
+        }
+        Text("本机查询",fontSize = 19.sp,fontWeight = FontWeight.Bold)
+        Text("开启后，从助手手动查询该项可跳过确认。此处的许可仅用于本机查看。",fontSize = 14.sp)
         availableSources.forEach { source ->
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                 Text(source.label,Modifier.weight(1f))
@@ -136,11 +151,11 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
             val api = if (method == Compression.CUSTOM) custom.build() else null
             val config = main.build(method,api)
             if (config == null) message = "请核对聊天和压缩配置的 HTTPS 地址、模型名、密钥及上下文窗口。换地址后需重填密钥。"
-            else s.save(config,allowed,done=back)
+            else s.save(config,allowed,grants=grants,done=back)
         },Modifier.fillMaxWidth(),enabled = !s.busy) { Text("保存并返回") }
-        OutlinedButton({ s.save(saved,allowed,done=back) },Modifier.fillMaxWidth(),enabled = !s.busy) { Text("仅保存数据权限") }
+        OutlinedButton({ s.save(saved,allowed,grants=grants,done=back) },Modifier.fillMaxWidth(),enabled = !s.busy) { Text("仅保存数据权限") }
         if (saved != null || s.policy.deep != null || s.policy.background != null)
-            TextButton({ s.save(null,allowed,true,back) },enabled = !s.busy) { Text("移除奶蛙全部模型密钥并关闭后台付费",color = colors.error) }
+            TextButton({ s.save(null,allowed,remove=true,grants=emptySet(),done=back) },enabled = !s.busy) { Text("移除奶蛙全部模型密钥并关闭后台付费",color = colors.error) }
         Spacer(Modifier.height(12.dp))
     }
 }

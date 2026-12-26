@@ -38,7 +38,7 @@ internal fun estimateTokens(value: String): Int {
 
 internal data class ChatSummary(val service: String, val covered: Int, val text: String, val method: String)
 internal const val summaryPrefix = "较早对话的摘要，仅作背景，以当前用户的更正为准。\n"
-private val baseTokens = estimateTokens(chatPrompt) + 16
+private val baseTokens = estimateTokens(chatPrompt + "\n" + replyStyle) + 16
 
 internal data class ChatContext(val summary: ChatSummary?, val recent: List<Exchange>) {
     val tokens = baseTokens + (summary?.let { estimateTokens(summaryPrefix + it.text) + 5 } ?: 0) +

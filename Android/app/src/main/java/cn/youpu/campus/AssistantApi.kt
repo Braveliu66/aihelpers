@@ -1,12 +1,14 @@
 package cn.youpu.campus
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.Socket
 import java.net.URI
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 
 internal data class Answer(val text: String, val sources: List<String> = emptyList(), val tokens: Int = 0,
     val inputTokens: Int = 0, val outputTokens: Int = 0) {
@@ -57,27 +59,9 @@ internal fun assistantBody(
 }
 
 internal fun parseAnswer(body: JSONObject, search: Boolean): Answer {
-    val choice = body.getJSONArray("choices").getJSONObject(0)
-    if (choice.optString("finish_reason") == "length") throw ModelError("回答被截断，请缩短问题。")
-    val message = choice.getJSONObject("message")
-    val text = (message.opt("content") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: throw ModelError("模型未返回文字，请检查模型和接口设置。")
-    val sources = mutableListOf<String>()
-    if (search) {
-        val calls = message.optJSONArray("server_tool_calls")
-        val done = (0 until (calls?.length() ?: 0)).any {
-            calls?.optJSONObject(it)?.optString("status") == "completed"
-        }
-        val annotations = message.optJSONArray("annotations")
-        if (done && annotations != null) for (i in 0 until annotations.length()) {
-            val item = annotations.optJSONObject(i) ?: continue
-            val url = item.optJSONObject("url_citation")?.optString("url").orEmpty()
-            if (item.optString("type") == "url_citation" && publicLink(url)) sources.add(url)
-        }
-    }
-    val usage = body.optJSONObject("usage")
-    return Answer(text,sources.distinct().take(12),usage?.optInt("total_tokens") ?: 0,
-        usage?.optInt("prompt_tokens") ?: 0,usage?.optInt("completion_tokens") ?: 0)
+    val reply = ModelChunks(search).apply { add(body) }.finish()
+    if (reply.calls.isNotEmpty()) throw ModelError("模型未返回文字，请检查模型和接口设置。")
+    return reply.answer
 }
 
 internal fun publicLink(value: String) = runCatching {
@@ -85,8 +69,72 @@ internal fun publicLink(value: String) = runCatching {
     uri.scheme == "https" && uri.host != null && uri.userInfo == null
 }.getOrDefault(false)
 
-internal suspend fun askModel(config: AssistantConfig, body: JSONObject): Answer = withContext(Dispatchers.IO) {
+internal suspend fun askModel(config: AssistantConfig, body: JSONObject): Answer =
+    modelRequest(config,body) { conn ->
+        parseAnswer(JSONObject(conn.limitedReader().use { it.readText() }),body.has("tools"))
+    }
+
+internal suspend fun streamModel(config: AssistantConfig, body: JSONObject, onText: suspend (String) -> Unit): ModelReply {
+    val caller = currentCoroutineContext().minusKey(Job)
+    val search = body.optJSONArray("tools")?.optJSONObject(0)?.optString("type") == "deepseek_web_search"
+    body.put("stream",true).put("stream_options",JSONObject().put("include_usage",true))
+    return modelRequest(config,body) { conn ->
+        conn.limitedReader().use { reader ->
+            readModelReply(reader,search) { value -> withContext(caller) { onText(value) } }
+        }
+    }
+}
+
+// 在 readLine 拼接单个超长事件之前限制整个响应的读取量。
+private fun HttpsURLConnection.limitedReader() = object : java.io.FilterReader(inputStream.reader(Charsets.UTF_8)) {
+    private var remaining = 2_000_000
+    override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+        val count = super.read(buffer,offset,length)
+        remaining -= count
+        if (remaining < 0) throw ModelError("回复过长，请缩小问题范围。")
+        return count
+    }
+}.buffered()
+
+internal class ToolsUnsupported : Exception()
+
+// 部分 HTTPS 实现的 disconnect 会等待读锁。取消时先关本次连接的套接字，
+// 证书校验、域名校验与 TLS 参数仍完全交由原来的 HTTPS 实现。
+private class RequestSockets(private val delegate: SSLSocketFactory) : SSLSocketFactory() {
+    @Volatile var active: Socket? = null
+    private fun track(socket: Socket) = socket.also { active = it }
+    override fun getDefaultCipherSuites() = delegate.defaultCipherSuites
+    override fun getSupportedCipherSuites() = delegate.supportedCipherSuites
+    override fun createSocket() = track(delegate.createSocket())
+    override fun createSocket(socket: Socket, host: String, port: Int, close: Boolean) =
+        track(delegate.createSocket(socket,host,port,close))
+    override fun createSocket(host: String, port: Int) = track(delegate.createSocket(host,port))
+    override fun createSocket(ip: InetAddress, port: Int) = track(delegate.createSocket(ip,port))
+    override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) =
+        track(delegate.createSocket(host,port,local,localPort))
+    override fun createSocket(ip: InetAddress, port: Int, local: InetAddress, localPort: Int) =
+        track(delegate.createSocket(ip,port,local,localPort))
+}
+
+private fun HttpsURLConnection.rejectsTools(): Boolean {
+    val text = errorStream?.bufferedReader()?.use {
+        val buffer = CharArray(4096)
+        String(buffer,0,it.read(buffer).coerceAtLeast(0)).lowercase()
+    } ?: return false
+    return "tools" in text && listOf("not support","unsupported","unknown parameter","unrecognized","不支持").any { it in text }
+}
+
+private suspend fun <T> modelRequest(config: AssistantConfig, body: JSONObject,
+    parse: suspend (HttpsURLConnection) -> T): T = withContext(Dispatchers.IO) {
     val conn = URL(config.endpoint).openConnection() as HttpsURLConnection
+    val sockets = RequestSockets(conn.sslSocketFactory)
+    conn.sslSocketFactory = sockets
+    val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+        try { awaitCancellation() } finally {
+            runCatching { sockets.active?.close() }
+            conn.disconnect()
+        }
+    }
     try {
         conn.instanceFollowRedirects = false
         conn.useCaches = false
@@ -96,30 +144,31 @@ internal suspend fun askModel(config: AssistantConfig, body: JSONObject): Answer
         conn.doOutput = true
         conn.setRequestProperty("Authorization","Bearer " + config.secret)
         conn.setRequestProperty("Content-Type","application/json; charset=utf-8")
+        conn.setRequestProperty("Connection","close")
+        if (body.optBoolean("stream")) conn.setRequestProperty("Accept","text/event-stream, application/json")
         val content = body.toString().toByteArray()
         conn.setFixedLengthStreamingMode(content.size)
+        ensureActive()
         conn.outputStream.use { it.write(content) }
         when (conn.responseCode) {
             in 200..299 -> Unit
+            400,422 -> {
+                if (body.optJSONArray("tools")?.optJSONObject(0)?.optString("type") == "function" && conn.rejectsTools())
+                    throw ToolsUnsupported()
+                throw ModelError("服务商拒绝请求参数，请核对模型及接口支持。")
+            }
             401,403 -> throw ModelError("服务商拒绝访问，请核对密钥与模型权限。")
             402 -> throw ModelError("服务商余额不足，请查看你的 API 账户。")
             429 -> throw ModelError("调用受限，请稍后再试。")
             in 300..399 -> throw ModelError("地址发生跳转，已停止请求。请填写最终 HTTPS 地址。")
             else -> throw ModelError("模型服务未正常响应，请检查服务地址、模型名与可用额度。")
         }
-        val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-            val buffer = CharArray(8192)
-            buildString {
-                while (true) {
-                    val count = reader.read(buffer)
-                    if (count < 0) break
-                    if (length + count > 2_000_000) throw ModelError("回复过长，请缩小问题范围。")
-                    append(buffer,0,count)
-                }
-            }
-        }
-        parseAnswer(JSONObject(raw),body.has("tools"))
+        parse(conn)
+    } catch (e: Exception) {
+        ensureActive()
+        if (e is ModelError || e is ToolsUnsupported || e is CancellationException) throw e
+        throw ModelError("未取得完整回复，可能已计费。请核对连接和用量，不会自动重发。")
     } finally {
-        conn.disconnect()
+        closer.cancel()
     }
 }
