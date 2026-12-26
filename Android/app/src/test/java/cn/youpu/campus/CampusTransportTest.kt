@@ -16,6 +16,13 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.*
 
 class CampusTransportTest {
+    @Test fun studentPackageHasItsOwnPathAndGuestEntry() {
+        assertEquals("https://test.example:443/student/api/v1/", campusBase("test.example:443", true))
+        assertTrue(startAsGuest(student = true, hasAccount = false))
+        assertFalse(startAsGuest(student = true, hasAccount = true))
+        assertFalse(startAsGuest(student = false, hasAccount = false))
+    }
+
     @Test fun endpointMustBeAnAuthority() {
         assertEquals("https://test.example:443/api/v1/", campusBase("test.example:443"))
         for (bad in listOf("", "host", "host:0", "host:65536", "http://host:80", "x@host:123", "host:123/path",

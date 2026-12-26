@@ -128,6 +128,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         else -> "课表尚未加载"
     }
     fun openSchedule() {
+        if (guest && BuildConfig.STUDENT_API) return leaveGuest()
         if (week != null) schedule = true else dialog = "课程表"
     }
     fun openFunction(destination: String) {
@@ -136,6 +137,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         initialArticle = destination.substringAfter(':', "").takeIf { it.isNotBlank() }
         initialMessage = null
         dialog = ""
+        if (guest && BuildConfig.STUDENT_API && name in listOf("考试安排", "空闲教室", "查成绩", "教务个人数据", "校园资讯", "校招信息")) return leaveGuest()
         when (name) {
             "课程表" -> openSchedule()
             "数据统计" -> site = "statistics"
@@ -294,6 +296,11 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 }
             }
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (guest && BuildConfig.STUDENT_API) {
+                FilledTonalButton(onClick = leaveGuest, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("教务处登录 · 无需注册")
+                }
+            }
             if (academic) SyncStatus(model)
             if (!guest && model.error != null) Panel {
                 Text(model.error.orEmpty(), color = colors.error)
