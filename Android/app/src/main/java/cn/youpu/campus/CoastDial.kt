@@ -40,7 +40,7 @@ internal fun CoastDial(t: FocusTimer, now: Moment, visible: Boolean, achievement
         dark && rest -> Color(0xFF143F52)
         dark -> Color(0xFF103D40)
         rest -> Color(0xFFA9DAE5)
-        else -> Color(0xFFB4EADB)
+        else -> Color(0xFFB8E8EB)
     }, tween(800))
     val horizon by animateColorAsState(when {
         dark && rest -> Color(0xFF37616D)
@@ -104,11 +104,11 @@ internal fun CoastDial(t: FocusTimer, now: Moment, visible: Boolean, achievement
                     lineTo(w,h); lineTo(0f,h); close()
                 }, Color(color))
             }
-            land(if (dark) 0xFF386265 else 0xFF9CBFB1, .66f,
+            land(if (dark) 0xFF386265 else 0xFF9FC6CA, .66f,
                 .2f,.59f,.31f,.75f,.60f,.69f, .8f,.65f,.90f,.56f,1f,.60f)
-            land(if (dark) 0xFF245158 else 0xFF659B93, .655f,
+            land(if (dark) 0xFF245158 else 0xFF619BA5, .655f,
                 .13f,.64f,.22f,.67f,.38f,.71f, .72f,.75f,.85f,.64f,1f,.635f)
-            drawRect(Brush.verticalGradient(listOf(if (dark) Color(0xFF41737B) else Color(0xFF87C4BD),
+            drawRect(Brush.verticalGradient(listOf(if (dark) Color(0xFF41737B) else Color(0xFF85CED1),
                 if (dark) Color(0xFF103542) else Color(0xFF318582)), sea, h), Offset(0f,sea), Size(w,h-sea))
             for (i in 0..48) {
                 val y = sea + h * .006f * i

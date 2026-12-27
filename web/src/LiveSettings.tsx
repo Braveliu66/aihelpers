@@ -1,3 +1,4 @@
+import { TaskSettings } from './TaskSettings'
 import { useState } from 'react'
 import { Download, LogOut, RefreshCw, HardDrive, UserCircle, CloudCheck } from 'lucide-react'
 import { type LiveHost, clearResponses, responseBytes, useQuery, request } from './client'
@@ -132,6 +133,7 @@ export function LiveSettings({
             ))}
           </>
         )}
+        {tab === '数据同步' && <TaskSettings board={h.board} />}
         {tab === '数据同步' && (
           <>
             <p>
@@ -141,7 +143,7 @@ export function LiveSettings({
             <p>消息、日报与社区使用同一个服务账号。教务页面只读取最近保存的记录。</p>
             <p>
               <HardDrive size={17} />{' '}
-              个人待办、日程、笔记、文件与阅读位置仅保存在这台电脑的浏览器中，尚未跨设备同步。
+              日程、笔记、文件与阅读位置仅保存在这台电脑的浏览器中，尚未跨设备同步。
             </p>
             <button
               className="btn"
@@ -233,7 +235,7 @@ export function LiveSettings({
               导出此账号在当前浏览器保存的明文
               JSON，包括个人记录与笔记。请妥善保管。原始文件和服务端内容需单独保存。
             </p>
-            <button className="btn" onClick={exportCopy}>
+            <button className="btn" onClick={()=>exportCopy(h)}>
               <Download size={16} />
               导出本机记录
             </button>

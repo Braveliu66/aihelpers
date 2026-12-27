@@ -140,11 +140,6 @@
   padding-block: 14px;
   gap: 10px;
 }
-.na-frog {
-  width: 78px;
-  height: auto;
-  display: block;
-}
 .na-intro h2 {
   font-size: 25px;
   font-weight: 600;
@@ -204,10 +199,6 @@
 }
 .na-reply > div {
   min-width: 0;
-}
-.na-reply .na-frog {
-  width: 35px;
-  margin-top: -2px;
 }
 .na-compose {
   flex: none;
@@ -307,9 +298,6 @@
     justify-content: flex-start;
     padding: 9px 12px;
   }
-  .na-intro .na-frog {
-    width: 58px;
-  }
   .na-intro h2 {
     font-size: 19px;
   }
@@ -325,10 +313,6 @@
   }
   .na-reply {
     gap: 6px;
-  }
-  .na-reply .na-frog {
-    width: 24px;
-    margin-top: 1px;
   }
   .na-compose {
   flex: none;

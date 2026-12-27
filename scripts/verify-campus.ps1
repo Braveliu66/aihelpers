@@ -2,12 +2,14 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Join-Path $PSScriptRoot '..')
 $oldDb = $env:DATABASE_URL
+$oldTaskKey = $env:YOUPU_TASK_KEY
 $oldCache = $env:YOUPU_REDIS_URL
 $oldPassword = $env:YOUPU_TEST_PASSWORD
 $project = 'youpu-test-' + [guid]::NewGuid().ToString('N').Substring(0, 10)
 $compose = @('compose', '-p', $project, '-f', 'infra/compose.yaml')
 try {
     $env:YOUPU_REDIS_URL = $null
+    $env:YOUPU_TASK_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     $env:YOUPU_TEST_PASSWORD = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
     docker @compose up --wait db-test
     $port = (docker @compose port db-test 5432).Split(':')[-1]
@@ -26,6 +28,7 @@ try {
     python -X utf8 -m unittest discover -s server/tools
 } finally {
     $env:DATABASE_URL = $oldDb
+    $env:YOUPU_TASK_KEY = $oldTaskKey
     $env:YOUPU_REDIS_URL = $oldCache
     $env:YOUPU_TEST_PASSWORD = $oldPassword
     docker @compose --profile test down

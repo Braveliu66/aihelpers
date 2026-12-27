@@ -13,6 +13,16 @@ class PrivateExportTest {
     private val first = SavedEntry("private-id", 2, Entry(4, setOf("平静"), "读完\n一本书🌙",
         "卡在第三章", "去图书馆", DayTotal(90000,1), 3, mapOf("task-id" to "还书")))
 
+    @Test fun legacyCompletionAndPrivateFields() {
+        val detail = org.json.JSONObject().put("id","not-for-export").put("notes","带齐课本")
+            .put("history",org.json.JSONArray().put(org.json.JSONObject().put("date","2026-12-27")))
+        val item = ExportItem.Task(LocalTask("private","准备",date,0L),taskExportDetails(detail))
+        val text = privateText(listOf(item)) { null }
+        assertTrue(text.contains("带齐课本") && text.contains("已打卡"))
+        assertTrue(text.contains("未保存完成时间"))
+        assertFalse(text.contains("1970") || text.contains("not-for-export"))
+    }
+
     @Test fun onlySelectedReviewsAreReadableOffline() {
         val entries = listOf(first, SavedEntry("other",1,Entry(win="未选择")),
             SavedEntry("last",1,Entry(win="第二篇"))).mapIndexed { i, saved ->

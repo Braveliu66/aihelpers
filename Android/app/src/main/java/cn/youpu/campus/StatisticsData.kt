@@ -51,6 +51,7 @@ internal fun taskDays(tasks: List<LocalTask>, zone: ZoneId, now: Long = System.c
         plan.planned++
         if (task.finished != null) {
             plan.finished++
+            if (task.finished == 0L) continue // 旧网页仅有完成标记，不能推断打卡日期。
             val day = Instant.ofEpochMilli(task.finished).atZone(zone).toLocalDate()
             result.getOrPut(day) { TaskDay() }.done++
         } else if (task.deadline?.let { it < now } ?: (task.date < today)) plan.overdue++
@@ -60,7 +61,7 @@ internal fun taskDays(tasks: List<LocalTask>, zone: ZoneId, now: Long = System.c
 
 // 汇总只取日期与完成状态。查看某天的完成明细时才解密当天标题。
 internal fun JournalStore.taskStats(zone: ZoneId) = readableDatabase.rawQuery(
-    "SELECT day,finished,deadline FROM task WHERE removed IS NULL",null).use { c ->
+    "SELECT day,finished,deadline FROM task_work",null).use { c ->
     taskDays(buildList {
         while (c.moveToNext()) add(LocalTask("","",LocalDate.parse(c.getString(0)),
             if (c.isNull(1)) null else c.getLong(1),if (c.isNull(2)) null else c.getLong(2)))

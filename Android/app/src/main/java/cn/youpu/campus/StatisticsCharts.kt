@@ -227,7 +227,7 @@ internal fun StatRing(label: String, detail: String, fraction: Float, middle: St
             Canvas(Modifier.fillMaxSize().padding(6.dp)) {
                 val style = Stroke(8.dp.toPx(), cap = StrokeCap.Round)
                 drawCircle(c.surfaceVariant,style=style)
-                drawArc(Brush.sweepGradient(listOf(c.primary,Color(0xFF23BB99),c.primary)),-90f,
+                drawArc(Brush.sweepGradient(listOf(c.primary,Color(0xFF85CED1),c.primary)),-90f,
                     360f*completion,false,style=style)
             }
             Text(middle,fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleMedium)

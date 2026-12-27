@@ -12,11 +12,12 @@ import {
   Play,
   Plus,
   Square,
-  Trash2,
   X,
 } from 'lucide-react'
 import { useLocal, type Host, type Task, type LinkItem, day, isLive } from './shared'
 import './planner.css'
+import { TaskBoard, completeTasks } from './TaskBoard'
+import { active, dateKey, waitFor } from './taskRules'
 import { Academic, LiveCalendarData } from './academic'
 import type { Slot } from './academicData'
 import type { LiveHost } from './client'
@@ -77,21 +78,27 @@ export function usePlannerSearch(verified = true): LinkItem[] {
   return [...(!isLive && verified ? [...subjects(), ...exams] : []), ...items].map(link)
 }
 
-const pickDate = (e: Task) => (e.deadline?.includes('T') ? e.deadline.split('T')[0] : e.date)
+const pickDate = (e: Task) => e.start?.slice(0, 10) || e.deadline?.slice(0, 10) || e.date
 function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
   const [personal, save] = useLocal<Slot[]>('events', [])
   const [view, change] = useState('周')
   const fixed = host.live ? schoolSlots || [] : host.verified ? [...subjects(), ...exams] : []
   const todos: Slot[] = host.tasks
-    .filter((t) => !t.done)
+    .filter((t) => active(t) && !t.paused)
     .map((t) => ({
       title: t.title,
       id: t.id,
       date: pickDate(t),
-      time: t.deadline?.split('T')[1]?.slice(0, 5) || t.time || '',
+      time: (t.start || t.deadline)?.slice(11, 16) || t.time || '',
+      end: t.end?.slice(11, 16),
       kind: 3,
     }))
-  const all = [...fixed, ...personal, ...todos.filter((t) => t.time || !personal.some((p) => p.id === t.id))]
+  const arranged = new Set(host.tasks.filter((t) => t.start).map((t) => t.id))
+  const all = [
+    ...fixed,
+    ...personal.filter((p) => !arranged.has(p.id)),
+    ...todos.filter((t) => t.time || !personal.some((p) => p.id === t.id)),
+  ]
   const fromRoute = all.find((x) => x.id === host.id)
   const [focus, setDate] = useState(fromRoute?.date || day())
   const [chosen, select] = useState<Slot | undefined>(fromRoute)
@@ -108,7 +115,7 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
   const scroller = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     const grid = scroller.current
-    if (!grid || view === '月') return
+    if (!grid || view === '月' || view === '时间轴') return
     const early = all.filter((s) => s.time && s.date === focus && Number(s.time.slice(0, 2)) < 8)
     const firstHour = Math.min(8, ...early.map((s) => Number(s.time.slice(0, 2))))
     const start = grid.querySelector<HTMLElement>('[data-hour="' + firstHour + '"]')
@@ -139,7 +146,8 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
   }
   const overlaps = (s: Slot) => {
     const ts = at(s.date, 0) + Number(s.time.slice(0, 2)) * 3600000 + Number(s.time.slice(3, 5)) * 60000
-    return [...fixed, ...personal].some((x) => {
+    return all.some((x) => {
+      if (x.kind === 3 && !arranged.has(x.id)) return false
       if (!x.time) return false
       const start = new Date(x.date + 'T' + x.time).getTime()
       const end = x.end ? new Date(x.date + 'T' + x.end).getTime() : start + (x.kind === 2 ? 1 : 2) * 3600000
@@ -150,16 +158,24 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
     edit({ date, time, title: '', id: crypto.randomUUID(), kind: 2 })
     select(undefined)
   }
-  const drop = (id: string, date: string, hour: number) => {
-    const task = host.tasks.find((t) => t.id === id && !t.done)
+  const drop = async (id: string, date: string, hour: number) => {
+    const task = host.tasks.find((t) => t.id === id && active(t) && !t.paused)
     if (!task) return
     const item = { id: task.id, title: task.title, time: clock(hour), date, kind: 2 }
     if (overlaps(item)) return host.toast('该时段已有安排，请选择空闲时间')
-    save((prev) => [...prev.filter((x) => x.id !== task.id), item])
-    host.dirty('日程')
+    const start = date + 'T' + item.time
+    const end = hour === 23 ? move(date, 1) + 'T00:00' : date + 'T' + clock(hour + 1)
+    if (task.available && task.available > start) return host.toast('所选时段早于可做时间')
+    try {
+      await host.board.save([{ ...task, start, end }])
+      if (personal.some((x) => x.id === task.id)) save((prev) => prev.filter((x) => x.id !== task.id))
+    } catch {
+      return host.toast('无法安排时间，请检查本机存储并重试')
+    }
+    host.dirty('待办')
     host.toast('已安排 ' + date + ' ' + item.time + '，原待办截止时间不变')
     setQueue('')
-    toggle((v) => (v.includes('日程') ? v : [...v, '日程']))
+    toggle((v) => (v.includes('待办') ? v : [...v, '待办']))
   }
   const show = (s: Slot) => {
     if (s.kind === 3) return host.go('学习规划', '待办清单', s.id)
@@ -171,6 +187,8 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
     <button
       type="button"
       key={s.kind + s.id}
+      draggable={s.kind === 3}
+      onDragStart={(e) => e.dataTransfer.setData('text/plain', s.id)}
       title={s.title + ' ' + s.time}
       className={'pl-block kind' + s.kind}
       onClick={(e) => {
@@ -179,7 +197,14 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
       }}
     >
       <small>
-        {s.period ? s.period + ' 节' : s.time} {s.kind === 3 && s.time ? '截止' : kinds[s.kind]}
+        {s.period ? s.period + ' 节' : s.time}{' '}
+        {arranged.has(s.id)
+          ? s.end
+            ? '– ' + s.end
+            : '开始'
+          : s.kind === 3 && s.time
+            ? '截止'
+            : kinds[s.kind]}
       </small>
       <strong>{s.title}</strong>
       {view !== '月' && s.room && <small>{s.room}</small>}
@@ -208,7 +233,7 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
         </span>
         <div className="pl-line">
           <div className="pl-view">
-            {['日', '周', '月'].map((v) => (
+            {['日', '周', '月', '时间轴'].map((v) => (
               <button className={view === v ? 'on' : ''} key={v} onClick={() => change(v)}>
                 {v}
               </button>
@@ -264,7 +289,7 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
           </h4>
           <small>{queue ? '点击空白时段完成安排' : '拖动或点选，再选择时段'}</small>
           {todos
-            .filter((t) => !personal.some((p) => p.id === t.id))
+            .filter((t) => !arranged.has(t.id) && !personal.some((p) => p.id === t.id))
             .map((t) => (
               <button
                 key={t.id}
@@ -279,13 +304,56 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
             ))}
         </div>
         <section className="pl-gridwrap" ref={scroller}>
-          {view === '月' ? (
+          {view === '时间轴' ? (
+            <div className="pl-timeline">
+              <h3>{focus}</h3>
+              {[-1, ...range(24)].map((h) => (
+                <div
+                  key={h}
+                  className="pl-hour"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    if (h >= 0) drop(e.dataTransfer.getData('text/plain'), focus, h)
+                  }}
+                >
+                  <button
+                    onClick={() =>
+                      h < 0
+                        ? host.task('', undefined, focus)
+                        : queue
+                          ? drop(queue, focus, h)
+                          : create(focus, clock(h))
+                    }
+                  >
+                    {h < 0 ? '全天' : clock(h)}
+                  </button>
+                  {entries
+                    .filter((s) => s.date === focus && (s.time ? Number(s.time.slice(0, 2)) : -1) === h)
+                    .sort((a, b) => a.time.localeCompare(b.time))
+                    .map(block)}
+                </div>
+              ))}
+            </div>
+          ) : view === '月' ? (
             <div className="pl-month">
               {weekdays.map((d) => (
                 <b key={d}>周{d}</b>
               ))}
               {dates.map((d) => (
-                <div key={d} className={d === day() ? 'pl-today' : ''}>
+                <div
+                  key={d}
+                  className={d === day() ? 'pl-today' : ''}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    const id = e.dataTransfer.getData('text/plain')
+                    const task = host.tasks.find((t) => t.id === id)
+                    if (task?.start || task?.deadline)
+                      drop(id, d, Number((task.start || task.deadline)?.slice(11, 13)) || 9)
+                    else if (task) host.board.save([{ ...task, date: d }]).catch(() => host.toast('改期失败'))
+                  }}
+                >
                   <button
                     className={d.slice(0, 7) !== focus.slice(0, 7) ? 'pl-dim' : ''}
                     onClick={() => calendarDate(d)}
@@ -330,7 +398,7 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
                         s.kind < 2 &&
                         s.time &&
                         Number(s.time.slice(0, 2)) === time &&
-                        (!s.end || Number(s.end.slice(0, 2)) > time + (s.end.endsWith(':00') ? 1 : 0))
+                        (!s.end || Number(s.end.slice(0, 2)) > time + (s.end.endsWith(':00') ? 1 : 0)),
                     )
                   if (h >= 0 && busy(h - 1) && !here.length) return null
                   const span = busy(h) && !slots.some((s) => s.time && Number(s.time.slice(0, 2)) === h + 1)
@@ -473,16 +541,18 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
                               ? current.kind === 1
                                 ? current.id
                                 : undefined
-                              : exams.find((x) => x.title === current.title)?.id
+                              : exams.find((x) => x.title === current.title)?.id,
                           )
                         }
                       >
                         查看考试
                       </button>
                       <h4>相关待办</h4>
-                      {todos.some((t) => t.title.includes(current.title)) ? (
-                        todos
-                          .filter((t) => t.title.includes(current.title))
+                      {host.tasks.some(
+                        (t) => t.course === current.title || t.title.includes(current.title),
+                      ) ? (
+                        host.tasks
+                          .filter((t) => t.course === current.title || t.title.includes(current.title))
                           .map((t) => <p key={t.id}>{t.title}</p>)
                       ) : (
                         <small>尚未添加相关待办</small>
@@ -631,7 +701,7 @@ function Academics({ host, sub }: { host: Host; sub: string }) {
                       <b>{clean(grades[term][i])}</b>
                     </td>
                   </tr>
-                )
+                ),
             )}
           </tbody>
         </table>
@@ -772,7 +842,8 @@ type Session = {
   minutes: number
   end: number
   left: number
-  history: { date: string; minutes: number; id: number; partial?: boolean }[]
+  taskId?: string
+  history: { date: string; minutes: number; id: number; partial?: boolean; taskId?: string }[]
 }
 const init: Session = { minutes: 25, end: 0, left: 0, history: [] }
 function Timer({ host, mini = false }: { host: Host; mini?: boolean }) {
@@ -789,8 +860,13 @@ function Timer({ host, mini = false }: { host: Host; mini?: boolean }) {
     if (!mini || !end || now < end) return
     set((s) =>
       s.end === end
-        ? { ...s, end: 0, left: 0, history: [...s.history, { minutes, id: end, date: local(new Date(end)) }] }
-        : s
+        ? {
+            ...s,
+            end: 0,
+            left: 0,
+            history: [...s.history, { minutes, id: end, date: local(new Date(end)), taskId: s.taskId }],
+          }
+        : s,
     )
     host.toast('本轮专注结束，休息一下吧')
   }, [mini, end, now])
@@ -825,6 +901,23 @@ function Timer({ host, mini = false }: { host: Host; mini?: boolean }) {
   return (
     <div className="card pl-focus">
       <small>番茄专注 · {minutes} 分钟</small>
+      <p>
+        <select
+          aria-label="关联待办"
+          disabled={!!(end || left)}
+          value={session.taskId || ''}
+          onChange={(e) => set({ ...session, taskId: e.target.value })}
+        >
+          <option value="">自由专注</option>
+          {host.tasks
+            .filter((t) => active(t) && !waitFor(t, host.tasks))
+            .map((t) => (
+              <option value={t.id} key={t.id}>
+                {t.title}
+              </option>
+            ))}
+        </select>
+      </p>
       <div
         style={{
           background:
@@ -842,7 +935,10 @@ function Timer({ host, mini = false }: { host: Host; mini?: boolean }) {
               const actual = Math.floor((minutes * 60 - remaining) / 60)
               const history =
                 actual > 0
-                  ? [...session.history, { date: day(), id: Date.now(), minutes: actual, partial: true }]
+                  ? [
+                      ...session.history,
+                      { date: day(), id: Date.now(), minutes: actual, partial: true, taskId: session.taskId },
+                    ]
                   : session.history
               set({ ...session, end: 0, left: 0, history })
             }}
@@ -875,147 +971,13 @@ export function MiniTimer({ host }: { host: Host }) {
 }
 
 function Plans({ host, sub }: { host: Host; sub: string }) {
-  const [filter, setFilter] = useState('全部')
-  const [trash, bin] = useLocal<Task[]>('planner-trash', [])
   const [goals, save] = useLocal('planner-goals', host.live ? [] : [{ title: '期末高数复习', id: 'g1' }])
   const [title, input] = useState('')
   const [date, setDate] = useState(day())
   const [reviews, log] = useLocal<Record<string, string>>('planner-reflection', {})
   const [session] = useLocal<Session>('focus-session', init)
-  const [target, edit] = useState<Task>()
   const tasks = host.tasks
-  const update = (t: Task) => {
-    host.setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)))
-    host.dirty('待办')
-  }
-  if (sub === '待办清单') {
-    const removed = filter === '回收站'
-    const list = removed
-      ? trash
-      : tasks
-          .filter(
-            (t) =>
-              ({
-                全部: true,
-                今天: !t.done && t.date === day(),
-                未来: !t.done && t.date > day(),
-                逾期: !t.done && (t.deadline ? +new Date(t.deadline) < Date.now() : t.date < day()),
-                已完成: t.done,
-              })[filter]
-          )
-          .sort((a, b) => Number(b.id === host.id) - Number(a.id === host.id) || a.date.localeCompare(b.date))
-    return (
-      <>
-        <div className="pl-bar">
-          <div className="pl-view">
-            {['全部', '今天', '未来', '逾期', '已完成', '回收站'].map((f) => (
-              <button
-                className={f === filter ? 'on' : ''}
-                key={f}
-                onClick={() => {
-                  setFilter(f)
-                  edit(undefined)
-                }}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
-          <button className="btn primary" onClick={() => host.task('')}>
-            <Plus />
-            添加待办
-          </button>
-        </div>
-        <div className="card">
-          {list.map((t) => (
-            <div className="pl-row" key={t.id}>
-              {!removed && (
-                <input
-                  type="checkbox"
-                  aria-label={'完成 ' + t.title}
-                  checked={t.done}
-                  onChange={() => update({ ...t, done: !t.done })}
-                />
-              )}
-              {target?.id === t.id ? (
-                <form
-                  className="pl-edit"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    if (!target.title.trim()) return
-                    update(target)
-                    edit(undefined)
-                  }}
-                >
-                  <input
-                    aria-label="标题"
-                    value={target.title}
-                    required
-                    onChange={(e) => edit({ ...target, title: e.target.value })}
-                  />
-                  <label>
-                    计划日{' '}
-                    <input
-                      type="date"
-                      required
-                      value={target.date}
-                      onChange={(e) => edit({ ...target, date: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    截止时间{' '}
-                    <input
-                      type="datetime-local"
-                      value={target.deadline || ''}
-                      onChange={(e) => edit({ ...target, deadline: e.target.value })}
-                    />
-                  </label>
-                  <button className="btn primary">保存</button>
-                  <button type="button" className="btn" onClick={() => edit(undefined)}>
-                    取消
-                  </button>
-                </form>
-              ) : (
-                <>
-                  <button disabled={removed} className="pl-task" onClick={() => edit(t)}>
-                    {t.done ? <s>{t.title}</s> : t.title}
-                    <small>
-                      计划于 {t.date} {t.deadline && ' · 截止 ' + t.deadline.replace('T', ' ')}{' '}
-                      {t.source && ' · ' + t.source}
-                    </small>
-                  </button>
-                  {removed ? (
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        host.setTasks((v) => (v.some((x) => x.id === t.id) ? v : [...v, t]))
-                        bin((v) => v.filter((x) => x.id !== t.id))
-                        host.dirty('待办')
-                      }}
-                    >
-                      恢复
-                    </button>
-                  ) : (
-                    <button
-                      aria-label="删除待办"
-                      onClick={() => {
-                        bin((v) => [...v, t])
-                        host.setTasks((v) => v.filter((x) => x.id !== t.id))
-                        host.dirty('待办')
-                      }}
-                    >
-                      <Trash2 />
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          ))}
-          {!list.length && <p className="muted">这里还没有待办</p>}
-        </div>
-      </>
-    )
-  }
+  if (sub === '待办清单') return <TaskBoard key={host.id} host={host} goals={goals} />
   if (sub === '目标与规划')
     return (
       <>
@@ -1034,7 +996,7 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
           </button>
         </form>
         {goals.map((g) => {
-          const related = tasks.filter((t) => t.source === g.title)
+          const related = tasks.filter((t) => t.source === g.title || t.goal === g.title)
           return (
             <div className="card" key={g.id}>
               <div className="pl-bar">
@@ -1048,7 +1010,7 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
               </small>
               {related.map((t) => (
                 <label key={t.id} className="pl-row">
-                  <input type="checkbox" checked={t.done} onChange={() => update({ ...t, done: !t.done })} />
+                  <input type="checkbox" checked={t.done} onChange={() => completeTasks(host, [t])} />
                   {t.title}
                 </label>
               ))}
@@ -1087,7 +1049,7 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
   if (sub === '番茄专注') return <Timer host={host} />
   const days = range(7).map((i) => move(date, i - 6))
   const minutes = days.map((d) =>
-    session.history.filter((x) => x.date === d).reduce((a, b) => a + b.minutes, 0)
+    session.history.filter((x) => x.date === d).reduce((a, b) => a + b.minutes, 0),
   )
   return (
     <>
@@ -1106,8 +1068,22 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
           <strong>{minutes.reduce((a, b) => a + b, 0)}</strong>
         </article>
         <article className="card">
-          <small>计划日内已完成待办</small>
-          <strong>{tasks.filter((t) => t.done && days.includes(t.date)).length}</strong>
+          <small>已完成待办</small>
+          <strong>
+            {tasks.reduce(
+              (total, t) =>
+                total +
+                (t.history?.length
+                  ? t.history.filter((entry) => !entry.skip && days.includes(dateKey(new Date(entry.at))))
+                      .length
+                  : Number(
+                      t.done &&
+                        !t.abandoned &&
+                        days.includes(t.finished ? dateKey(new Date(t.finished)) : t.date),
+                    )),
+              0,
+            )}
+          </strong>
         </article>
         <article className="card">
           <small>复盘天数</small>

@@ -5,8 +5,8 @@
   padding: 34px;
   overflow: auto;
   background:
-    radial-gradient(ellipse at 15% 10%, #d7f3e5, transparent 57%),
-    radial-gradient(ellipse at 90% 90%, #e8f5fb, transparent 60%), #f7faf8;
+    radial-gradient(ellipse at 15% 10%, #d9f4f5, transparent 57%),
+    radial-gradient(ellipse at 90% 90%, #e8f5fb, transparent 60%), #f2fafb;
 }
 .login-card {
   width: min(946px, 100%);
@@ -25,9 +25,9 @@
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: linear-gradient(154deg, #f1fcf5 0%, #d5f3e7 58%, #badaea);
+  background: linear-gradient(154deg, #f2fafb 0%, #cceff0 58%, #85ced1);
   padding: 48px;
-  color: #1a5846;
+  color: #06485b;
 }
 .login-art .brand {
   width: auto;
@@ -42,11 +42,11 @@
   letter-spacing: 1px;
   line-height: 1.55;
   margin: 68px 0 17px;
-  color: #194f41;
+  color: #06485b;
 }
 .login-art p {
   font-size: 14px;
-  color: #396c5f;
+  color: #305d69;
 }
 .login-art .coast {
   height: 209px;
@@ -197,4 +197,22 @@
   .login-fields {
     padding: 26px;
   }
+}
+
+@media (prefers-color-scheme: dark) {
+  .app.access {
+    --ink: #e6f4f5;
+    --muted: #acc7cc;
+    --bg: #12262e;
+    --surface: #19333c;
+    --line: #38545b;
+    --green: #85ced1;
+    --tint: #164650;
+    --hover: #23434b;
+    color-scheme: dark;
+    background: var(--bg);
+  }
+  .access .login-card { border-color: var(--line); }
+  .access .login-art { background: linear-gradient(150deg, #15343f, #164650); }
+  .access .login-art :is(h1,p,.brand) { color: var(--ink); }
 }

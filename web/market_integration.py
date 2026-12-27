@@ -3,7 +3,7 @@ import secrets
 from playwright.sync_api import sync_playwright, expect
 from live_smoke import base, sql
 
-assert base == 'http://127.0.0.1:18778'
+assert base in ('http://127.0.0.1:18778', 'http://127.0.0.1:30778')
 assert sql('SELECT current_database()') == 'aihelper_test'
 
 def register(browser,name):

@@ -13,10 +13,10 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import javax.net.ssl.*
 
-internal fun campusBase(endpoint: String): String {
+internal fun campusBase(endpoint: String, student: Boolean = false): String {
     val uri = URI.create("https://$endpoint")
     require(uri.host != null && uri.port in 1..65535 && "${uri.host}:${uri.port}" == endpoint)
-    return "https://$endpoint/api/v1/"
+    return "https://$endpoint" + if (student) "/student/api/v1/" else "/api/v1/"
 }
 
 // 保留 AndroidKeyStore 私钥句柄。只把电脑签发的公钥证书交给 TLS。
@@ -39,9 +39,9 @@ internal class DeviceIdentity(private val key: PrivateKey, private val cert: X50
     override fun chooseServerAlias(type: String, issuers: Array<out Principal>?, socket: Socket?) = null
 }
 
-internal class CampusTransport(endpoint: String, authority: X509Certificate, identity: DeviceIdentity?) {
+internal class CampusTransport(endpoint: String, authority: X509Certificate, identity: DeviceIdentity?, student: Boolean = false) {
     val cacheScope = readOwner("endpoint", endpoint)
-    private val base = campusBase(endpoint)
+    private val base = campusBase(endpoint, student)
     private val tls: SSLSocketFactory
     init {
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
@@ -75,6 +75,10 @@ internal class CampusTransport(endpoint: String, authority: X509Certificate, ide
         }
 
         private fun create(app: Application): CampusTransport {
+            if (BuildConfig.STUDENT_API) {
+                val endpoint = app.assets.open("endpoint.txt").bufferedReader().use { it.readText().trim() }
+                return CampusTransport(endpoint, app.assets.open("ca.pem").certificate(), null, student = true)
+            }
             if (!BuildConfig.PAIRED_API) {
                 val host = app.assets.open("host.txt").bufferedReader().use { it.readText().trim() }
                 return CampusTransport("$host:${BuildConfig.API_PORT}", app.assets.open("server.pem").certificate(), null)

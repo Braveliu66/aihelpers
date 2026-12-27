@@ -32,11 +32,14 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal fun startAsGuest(student: Boolean, hasAccount: Boolean) = student && !hasAccount
+
 @Composable
 fun CampusScreen(model: CampusModel) {
-    var guest by rememberSaveable { mutableStateOf(false) }
+    var guestEntry by rememberSaveable { mutableStateOf(BuildConfig.STUDENT_API) }
+    val guest = startAsGuest(guestEntry, model.account != null)
     if (enteredCampus(model.account != null, model.preview, guest)) {
-        CampusTabs(model, guest) { model.closeJournal(); guest = false }
+        CampusTabs(model, guest) { model.closeJournal(); guestEntry = false }
         if (model.academic && model.stage in listOf("choose", "selected", "code")) {
             AlertDialog(
                 onDismissRequest = model::leaveSchool,
@@ -63,7 +66,7 @@ fun CampusScreen(model: CampusModel) {
                     Row(Modifier.align(Alignment.CenterStart).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Image(painterResource(R.drawable.wenxiaodong), null, Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)))
                         Text("问小懂", Modifier.padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 26.sp,
-                            color = Color(0xFF103C36))
+                            color = Color(0xFF0E2731))
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -71,7 +74,7 @@ fun CampusScreen(model: CampusModel) {
             Column(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(22.dp))
                 .animateContentSize().padding(16.dp)) {
                 if (model.stage.isNotEmpty()) SchoolChallenge(model)
-                else LoginForm(model) { guest = true }
+                else LoginForm(model) { guestEntry = true }
             }
         }
     }
@@ -80,6 +83,7 @@ fun CampusScreen(model: CampusModel) {
 @Composable
 private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     var school by rememberSaveable { mutableStateOf(true) }
+    var consent by remember { mutableStateOf(false) }
     var register by rememberSaveable { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -106,25 +110,30 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     }
     fun submit() {
         if (model.busy) return
+        if (school && BuildConfig.STUDENT_API && !consent) {
+            model.error = "请先阅读并确认教务登录和同步说明。"
+            return
+        }
         focus.clearFocus()
         show = false
         model.error = if (school) {
             if (!name.trim().matches(Regex("[0-9]{4,32}")) || password.isBlank()) "请填写学号和教务密码。" else null
         } else accountError(name, password, if (register) confirmation else null)
         if (model.error != null) return
-        if (!BuildConfig.PAIRED_API && Build.VERSION.SDK_INT >= 37 &&
+        if (!BuildConfig.PAIRED_API && !BuildConfig.STUDENT_API && Build.VERSION.SDK_INT >= 37 &&
             context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
         ) permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         else if (school) model.schoolLogin(name, password) else model.enter(name, password, register)
     }
     Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, shape).padding(4.dp)) {
-        for ((key, title) in listOf(false to "账号登录", true to "教务处登录")) {
+        for ((key, title) in listOf(true to "教务处登录", false to "账号登录")) {
             val active = school == key
             Surface(
                 onClick = {
                     if (!active && !model.busy) {
                         focus.clearFocus()
                         school = key
+                        consent = false
                         register = false
                         name = ""; password = ""; confirmation = ""; show = false
                         model.error = null
@@ -183,6 +192,13 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     }
     if (school) Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。AI 读取需另行授权。账号和密码在手机加密保存，退出即删除。",
         Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    if (school && BuildConfig.STUDENT_API) {
+        Text("学生自建测试服务，非学校官方应用。学号、密码及验证码通过加密连接交给开发者的个人服务器代为登录。服务器会保存校方会话与同步资料，退出手机不会删除服务器上的资料。请仅使用本人账号。", Modifier.padding(top = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(consent, { consent = it; model.error = null }, enabled = !model.busy)
+            Text("我同意代为登录并同步以上资料")
+        }
+    }
     Spacer(Modifier.height(14.dp))
     Button(onClick = ::submit, enabled = !model.busy, shape = shape,
         modifier = Modifier.fillMaxWidth().mintPress().heightIn(min = 52.dp)) {

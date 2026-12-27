@@ -68,6 +68,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     var initialArticle by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     var initialMessage by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     val live = model.live?.takeUnless { guest }
+    ObserveTaskSync(journal, live)
     val friend = live?.let {
         ObserveLiveConnection(it)
         MarketNotices(model, it.owner, site == "market")
@@ -137,6 +138,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         else -> "课表尚未加载"
     }
     fun openSchedule() {
+        if (guest && BuildConfig.STUDENT_API) return leaveGuest()
         if (week != null) schedule = true else dialog = "课程表"
     }
     fun openFunction(destination: String) {
@@ -145,6 +147,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         initialArticle = destination.substringAfter(':', "").takeIf { it.isNotBlank() }
         initialMessage = null
         dialog = ""
+        if (guest && BuildConfig.STUDENT_API && name in listOf("考试安排", "空闲教室", "查成绩", "教务个人数据", "校园资讯", "校招信息")) return leaveGuest()
         when (name) {
             "课程表" -> openSchedule()
             "数据统计" -> site = "statistics"
@@ -274,7 +277,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             return@Box
         }
         if (site == "tasks") {
-            key(owner) { TaskScreen(journal) { site = "" } }
+            key(owner) { TaskScreen(journal, model.takeIf { academic }) { site = "" } }
             return@Box
         }
         if (site == "market" && reader != null && !model.preview) {
@@ -324,6 +327,11 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     .padding(horizontal = 18.dp).padding(top = topGap + 42.dp * (fontScale - 1f),
                         bottom = 106.dp * fontScale), verticalArrangement = Arrangement.spacedBy(if (tab == 1) 9.dp else 13.dp)) {
                     if (model.busy && !model.restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (guest && BuildConfig.STUDENT_API) {
+                        FilledTonalButton(onClick = leaveGuest, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+                            Text("教务处登录 · 无需注册")
+                        }
+                    }
                     if (academic && (tab != 0 || !model.localAcademics || model.collecting != null)) SyncStatus(model)
                     if (!guest && model.error != null) Panel {
                         Text(model.error.orEmpty(), color = colors.error)

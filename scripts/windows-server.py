@@ -101,6 +101,14 @@ def start_api(data):
     main = (local / "campus-v2/database-password").read_text().strip()
     relay = (local / "market-relay/app-password").read_text().strip()
     env = {k: v for k, v in os.environ.items() if not k.startswith("YOUPU_")}
+    # The API refuses task sync without this key. Never rotate it at startup.
+    task_key = STATE / "task-key"
+    if task_key.is_file():
+        secret = task_key.read_text(encoding="ascii").strip()
+        if len(secret) == 64 and all(c in "0123456789abcdefABCDEF" for c in secret):
+            env["YOUPU_TASK_KEY"] = secret
+        else:
+            logging.error("Invalid task-key, task sync unavailable")
     if STUDENTS.is_file():
         env["YOUPU_STUDENT_ACCESS"] = "1"
     if (STATE / "cache.enabled").is_file():

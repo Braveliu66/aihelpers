@@ -129,6 +129,8 @@ async function proxy(req, res) {
       'experiences',
       'shares',
       'friendship',
+      'tasks',
+      'live',
     ].includes(route.split('/')[1])
   )
     return res.writeHead(404).end()
@@ -188,6 +190,29 @@ async function proxy(req, res) {
   if (route === '/me/local' && method === 'GET') {
     if (!active.account) return reply(403, {})
     return reply(200, { account: active.account, username: '同学', localOnly: true })
+  }
+  if (route.split('/')[1] === 'live') {
+    if (method !== 'GET' || path !== '/live' || !active?.account) return reply(403, {})
+    const stream = https.get({
+      hostname, port: apiPort || 443, path: '/student/api/v1/live', agent,
+      headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + active.token },
+    }, upstream => {
+      if (upstream.statusCode !== 200) {
+        upstream.resume()
+        return reply(upstream.statusCode || 502, {})
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
+      upstream.on('data', chunk => {
+        if (sessions.get(id) !== active || active.until < Date.now()) return res.end()
+        if (!res.write(chunk)) upstream.pause()
+      })
+      res.on('drain', () => upstream.resume())
+      upstream.on('end', () => res.end())
+      upstream.on('error', () => res.destroy())
+    })
+    stream.on('error', () => res.headersSent ? res.destroy() : reply(502, {}))
+    res.on('close', () => stream.destroy())
+    return
   }
   if (route === '/auth/logout') {
     const response = await revoke(id, active)

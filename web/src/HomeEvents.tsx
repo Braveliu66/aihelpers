@@ -5,7 +5,8 @@ import { request, useQuery } from './client'
 import { countdown, obj, parseExams, parseWeeks, text, today, type SchoolRecord, type Snapshot } from './academicData'
 import { HomeTile } from './HomePlacement'
 import { Sheet } from './Discussion'
-import frog from '../../Android/app/src/main/res/drawable-nodpi/frog.png'
+import { FrogAvatar } from './FrogAvatar'
+import { FrogEditor, useFrogLook } from './FrogEditor'
 
 type Change = { version: string; changed: number }
 type History = Record<string, Change>
@@ -138,6 +139,7 @@ export function HomeEventProvider({host,active,children}: {host:Host; active:boo
 
 export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
   const {items,preview} = useContext(Events)
+  const [look, saveLook] = useFrogLook()
   const [reading, read] = useState('')
   const detail = items.find(x => x.id === reading)
   const [hidden, hide] = useLocal<string[]>('event-hidden',[])
@@ -181,8 +183,9 @@ export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
     </section></HomeTile>}
     <HomeTile name="奶蛙助手"><div className="wx-assistant">
       <button className="ask-tile" onClick={() => advice ? read(advice.id) : h.panel('奶蛙')}>
-        <img src={frog} alt=""/>{advice ? '奶蛙建议' : '问问奶蛙'}{advice ? <ChevronRight size={16}/> : <Send size={16}/>}
+        <FrogAvatar look={look} size={40} animate={false} />{advice ? '奶蛙建议' : '问问奶蛙'}{advice ? <ChevronRight size={16}/> : <Send size={16}/>}
       </button>
+      <FrogEditor compact look={look} save={saveLook} />
       <button className="ghost" aria-label="管理奶蛙建议" onClick={() => manage(true)}>···</button>
       {advice && <div>
         <button className="advice-preview" onClick={() => read(advice.id)}>

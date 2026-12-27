@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef, useCallback, type ReactNode } from 'react'
+import { useTaskBoard } from './taskStore'
 import { isLive } from './shared'
 import { useQuery, type Identity, type LiveHost, clearResponses } from './client'
 import { Access, useSchoolRefresh } from './Access'
@@ -135,7 +136,12 @@ function App({ user }: { user?: Identity }) {
         : '离线'
     : simulated.state
   const dirty = isLive ? () => {} : simulated.dirty
-  const [tasks, setTasks] = useLocal<Task[]>('tasks', !isLive && account === '1' ? base : [])
+  const board = useTaskBoard(account, online, !isLive && account === '1' ? base : [], notify)
+  const tasks = board.all.filter(t => !t.removed && !t.kind && !t.purged)
+  const setTasks: Host['setTasks'] = (change) => {
+    const list = typeof change === 'function' ? change(tasks) : change
+    void board.save(list.filter(t => !tasks.includes(t))).catch(e => notify(e.message))
+  }
   const [stars, fav] = useLocal<LinkItem[]>('stars', [])
   const [, recent] = useLocal<LinkItem[]>('history', [])
   const [, quote] = useLocal('assistant-quote', '')
@@ -281,6 +287,7 @@ function App({ user }: { user?: Identity }) {
       if (page === '奶蛙助手') go('奶蛙助手', '新对话')
       else show('奶蛙')
     },
+    board,
     tasks,
     setTasks,
     task: (title, source, date) => {
@@ -382,7 +389,7 @@ function App({ user }: { user?: Identity }) {
                   {i === 9 && (
                     <div className="demo">
                       <Laptop size={15} />
-                      <span>{user ? '学习记录仅存此电脑' : '本地演示 · 虚构数据'}</span>
+                      <span>{user ? (board.status.enabled ? '待办已开启同步' : '学习记录仅存此电脑') : '本地演示 · 虚构数据'}</span>
                     </div>
                   )}
                   <button
@@ -474,10 +481,15 @@ function App({ user }: { user?: Identity }) {
               draft && (
                 <form
                   className="new-task"
-                  onSubmit={(e) => {
+                  onSubmit={async (e) => {
                     e.preventDefault()
                     if (!draft.title.trim()) return
-                    setTasks((list) => [{ ...draft, title: draft.title.trim() }, ...list])
+                    try {
+                      await board.save([{ ...draft, title: draft.title.trim() }])
+                    } catch (error) {
+                      notify(error instanceof Error ? error.message : '保存失败')
+                      return
+                    }
                     dirty('待办')
                     notify('已添加到待办清单')
                     close()
@@ -515,7 +527,7 @@ function App({ user }: { user?: Identity }) {
                     <button className="btn" type="button" onClick={close}>
                       取消
                     </button>
-                    <button className="btn primary" disabled={!draft.title.trim()}>
+                    <button className="btn primary" disabled={!board.ready || !draft.title.trim()}>
                       确认添加
                     </button>
                   </footer>

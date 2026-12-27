@@ -10,6 +10,11 @@ import java.time.LocalDate
 // 随 CampusModel 保留编辑中内容，切换身份释放连接与草稿。
 internal class JournalSession(context: Context, val owner: String, private val signedIn: () -> Boolean) {
     private val db = JournalStore(context, owner)
+    val taskSync by lazy { TaskSync(context.applicationContext as android.app.Application, this) }
+    fun syncedTasks() { version++ }
+    fun syncSettings(enabled: Boolean, files: Boolean) {
+        scope.launch { taskSync.configure(enabled, files) }
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @OptIn(ExperimentalCoroutinesApi::class)
     private val worker = Dispatchers.IO.limitedParallelism(1)

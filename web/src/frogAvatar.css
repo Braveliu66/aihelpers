@@ -1,0 +1,100 @@
+.frog-avatar {
+  display: inline-flex;
+  flex: none;
+  padding: 0;
+  border-radius: 50%;
+  vertical-align: middle;
+  user-select: none;
+}
+
+span.frog-avatar,
+.frog-avatar > svg {
+  pointer-events: none;
+}
+
+.frog-avatar > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: visible;
+}
+
+button.frog-avatar:active {
+  background: var(--tint);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .frog-avatar[data-gesture] .frog-gesture,
+  .frog-avatar[data-gesture] .frog-breath {
+    transform-origin: 120px 212px;
+  }
+
+  .frog-avatar[data-gesture] .frog-breath {
+    animation: frog-breathe 3.6s ease-in-out infinite;
+  }
+
+  .frog-avatar[data-gesture] [data-part='leftEye'],
+  .frog-avatar[data-gesture] [data-part='rightEye'] {
+    animation: frog-blink 6.2s ease-in-out infinite;
+    transform-origin: 78px 82px;
+  }
+
+  .frog-avatar[data-gesture] [data-part='rightEye'] {
+    transform-origin: 162px 82px;
+  }
+
+  .frog-avatar[data-gesture='1'] .frog-gesture {
+    animation: frog-hop 620ms ease-in-out;
+  }
+
+  .frog-avatar[data-gesture='1'] [data-part='shadow'] {
+    transform-origin: center;
+    transform-box: fill-box;
+    animation: frog-shadow 620ms ease-in-out;
+  }
+
+  .frog-avatar[data-gesture='2'] [data-part='hand'] {
+    transform-origin: 77px 160px;
+    animation: frog-wave 940ms ease-in-out;
+  }
+
+  .frog-avatar[data-gesture='3'] .frog-gesture {
+    animation: frog-sway 830ms ease-in-out;
+  }
+}
+
+@keyframes frog-breathe {
+  50% { transform: scale(1.006, 1.02); }
+}
+
+@keyframes frog-blink {
+  0%, 28%, 31%, 79%, 82%, 84%, 87%, 100% { transform: scaleY(1); }
+  29.5%, 80.5%, 85.5% { transform: scaleY(0.07); }
+}
+
+@keyframes frog-hop {
+  0%, 100% { transform: none; }
+  17% { transform: scale(1.05, 0.92); animation-timing-function: ease-out; }
+  45% { transform: translateY(-24px) rotate(-4deg); animation-timing-function: ease-in; }
+  73% { transform: scale(1.044, 0.93); }
+  87% { transform: scale(0.994, 1.012); }
+}
+
+@keyframes frog-shadow {
+  17%, 73% { opacity: 1; transform: none; }
+  45% { opacity: 0.55; transform: scaleX(0.74); }
+}
+
+@keyframes frog-wave {
+  0%, 100% { transform: none; }
+  22%, 51%, 80% { transform: rotate(67deg); }
+  36%, 65% { transform: rotate(36deg); }
+}
+
+@keyframes frog-sway {
+  0%, 100% { transform: none; }
+  21% { transform: rotate(-7deg); }
+  51% { transform: rotate(6deg); }
+  79% { transform: rotate(-3deg); }
+}

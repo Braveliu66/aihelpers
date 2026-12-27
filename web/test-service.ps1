@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # 从当前检出的提交构建学生服务，所有证书、配置和数据只属于本次测试。
-param([switch]$HealthOnly, [switch]$MarketChat, [switch]$WorkingTree)
+param([switch]$HealthOnly, [switch]$MarketChat, [switch]$WorkingTree, [switch]$AlternatePorts)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -38,7 +38,9 @@ function Wait-Endpoint([Diagnostics.Process]$Process, [int]$Port) {
     throw "No listener on test port $Port"
 }
 
-foreach ($port in 18769, 18778, 18779) { Assert-LoopbackFree $port }
+$gatewayPort = if ($AlternatePorts) { 30778 } else { 18778 }
+$apiPort = $gatewayPort + 1
+foreach ($port in 18769, $gatewayPort, $apiPort) { Assert-LoopbackFree $port }
 if (!$HealthOnly -and !(Test-Path "$PSScriptRoot/live_smoke.py")) { throw 'Missing web/live_smoke.py' }
 New-Item -Type Directory -Path $work | Out-Null
 Push-Location $PSScriptRoot
@@ -56,7 +58,7 @@ try {
     $paired = Join-Path $work 'server/crates/demo/src/paired.rs'
     $source = Get-Content -LiteralPath $paired -Raw -Encoding utf8
     if (!$source.Contains('(host, 18772)')) { throw 'Unexpected student server address' }
-    Set-Content -LiteralPath $paired -Encoding utf8 -NoNewline -Value $source.Replace('(host, 18772)', '(host, 18779)')
+    Set-Content -LiteralPath $paired -Encoding utf8 -NoNewline -Value $source.Replace('(host, 18772)', "(host, $apiPort)")
 
     # 复用依赖编译缓存，但只从本次临时目录运行程序。
     $target = Join-Path $root 'server/target'
@@ -64,7 +66,7 @@ try {
     Copy-Item -LiteralPath "$target/debug/youpu-demo.exe" -Destination "$work/test-api.exe"
     Push-Location $work
     try {
-        python -X utf8 -c "from scripts.pair import provision,new_key,Path; provision(Path('public'),'127.0.0.1:18779',new_key().public_key())"
+        python -X utf8 -c "from scripts.pair import provision,new_key,Path; provision(Path('public'),'127.0.0.1:$apiPort',new_key().public_key())"
         New-Item -ItemType Directory -Path '.local/demo-usb/public' | Out-Null
         Copy-Item -LiteralPath public/key.pem -Destination .local/demo-usb/key.pem
         Copy-Item -LiteralPath public/server.pem -Destination .local/demo-usb/public/server.pem
@@ -83,6 +85,7 @@ try {
         YOUPU_USB = '1'; YOUPU_CONTAINER = '0'; YOUPU_STUDENT_ACCESS = '1'; YOUPU_PUBLIC_DIR = $profilePath
         YOUPU_CAMPUS_WORKER = '0'; YOUPU_ACADEMIC_WORKER = '0'; YOUPU_SCHOOL_PROBE = '0'
         YOUPU_REDIS_URL = ''
+        YOUPU_TASK_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
         YOUPU_MARKET_RELAYS = '{}'; YOUPU_PORTRAIT_URL = ''; YOUPU_PORTRAIT_KEY = ''
     }
     $gatewayRoot = $PSScriptRoot
@@ -95,7 +98,7 @@ try {
         Copy-Item -LiteralPath "$PSScriptRoot/.vite/chat" -Destination "$work/student" -Recurse
     }
     $backend = Start-Process -FilePath "$work/test-api.exe" -WorkingDirectory $work -Environment $serverEnv -WindowStyle Hidden -PassThru -RedirectStandardError "$work/backend.err" -RedirectStandardOutput "$work/backend.log"
-    try { Wait-Endpoint $backend 18779 } catch {
+    try { Wait-Endpoint $backend $apiPort } catch {
         $err = Get-Content -Raw -LiteralPath "$work/backend.err"
         if ($err -match '(invalid YOUPU_MARKET_\w+|a distinct relay database is required per school|[Pp]assword authentication failed|[Pp]ermission denied|[Aa]ddress already in use|[Mm]igration failed)') {
             Write-Warning $Matches[1]
@@ -107,14 +110,17 @@ try {
     if ($state -ne 'aihelper_test|0|0') { throw 'Expected isolated database with disabled sources' }
     $env:STUDENT_PUBLIC_DIR = $profilePath
     $env:STUDENT_TEST = '1'
-    $env:STUDENT_PORT = '18778'
-    python -X utf8 -c "import ssl,http.client,os,json; ctx=ssl.create_default_context(cafile=os.path.join(os.environ['STUDENT_PUBLIC_DIR'],'ca.pem')); c=http.client.HTTPSConnection('127.0.0.1',18779,timeout=5,context=ctx); c.request('GET','/student/api/v1/health'); r=c.getresponse(); assert r.status==200 and json.load(r)['ok']"
+    $env:STUDENT_PORT = [string]$gatewayPort
+    python -X utf8 -c "import ssl,http.client,os,json; ctx=ssl.create_default_context(cafile=os.path.join(os.environ['STUDENT_PUBLIC_DIR'],'ca.pem')); c=http.client.HTTPSConnection('127.0.0.1',$apiPort,timeout=5,context=ctx); c.request('GET','/student/api/v1/health'); r=c.getresponse(); assert r.status==200 and json.load(r)['ok']"
     $gateway = Start-Process -FilePath node -ArgumentList 'serve.mjs' -WorkingDirectory $gatewayRoot -WindowStyle Hidden -PassThru -RedirectStandardError "$work/node.err" -RedirectStandardOutput "$work/node.log"
-    Wait-Endpoint $gateway 18778
-    $health = Invoke-RestMethod -Uri 'http://127.0.0.1:18778/student/api/v1/health' -Headers @{'X-Student-Web'='1'} -NoProxy -TimeoutSec 10
+    Wait-Endpoint $gateway $gatewayPort
+    $health = Invoke-RestMethod -Uri "http://127.0.0.1:$gatewayPort/student/api/v1/health" -Headers @{'X-Student-Web'='1'} -NoProxy -TimeoutSec 10
     if (!$health.ok) { throw 'Student gateway health failed' }
     Write-Output 'Isolated student API and local gateway ready. TLS verified, sources disabled.'
-    if (!$HealthOnly) { python -X utf8 live_smoke.py }
+    if (!$HealthOnly) {
+        python -X utf8 live_smoke.py
+        python -X utf8 tasks_smoke.py
+    }
     if ($MarketChat) { python -X utf8 market_integration.py }
 } finally {
     foreach ($process in $gateway, $backend) {

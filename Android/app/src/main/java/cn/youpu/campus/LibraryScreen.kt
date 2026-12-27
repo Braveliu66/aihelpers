@@ -371,7 +371,7 @@ private fun LibraryBooks() {
                 drawCircle(Color.White, 1.8f, Offset(x + 8f, 63f))
             }
             book(31f, 25f, Color(0xFF438DC2))
-            book(49f, 16f, Color(0xFF15866D))
+            book(49f, 16f, Color(0xFF127689))
             rotate(-18f, Offset(85f, 71f)) { book(83f, 27f, Color(0xFFE69D47)) }
             drawLine(colors.primary, Offset(19f, 73f), Offset(109f, 73f), 2f, StrokeCap.Round)
         }

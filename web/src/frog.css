@@ -1,0 +1,211 @@
+.frog-open {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--green);
+  border-radius: 10px;
+  min-height: 32px;
+  min-width: 32px;
+  white-space: nowrap;
+}
+.frog-open:hover,
+.frog-closet header button:hover,
+.frog-closet footer button:first-child:hover {
+  background: var(--hover);
+}
+.na-head > .frog-open {
+  margin-left: auto;
+}
+dialog.frog-closet {
+  width: min(680px, 94vw);
+  max-height: min(92dvh, 680px);
+  padding: 0;
+  border-radius: 22px;
+  overflow: hidden;
+}
+.frog-closet[open] {
+  display: flex;
+  flex-direction: column;
+}
+.frog-closet header,
+.frog-closet footer,
+.frog-closet footer button,
+.frog-closet header button,
+.frog-preview > button:last-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.frog-closet header,
+.frog-closet footer {
+  flex: none;
+  padding: 16px 22px;
+  background: var(--surface);
+}
+.frog-closet header {
+  justify-content: space-between;
+}
+.frog-closet h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.frog-closet header button,
+.frog-closet footer button:first-child {
+  padding: 8px;
+  border-radius: 10px;
+  color: var(--muted);
+}
+.frog-body {
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: 210px 1fr;
+  gap: 24px;
+  padding: 0 22px 16px;
+  overscroll-behavior: contain;
+}
+.frog-preview {
+  border-radius: 18px;
+  background: linear-gradient(170deg, var(--tint), var(--bg));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+}
+.frog-preview > button:last-child {
+  justify-content: center;
+  padding: 9px 16px;
+  color: var(--green);
+  background: var(--surface);
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  font-weight: 500;
+}
+.frog-preview > button:last-child:hover {
+  border-color: var(--green);
+}
+.frog-closet small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: normal;
+}
+.frog-options {
+  display: grid;
+  gap: 16px;
+  padding: 4px 0;
+}
+.frog-options fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.frog-options legend {
+  padding: 0;
+  margin-bottom: 7px;
+  font-weight: 600;
+}
+.frog-options legend small {
+  margin-left: 10px;
+}
+.frog-options-row,
+.frog-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.frog-options-row button {
+  flex: 1 0 auto;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.frog-options-row button:hover,
+.frog-options-row button[aria-pressed='true'] {
+  color: var(--green);
+  background: var(--tint);
+}
+.frog-options-row button[aria-pressed='true'] {
+  border-color: var(--green);
+  font-weight: 600;
+}
+.frog-swatches button {
+  padding: 3px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+.frog-swatches button:hover {
+  border-color: var(--line);
+}
+.frog-swatches button[aria-pressed='true'] {
+  border-color: var(--green);
+}
+.frog-swatches span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: #0e2731;
+  border-radius: 50%;
+}
+.frog-closet footer {
+  border-top: 1px solid var(--line);
+}
+.frog-closet footer button:first-child {
+  margin-right: auto;
+}
+.frog-closet [role='alert'] {
+  padding: 8px 18px;
+  color: var(--ink);
+  background: var(--tint);
+}
+@media (max-width: 660px) {
+  .frog-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding-inline: 16px;
+  }
+  .frog-closet header,
+  .frog-closet footer {
+    padding: 10px 14px;
+  }
+  .frog-preview {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 4px 10px;
+    gap: 6px;
+    justify-items: center;
+  }
+  .frog-preview > :first-child {
+    grid-row: span 2;
+  }
+  .frog-preview small {
+    align-self: end;
+    text-align: center;
+  }
+  .frog-preview > button:last-child {
+    align-self: start;
+    padding: 7px 10px;
+  }
+  .frog-closet footer button {
+    padding-inline: 9px;
+    font-size: 13px;
+  }
+  .frog-swatches {
+    gap: 2px;
+  }
+}
+@media (max-width: 375px) {
+  .frog-preview {
+    display: flex;
+    padding-bottom: 12px;
+  }
+  .frog-preview > button:last-child,
+  .frog-preview small {
+    align-self: center;
+  }
+}

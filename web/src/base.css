@@ -10,14 +10,15 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 .app {
-  --ink: #1b302c;
-  --muted: #6e807c;
-  --bg: #f6f9f8;
+  --aqua: #85ced1;
+  --ink: #0e2731;
+  --muted: #506d75;
+  --bg: #f2fafb;
   --surface: #fff;
-  --line: #e4ebe8;
-  --green: #206b54;
-  --tint: #e3f3eb;
-  --hover: #f0f6f3;
+  --line: #d7e8ea;
+  --green: #005e70;
+  --tint: #d9f4f5;
+  --hover: #eaf7f8;
   --left: 216px;
   --top: clamp(60px, 7vh, 70px);
   --shadow: 0 2px 6px rgba(40, 78, 63, 0.025);
@@ -28,26 +29,26 @@ body {
 }
 .app[data-theme='深色'] {
   color-scheme: dark;
-  --ink: #e0eee8;
-  --muted: #a4bab2;
-  --bg: #14201d;
-  --surface: #1c2b27;
-  --line: #324740;
-  --green: #86d7b4;
-  --tint: #23463a;
-  --hover: #293d35;
+  --ink: #e6f4f5;
+  --muted: #acc7cc;
+  --bg: #12262e;
+  --surface: #19333c;
+  --line: #38545b;
+  --green: #85ced1;
+  --tint: #164650;
+  --hover: #23434b;
 }
 @media (prefers-color-scheme: dark) {
   .app[data-theme='跟随系统'] {
     color-scheme: dark;
-    --ink: #e0eee8;
-    --muted: #a4bab2;
-    --bg: #14201d;
-    --surface: #1c2b27;
-    --line: #324740;
-    --green: #86d7b4;
-    --tint: #23463a;
-    --hover: #293d35;
+    --ink: #e6f4f5;
+    --muted: #acc7cc;
+    --bg: #12262e;
+    --surface: #19333c;
+    --line: #38545b;
+    --green: #85ced1;
+    --tint: #164650;
+    --hover: #23434b;
   }
 }
 button,
@@ -74,7 +75,7 @@ button:disabled {
 button:focus-visible,
 a:focus-visible,
 :focus-visible {
-  outline: 2px solid #5ba994;
+  outline: 2px solid #277f8c;
   outline-offset: 2px;
 }
 input,
@@ -107,7 +108,7 @@ input[type='checkbox'][role='switch'] {
   margin: 0;
   appearance: none;
   padding: 2px;
-  background: #aab6b3;
+  background: #a3bcc1;
   border: 0;
   border-radius: 20px;
   transition: background 0.2s;
@@ -125,7 +126,7 @@ input[role='switch']:checked:before {
   transform: translateX(15px);
 }
 input[type='checkbox'][role='switch']:checked {
-  background: #368469;
+  background: #187987;
 }
 a {
   color: var(--green);
@@ -212,11 +213,11 @@ h4 {
 }
 .btn.primary {
   color: white;
-  background: #267258;
-  border-color: #267258;
+  background: #005e70;
+  border-color: #005e70;
 }
 .btn.primary:hover:not(:disabled) {
-  background: #185740;
+  background: #06485b;
   color: white;
 }
 .btn:hover:not(:disabled),
@@ -331,7 +332,7 @@ h4 {
   font-size: 13px;
 }
 .search:hover {
-  border-color: #93bba8;
+  border-color: #85ced1;
 }
 .search span,
 .headline span,
@@ -365,8 +366,8 @@ kbd {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  color: #266950;
-  background: #cff0de;
+  color: #06485b;
+  background: #d9f4f5;
   font-size: 15px;
   font-weight: 600;
 }
@@ -465,16 +466,16 @@ main {
   display: flex;
   align-items: center;
   padding: 0 30px;
-  background: linear-gradient(106deg, #dff4e9 7%, #e1f5ef 44%, #c6ebf1);
-  color: #346956;
+  background: linear-gradient(106deg, #e8f9fa 7%, #d9f4f5 44%, #85ced1);
+  color: #305d69;
   font-size: 13px;
 }
 .welcome > div {
   position: relative;
-  text-shadow: 0 1px 5px #e4f6ef;
+  text-shadow: 0 1px 5px #eaf7f8;
 }
 .welcome h1 {
-  color: #134e40;
+  color: #06485b;
   font-size: clamp(22px, 2.7vh, 27px);
   letter-spacing: 0.6px;
   margin-bottom: 7px;
@@ -483,7 +484,7 @@ main {
   display: inline-block;
   height: 11px;
   width: 1px;
-  background: #9bc4b2;
+  background: #85ced1;
   margin: 0 11px;
   vertical-align: middle;
 }
@@ -535,7 +536,7 @@ main {
   background: color-mix(in srgb, var(--tone) 12%, var(--surface));
 }
 .green {
-  --tone: #2b936e;
+  --tone: #127986;
 }
 .blue {
   --tone: #5287cf;
@@ -565,7 +566,7 @@ main {
   height: 5px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: #69ac91;
+  background: #288f98;
 }
 .headline time,
 .side-task time {
@@ -579,7 +580,7 @@ main {
   color: var(--muted);
 }
 .headline.seen i {
-  background: #bcc9c3;
+  background: #b7cccf;
 }
 .digest-heading button:hover,
 .headline:hover,
@@ -644,7 +645,7 @@ main {
   right: 0;
   inset-block: 0;
   z-index: 6;
-  box-shadow: -7px 0 34px #102e2420;
+  box-shadow: -7px 0 34px #102e3720;
 }
 .grip {
   position: absolute;
@@ -657,7 +658,7 @@ main {
   touch-action: none;
 }
 .grip:hover {
-  background: #89bea549;
+  background: #85ced149;
 }
 .rail-tabs {
   margin: clamp(14px, 2vh, 23px) 20px 0;
@@ -678,7 +679,7 @@ main {
 }
 .rail-tabs .active {
   background: var(--surface);
-  box-shadow: 0 1px 5px #22483917;
+  box-shadow: 0 1px 5px #22454917;
 }
 .rail-body {
   flex: 1;
@@ -760,15 +761,15 @@ main {
 .side-task [role='checkbox'] {
   display: grid;
   place-items: center;
-  border: 1.5px solid #afbfba;
+  border: 1.5px solid #97b4ba;
   border-radius: 5px;
   width: 16px;
   height: 16px;
   flex-shrink: 0;
 }
 .side-task.completed button:first-child {
-  background: #75b49c;
-  border-color: #75b49c;
+  background: #127986;
+  border-color: #127986;
   color: white;
 }
 .side-task.completed button:last-child {
@@ -842,7 +843,7 @@ dialog {
   color: var(--ink);
   background: var(--surface);
   border-radius: 18px;
-  box-shadow: 0 18px 60px #0e352532;
+  box-shadow: 0 18px 60px #0e273132;
   padding: 0;
   max-height: 90vh;
   width: min(460px, 94vw);
@@ -851,7 +852,7 @@ dialog:has(.finder) {
   width: min(650px, 94vw);
 }
 dialog::backdrop {
-  background: #0b281f4f;
+  background: #0b25284f;
   backdrop-filter: blur(3px);
 }
 .dialog-content {
@@ -960,7 +961,7 @@ dialog::backdrop {
   bottom: 28px;
   left: 50%;
   transform: translateX(-50%);
-  background: #1f483d;
+  background: #153f49;
   color: white;
   padding: 11px 24px;
   border-radius: 12px;
@@ -1058,4 +1059,34 @@ dialog::backdrop {
   .popup .brand {
     display: none;
   }
+}
+
+.task-settings {
+  border-top: 1px solid var(--line);
+  padding-block: 16px;
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.task-settings :is(h3,p,.card) {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.task-settings .card > * + * {
+  margin-block-start: 10px;
+}
+.task-settings details {
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+}
+.task-settings summary {
+  cursor: pointer;
+  color: var(--green);
+}
+.task-settings [role=alert] {
+  color: var(--ink);
+  border-left: 3px solid #ed8361;
+  padding-left: 12px;
 }

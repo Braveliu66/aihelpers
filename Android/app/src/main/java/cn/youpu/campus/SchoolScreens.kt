@@ -88,7 +88,7 @@ fun SchoolChallenge(model: CampusModel) {
 }
 
 private val weekdays = "一二三四五六日"
-private val highlight = Color(0xFF108469)
+private val highlight = Color(0xFF006D80)
 
 @Composable
 fun ScheduleScreen(model: CampusModel, back: () -> Unit) {

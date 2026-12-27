@@ -14,7 +14,7 @@ internal enum class ExportKind(val label: String) {
 internal sealed class ExportItem(val kind: ExportKind, val id: String, val label: String) {
     data class Review(val day: LocalDate, val key: String, val revision: Long) :
         ExportItem(ExportKind.REVIEW, key, day.toString())
-    data class Task(val task: LocalTask) :
+    data class Task(val task: LocalTask, val details: String = "") :
         ExportItem(ExportKind.TASK, task.id, "${task.date} · ${task.title}")
     data class Goal(val goal: AgentGoal) :
         ExportItem(ExportKind.GOAL, goal.id, goal.title)
@@ -43,6 +43,20 @@ private fun reviewText(day: LocalDate, entry: Entry) = buildString {
     entry.titles.values.forEach { appendLine("  • $it") }
 }
 
+internal fun taskExportDetails(doc: org.json.JSONObject) = buildString {
+    if (doc.optBoolean("abandoned")) appendLine("状态　已放弃")
+    else if (doc.optBoolean("paused")) appendLine("状态　已暂停")
+    field("描述与清单", doc.optString("notes"))
+    field("截止时间", doc.optString("deadline"))
+    field("重复", doc.optString("repeat"))
+    doc.optJSONArray("history")?.let { history ->
+        for (i in 0 until history.length()) {
+            val event = history.getJSONObject(i)
+            appendLine(event.getString("date") + if (event.optBoolean("skip")) "　跳过" else "　已打卡")
+        }
+    }
+}.trimEnd()
+
 private fun ExportItem.text(read: (LocalDate) -> SavedEntry?) = when (this) {
     is ExportItem.Review -> {
         val saved = checkNotNull(read(day))
@@ -52,10 +66,15 @@ private fun ExportItem.text(read: (LocalDate) -> SavedEntry?) = when (this) {
     is ExportItem.Task -> buildString {
         appendLine(task.title)
         appendLine("计划日期　${task.date}")
-        val completed = task.finished?.let {
+        val completed = task.finished?.takeIf { it > 0 }?.let {
             Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX"))
         }
-        appendLine(if (completed == null) "未完成" else "完成时间　$completed")
+        appendLine(when {
+            completed != null -> "完成时间　$completed"
+            task.finished != null -> "已完成（原记录未保存完成时间）"
+            else -> "未完成"
+        })
+        if (details.isNotBlank()) appendLine(details)
     }
     is ExportItem.Goal -> buildString {
         appendLine(goal.title)
