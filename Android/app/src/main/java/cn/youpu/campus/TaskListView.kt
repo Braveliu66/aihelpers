@@ -273,7 +273,7 @@ internal fun TaskWorkspace(session: JournalSession, model: CampusModel?, close: 
                         !ready -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                         page == "关系图" -> TaskGraphView(taskFilterDocs(all, "全部", folder, query, now, false),
                             { editing = it }, { save(listOf(it), "已调整关系") })
-                        page == "日历" -> TaskCalendarView(session.owner, model,
+                        page == "日历" -> TaskCalendarView(session, model,
                             taskFilterDocs(all, "全部", folder, query, now, false), date, { date = it },
                             { editing = it }, { save(listOf(it), "已安排时间") })
                         else -> TaskList(visible, all, tab, byFolder, multi, selected,

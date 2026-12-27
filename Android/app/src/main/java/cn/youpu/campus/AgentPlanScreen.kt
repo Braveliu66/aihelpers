@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -24,6 +25,8 @@ internal fun AgentPlanScreen(journal: JournalSession, back: () -> Unit, initialT
     var edit by remember(journal) { mutableStateOf(initialTitle.takeIf { it.isNotBlank() }?.let { fresh(it) }) }
     var connect by remember(journal) { mutableStateOf<AgentGoal?>(null) }
     var history by remember { mutableStateOf(false) }
+    var study by remember(journal) { mutableStateOf(false) }
+    var review by remember(journal) { mutableStateOf(false) }
     var draft by remember(journal) { mutableStateOf<List<PlanItem>?>(null) }
     val today = localToday(beijing)
     LaunchedEffect(journal,journal.version) {
@@ -48,15 +51,25 @@ internal fun AgentPlanScreen(journal: JournalSession, back: () -> Unit, initialT
         GoalLinks(journal,it,linked[it.id].orEmpty()) { connect = null }
         return
     }
+    if (study) {
+        StudyPlanningScreen(journal) { study = false }
+        return
+    }
+    if (review) {
+        RollingReviewScreen(journal) { review = false }
+        return
+    }
     if (history) {
         PlanHistory(journal) { history = false }
         return
     }
     AgentPage("目标与规划",back) {
+        Button({ study = true },Modifier.fillMaxWidth()) { Text("复习试排") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button({ edit = fresh() },Modifier.mintPress()) { Text("新建目标") }
             FilledTonalButton({ history = true },Modifier.mintPress()) { Text("调整记录") }
         }
+        OutlinedButton({ review = true },Modifier.fillMaxWidth()) { Text("阶段路线 · 今日安排与每周复盘") }
         if (journal.owner == GUEST) AgentCaption("体验模式 · 退出后清除本次记录")
         if (goals == null) LinearProgressIndicator()
         if (goals?.isEmpty() == true) AgentCaption("从一个目标开始，例如六级听力或实习申请。可以拆成子目标和阶段，关联已有待办。")
@@ -166,32 +179,63 @@ private fun GoalLinks(journal: JournalSession, goal: AgentGoal, current: List<Lo
 
 @Composable
 private fun PlanHistory(journal: JournalSession, back: () -> Unit) {
-    var records by remember { mutableStateOf<List<PlanReceipt>?>(null) }
-    var undo by remember { mutableStateOf<PlanReceipt?>(null) }
+    var records by remember(journal) { mutableStateOf<List<PlanReceipt>?>(null) }
+    var undo by remember(journal) { mutableStateOf<Pair<PlanReceipt,PlanReceipt>?>(null) }
+    val scope = rememberCoroutineScope()
+    fun preview(receipt: PlanReceipt, id: String? = null) {
+        scope.launch {
+            journal.attempt {
+                val available = journal.read { previewUndo(receipt,id) }
+                if (available == null) journal.error = "记录有后续修改、依赖或时段冲突，已保留现状。"
+                else undo = receipt to available
+            }
+        }
+    }
     val formatter = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(beijing) }
     LaunchedEffect(journal,journal.version) {
         journal.attempt { records = journal.read { planReceipts() } }
     }
     AgentPage("调整记录",back) {
-        AgentCaption("最近 30 天可撤销的批次。任务有后续改动时会保留现状。")
+        AgentCaption("最近 30 天的调整可逐项撤销。涉及阶段时需整批核对，后续手改会保留。")
         if (records?.isEmpty() == true) Text("暂时没有调整记录。")
         for (receipt in records.orEmpty()) {
             AgentGroup {
                 Text(formatter.format(Instant.ofEpochMilli(receipt.time)),fontWeight = FontWeight.Bold)
-                for (change in receipt.changes) {
-                    val old = change.before?.let { "${it.date} ${it.title} → " } ?: "新增 · "
-                    Text(old + "${change.after.date} ${change.after.title}")
+                for ((before,after) in receipt.stages) {
+                    Text((before?.let { "阶段 · ${it.stageLabel()} → " } ?: "新增阶段 · ") + after.stageLabel())
                 }
-                TextButton({ undo = receipt },enabled = !journal.writing) { Text("撤销此批次") }
+                for (change in receipt.changes) {
+                    val old = change.before?.let { "${it.date}${change.beforeSlot.label()} ${it.title} → " } ?: "新增 · "
+                    Text(old + "${change.after.date}${change.afterSlot.label()} ${change.after.title}")
+                    if (change.beforeExtras.isNotEmpty() || change.afterExtras.isNotEmpty()) {
+                        fun times(slots: List<StudyWindow>) = slots.joinToString("、") {
+                            "${it.start.toLocalDate()} ${it.start.toLocalTime()}–${it.end.toLocalTime()}"
+                        }.ifEmpty { "无" }
+                        AgentCaption("本机分段 · ${times(change.beforeExtras)} → ${times(change.afterExtras)}")
+                    }
+                    if (receipt.stages.isEmpty() && receipt.changes.size > 1)
+                        TextButton({ preview(receipt,change.after.id) },enabled = !journal.writing) { Text("仅撤销此项") }
+                }
+                TextButton({ preview(receipt) },enabled = !journal.writing) {
+                    Text(if (receipt.stages.isNotEmpty()) "撤销此批次" else "查看可撤销项")
+                }
             }
         }
     }
-    undo?.let { receipt ->
-        AlertDialog(onDismissRequest = { undo = null },title = { Text("撤销 ${receipt.changes.size} 条调整？") },
-            text = { Text("改动的待办恢复原状，新增待办移入回收站。") },
+    undo?.let { (receipt,approved) ->
+        AlertDialog(onDismissRequest = { undo = null },title = { Text("撤销 ${approved.changes.size+approved.stages.size} 条调整？") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                for (stage in approved.stages) Text("阶段 · ${stage.after.title}")
+                for (change in approved.changes) Text(change.after.title + (change.before?.let {
+                    " → ${it.date}${change.beforeSlot.label()}"
+                } ?: " → 移入回收站"))
+                if (approved.stages.isNotEmpty()) Text("原阶段恢复，新增阶段移除。")
+                if (approved.changes.size < receipt.changes.size)
+                    Text("其余 ${receipt.changes.size - approved.changes.size} 项保持不变。")
+            } },
             confirmButton = { TextButton({
                 undo = null
-                journal.write({ undoPlan(receipt) })
+                journal.write({ undoPlan(receipt,approved) })
             }) { Text("撤销") } },
             dismissButton = { TextButton({ undo = null }) { Text("取消") } })
     }

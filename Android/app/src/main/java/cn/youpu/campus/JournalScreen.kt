@@ -60,6 +60,7 @@ private fun JournalContent(session: JournalSession, close: () -> Unit) {
         if (draft == null) return
         val content = draft.content
         session.write({ save(day,draft.saved,content) }) {
+            session.entryChanged(day,draft.saved,it)
             session.draft = Draft(day,it,content)
             after()
         }
@@ -141,7 +142,10 @@ private fun JournalContent(session: JournalSession, close: () -> Unit) {
     if (delete && draft?.saved != null) AlertDialog(onDismissRequest = { delete = false },
         title = { Text("移入回收站？") },text = { Text("保留 30 天，未保存的修改会丢失。已添加的待办不受影响。") },
         confirmButton = { TextButton({ delete = false
-            session.write({ trashEntry(draft.saved) }) { session.draft = Draft(day,null,Entry()) }
+            session.write({ trashEntry(draft.saved) }) {
+                session.entryChanged(day,draft.saved,null)
+                session.draft = Draft(day,null,Entry())
+            }
         }) { Text("删除") } }, dismissButton = { TextButton({ delete = false }) { Text("取消") } })
 }
 

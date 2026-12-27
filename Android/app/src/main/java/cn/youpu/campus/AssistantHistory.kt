@@ -19,6 +19,8 @@ internal fun encodeChats(chats: List<ChatThread>): JSONObject {
         val turns = JSONArray()
         for (turn in chat.turns) {
             turns.put(JSONObject().put("q",turn.question).put("a",turn.answer.text)
+                .put("origin",turn.origin).put("day",turn.day?.toString()).put("goal",turn.goalId)
+                .put("forgotten",turn.forgotten).put("refs",JSONArray(turn.references.toList()))
                 .put("links",JSONArray(turn.answer.sources)).put("tokens",turn.answer.tokens)
                 .put("service",turn.service).put("mode",turn.mode.name).put("search",turn.search))
         }
@@ -36,8 +38,12 @@ internal fun decodeChats(value: JSONObject): List<ChatThread> = value.items().ma
         val turn = turns.getJSONObject(i)
         val links = turn.getJSONArray("links")
         val answer = Answer(turn.getString("a"),List(links.length(),links::getString).filter(::publicLink),turn.getInt("tokens"))
+        val refs = turn.optJSONArray("refs")
         Exchange(turn.getString("q"),answer,turn.getString("service"),
-            Thinking.valueOf(turn.getString("mode")),turn.getBoolean("search"))
+            Thinking.valueOf(turn.getString("mode")),turn.getBoolean("search"),
+            turn.optString("origin").ifBlank { entry.getString("id") + "/" + i },
+            turn.optional("day")?.let(java.time.LocalDate::parse),turn.optString("goal"),
+            turn.optBoolean("forgotten"),if (refs == null) emptySet() else List(refs.length(),refs::getString).toSet())
     },entry.optJSONObject("summary")?.let {
         ChatSummary(it.getString("service"),it.getInt("covered"),it.getString("text"),it.getString("method"))
     })

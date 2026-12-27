@@ -2,14 +2,14 @@ import { defineConfig, type Plugin } from 'vite'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import sharp from 'sharp'
 
-// The mark is shown at most 44 CSS pixels wide. Keep the Android source intact.
+// Brand icons and wardrobe previews share Android originals. Size outputs for their CSS widths.
 const icons: Plugin = {
   name: 'student-icons',
   enforce: 'pre',
   async load(id) {
-    if (!/\/drawable-nodpi\/(wenxiaodong|frog)\.png$/.test(id)) return
+    if (!/\/drawable-nodpi\/(wenxiaodong|frog|yellow_solo|yellow_duo)\.png$/.test(id)) return
     const data = await sharp(id)
-      .resize({ width: 112, withoutEnlargement: true })
+      .resize({ width: id.includes('/yellow_') ? 400 : 112, withoutEnlargement: true })
       .webp({ quality: 92 })
       .toBuffer()
     return 'export default ' + JSON.stringify('data:image/webp;base64,' + data.toString('base64'))

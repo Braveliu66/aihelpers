@@ -34,7 +34,7 @@ private val homeRound = RoundedCornerShape(20.dp)
 
 internal class HomeJournal {
     var tasks by mutableStateOf<Pair<Int,List<LocalTask>>?>(null)
-    var goals by mutableStateOf(emptyList<AgentGoal>())
+    var goals by mutableStateOf<List<AgentGoal>?>(null)
 }
 
 @Composable
@@ -84,7 +84,10 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
         OutlinedButton({ layout.start(); layout.adding = true }, Modifier.fillMaxWidth()) { Text("＋ 添加首页卡片") }
         return
     }
-    EditableHomeGrid(layout,scroll,if (layout.editing) cards else visible) { slot, wide ->
+    val active = local.goals.orEmpty().filter { it.status == "进行中" && it.parentId == null }
+    val pairEmpty = !layout.editing && pairEmptyHome(local.tasks?.first,local.goals?.let { active.size }) &&
+        visible.any { it.id == "tasks" } && visible.any { it.id == "goals" }
+    EditableHomeGrid(layout,scroll,if (layout.editing) cards else visible,pairEmpty) { slot, wide ->
         val hero = !layout.editing && slot == visible.firstOrNull() &&
             (slot.id == "important" || slot.id == "tasks" || slot.id == "ai" && note != null)
         Box {
@@ -112,11 +115,13 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
                         TaskPanel(journal, model, localToday(), wide, local.tasks) { open("待办清单") }
                     }
                 }
-                "goals" -> HomePanel(slot, { open("目标与规划") }) {
-                    val goals = local.goals
-                    val active = goals.filter { it.status == "进行中" && it.parentId == null }
+                "goals" -> HomePanel(slot, { open("目标与规划") },compactEmpty = pairEmpty && !wide) {
+                    val goals = local.goals.orEmpty()
                     val goal = active.minByOrNull { it.end ?: java.time.LocalDate.MAX }
-                    if (goal == null) Detail("新建学习目标 ›") else {
+                    if (goal == null) {
+                        if (pairEmpty && !wide) Text("新建学习目标 ›",fontSize=14.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        else Detail("新建学习目标 ›")
+                    } else {
                         val steps = goals.filter { it.parentId == goal.id }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (steps.isNotEmpty()) {
@@ -225,12 +230,16 @@ private fun LessonLine(icon: Int, label: String, ink: Color) {
 }
 
 @Composable
-private fun HomePanel(slot: HomeSlot, open: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun HomePanel(slot: HomeSlot, open: () -> Unit, compactEmpty: Boolean = false,
+                      content: @Composable ColumnScope.() -> Unit) {
     val info = homeLibrary.getValue(slot.id)
     Column(Modifier.fillMaxWidth().mintPress().clip(homeRound).background(MaterialTheme.colorScheme.surface)
-        .clickable(onClick = open).padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(Modifier.padding(bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(info.name, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+        .clickable(onClick = open).padding(if (compactEmpty) PaddingValues(horizontal=10.dp,vertical=8.dp)
+            else PaddingValues(14.dp)), verticalArrangement = Arrangement.spacedBy(if (compactEmpty) 13.dp else 5.dp)) {
+        Row(if (compactEmpty) Modifier.heightIn(min=42.dp) else Modifier.padding(bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(info.name, Modifier.weight(1f), fontWeight = FontWeight.Bold,
+                fontSize = if (compactEmpty) 15.sp else LocalTextStyle.current.fontSize)
             Glyph(info.icon, size = 17)
         }
         content()

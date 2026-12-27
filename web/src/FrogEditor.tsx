@@ -5,7 +5,10 @@ import { FrogAvatar, type FrogLook } from './FrogAvatar'
 import { useLocal } from './shared'
 import './frog.css'
 
-const initial: FrogLook = { color: 0, face: 0, outfit: 0, accessory: 0 }
+const classic = { color: 0, face: 0, outfit: 0, accessory: 0 }
+const initial: FrogLook = { ...classic, style: 'solo', solo: 0, duo: 0 }
+const styles = [['solo','单人款'], ['duo','双人款'], ['classic','经典款']] as const
+const decorations = ['原样', '星光', '爱心']
 const colors = ['#BADC68', '#85CED1', '#FFAFAC', '#C6B1F3', '#FFD66D', '#94BFF4']
 const choices = [
   ['color', '颜色', ['草芽绿', '水漾蓝', '蜜桃粉', '香芋紫', '柠檬黄', '海盐蓝']],
@@ -15,7 +18,9 @@ const choices = [
 ] as const
 
 export function useFrogLook() {
-  return useLocal<FrogLook>('frog-look', initial)
+  const [look, save] = useLocal<FrogLook>('frog-look', initial)
+  // Saved looks without a style predate the two yellow variants.
+  return [look.style ? look : { ...initial, ...look, style: 'classic' as const }, save] as const
 }
 
 type Props = {
@@ -30,6 +35,7 @@ export function FrogEditor({ look, save, compact }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const title = useId()
   const visible = !!draft
+  const decoration = draft && draft.style !== 'classic' ? draft[draft.style] : 0
   useEffect(() => {
     if (!visible) return
     const box = dialog.current!
@@ -37,9 +43,15 @@ export function FrogEditor({ look, save, compact }: Props) {
     return () => box.close()
   }, [visible])
   function shuffle() {
-    const next = { ...look }
+    if (!draft) return
+    const next = { ...draft }
+    if (draft.style !== 'classic') {
+      const index = (draft[draft.style] + 1 + Math.floor(Math.random() * 2)) % decorations.length
+      change({ ...draft, [draft.style]: index })
+      return
+    }
     for (const [key, , items] of choices) next[key] = Math.floor(Math.random() * items.length)
-    if (draft && choices.every(([key]) => next[key] === draft[key]))
+    if (choices.every(([key]) => next[key] === draft[key]))
       next.color = (next.color + 1) % colors.length
     change(next)
   }
@@ -87,7 +99,26 @@ export function FrogEditor({ look, save, compact }: Props) {
                 </button>
               </section>
               <section className="frog-options">
-                {choices.map(([key, label, items]) => (
+                <fieldset>
+                  <legend>形象</legend>
+                  <div className="frog-options-row">
+                    {styles.map(([style, label]) => (
+                      <button key={style} type="button" aria-pressed={draft.style === style}
+                        onClick={() => change({ ...draft, style })}>{label}</button>
+                    ))}
+                  </div>
+                </fieldset>
+                {draft.style !== 'classic' ? (
+                  <fieldset>
+                    <legend>点缀</legend>
+                    <div className="frog-options-row">
+                      {decorations.map((label, index) => (
+                        <button key={label} type="button" aria-pressed={decoration === index}
+                          onClick={() => change({ ...draft, [draft.style]: index })}>{label}</button>
+                      ))}
+                    </div>
+                  </fieldset>
+                ) : choices.map(([key, label, items]) => (
                   <fieldset key={key}>
                     <legend>
                       {label}
@@ -119,7 +150,9 @@ export function FrogEditor({ look, save, compact }: Props) {
             </div>
             {error && <p role="alert">{error}</p>}
             <footer>
-              <button type="button" onClick={() => change(initial)}>
+              <button type="button" onClick={() => change(
+                draft.style === 'classic' ? { ...draft, ...classic } : { ...draft, [draft.style]: 0 }
+              )}>
                 <RotateCcw size={15} />
                 恢复默认
               </button>

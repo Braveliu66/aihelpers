@@ -154,8 +154,14 @@ internal fun TaskGraphView(rows: List<JSONObject>, edit: (JSONObject) -> Unit, u
 }
 
 @Composable
-internal fun TaskCalendarView(owner: String, model: CampusModel?, rows: List<JSONObject>, date: LocalDate,
+internal fun TaskCalendarView(session: JournalSession, model: CampusModel?, rows: List<JSONObject>, date: LocalDate,
                               choose: (LocalDate) -> Unit, edit: (JSONObject) -> Unit, update: (JSONObject) -> Unit) {
+    val owner = session.owner
+    var adjustment by remember(session) { mutableStateOf<PlanItem?>(null) }
+    var entries by remember(session,rows,session.version) { mutableStateOf<List<StudyCalendarEntry>?>(null) }
+    LaunchedEffect(session,rows,session.version) {
+        session.attempt { entries = session.read { studyCalendar(rows,studyExtras(rows)) } }
+    }
     val c = MaterialTheme.colorScheme
     val today = localToday()
     var view by remember { mutableStateOf("月") }
@@ -171,10 +177,17 @@ internal fun TaskCalendarView(owner: String, model: CampusModel?, rows: List<JSO
             }
         }
     }
-    val byDay = rows.groupBy { it.optString("start").ifBlank { it.optString("date") }.take(10) }
-    fun clock(row: JSONObject) = row.optString("start").substringAfter('T',"").ifBlank { row.optString("time") }
-    val items = byDay[date.toString()].orEmpty().sortedBy(::clock)
-    val hours = items.groupBy { clock(it).take(2).toIntOrNull() ?: -1 }
+    adjustment?.let {
+        AgentPlanDraft(session,listOf(it),{ adjustment = null })
+        return
+    }
+    if (entries == null) {
+        LinearProgressIndicator()
+        return
+    }
+    val byDay = entries.orEmpty().groupBy { it.day }
+    val items = byDay[date.toString()].orEmpty().sortedBy { it.time }
+    val hours = items.groupBy { it.time.take(2).toIntOrNull() ?: -1 }
     val slots = if (view == "时间轴") (-1..23).toList() else listOf(-1)
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -220,27 +233,43 @@ internal fun TaskCalendarView(owner: String, model: CampusModel?, rows: List<JSO
                         HorizontalDivider(Modifier.padding(start = 12.dp))
                     }
                 }
-                items(entries, key = { it.itemId }) { row ->
+                items(entries, key = { "${it.index}:${it.doc.itemId}" }) { entry ->
+                    val row = entry.doc
                     var delta by remember { mutableFloatStateOf(0f) }
-                    val initial = runCatching { LocalDateTime.parse(row.optString("start")) }.getOrElse {
+                    val initial = entry.slot?.start ?: runCatching { LocalDateTime.parse(row.optString("start")) }.getOrElse {
                         date.atTime(runCatching { LocalTime.parse(row.optString("time")) }.getOrDefault(LocalTime.of(9,0)))
                     }
                     val target = if (view == "时间轴") initial.plusMinutes((delta/32).toLong() * 30) else initial.plusDays((delta/40).toLong())
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).background(c.surface, RoundedCornerShape(12.dp))
-                        .pointerInput(row, date, view) {
+                        .pointerInput(entry, date, view) {
                             detectDragGesturesAfterLongPress(onDragCancel = { delta = 0f }, onDragEnd = {
                                 val offset = if (view == "时间轴") Duration.ofMinutes((delta / 32).toLong() * 30)
                                     else Duration.ofDays((delta / 40).toLong())
-                                val moved = initial.plus(offset)
-                                val end = runCatching { LocalDateTime.parse(row.optString("end")).plus(offset) }.getOrNull()
-                                update(row.edited("date" to moved.toLocalDate().toString(),"start" to moved.toString(),
-                                    "time" to moved.toLocalTime().toString(), "end" to end?.toString()))
-                                choose(moved.toLocalDate()); delta = 0f
+                                if (entry.slots.isNotEmpty()) adjustment = entry.move(offset)
+                                else {
+                                    val moved = initial.plus(offset)
+                                    val end = runCatching { LocalDateTime.parse(row.optString("end")).plus(offset) }.getOrNull()
+                                    update(row.edited("date" to moved.toLocalDate().toString(),"start" to moved.toString(),
+                                        "time" to moved.toLocalTime().toString(), "end" to end?.toString()))
+                                    choose(moved.toLocalDate())
+                                }
+                                delta = 0f
                             }) { change, movement -> change.consume(); delta += movement.y / density }
                         }.clickable { edit(row) }.padding(14.dp)) {
-                        Text(if (delta != 0f) target.toString().replace('T',' ') else if (row.has("start") || row.has("time"))
-                            initial.toLocalTime().toString() else "全天", color = c.primary)
-                        Text("　" + row.itemTitle)
+                        val label = when {
+                            delta != 0f -> target.toString().replace('T',' ')
+                            entry.slots.isNotEmpty() -> {
+                                val period = entry.slot ?: requireNotNull(row.studyPeriod())
+                                "${initial.toLocalTime()}–${period.end.toLocalTime()}"
+                            }
+                            row.has("start") || row.has("time") -> initial.toLocalTime().toString()
+                            else -> "全天"
+                        }
+                        Text(label,color = c.primary)
+                        Text("　" + row.itemTitle,Modifier.weight(1f))
+                        if (entry.slots.isNotEmpty()) TextButton({ adjustment = entry.move(Duration.ZERO) }) {
+                            Text(if (entry.index < 0) "主时段" else "本机第 ${entry.index + 2} 段")
+                        }
                     }
                 }
             }

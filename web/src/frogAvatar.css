@@ -1,4 +1,5 @@
 .frog-avatar {
+  position: relative;
   display: inline-flex;
   flex: none;
   padding: 0;
@@ -20,11 +21,38 @@ span.frog-avatar,
   overflow: visible;
 }
 
+.frog-avatar > .frog-signal {
+  position: absolute;
+  inset: 0;
+}
+
 button.frog-avatar:active {
   background: var(--tint);
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .frog-avatar[data-scene='reply'] .frog-gesture,
+  .frog-avatar[data-scene='celebrate'] .frog-gesture {
+    transform-origin: 120px 212px;
+    animation: frog-hop 620ms ease-in-out;
+  }
+  .frog-avatar[data-scene='rest'] .frog-gesture {
+    animation: frog-breathe 2.5s ease-in-out;
+    transform-origin: 120px 212px;
+  }
+  .frog-avatar[data-scene='listen'] .frog-gesture,
+  .frog-avatar[data-scene='explain'] .frog-gesture {
+    transform-origin: 120px 212px;
+    animation: frog-nod 1600ms ease-in-out;
+  }
+  .frog-avatar[data-scene='explain'] .frog-gesture {
+    animation-name: frog-sway;
+  }
+  .frog-signal circle {
+    animation: frog-thinking 900ms ease-in-out infinite;
+  }
+  .frog-signal circle:nth-child(2) { animation-delay: 140ms; }
+  .frog-signal circle:nth-child(3) { animation-delay: 280ms; }
   .frog-avatar[data-gesture] .frog-gesture,
   .frog-avatar[data-gesture] .frog-breath {
     transform-origin: 120px 212px;
@@ -54,6 +82,10 @@ button.frog-avatar:active {
     animation: frog-shadow 620ms ease-in-out;
   }
 
+  .frog-avatar[data-gesture='2'] .frog-yellow .frog-gesture {
+    animation: frog-nod 730ms ease-in-out;
+  }
+
   .frog-avatar[data-gesture='2'] [data-part='hand'] {
     transform-origin: 77px 160px;
     animation: frog-wave 940ms ease-in-out;
@@ -62,6 +94,15 @@ button.frog-avatar:active {
   .frog-avatar[data-gesture='3'] .frog-gesture {
     animation: frog-sway 830ms ease-in-out;
   }
+}
+
+@keyframes frog-thinking {
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes frog-nod {
+  20%, 68% { transform: rotate(5deg) translateY(5px); }
+  42%, 92% { transform: rotate(-2deg); }
 }
 
 @keyframes frog-breathe {

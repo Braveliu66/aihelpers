@@ -9,7 +9,7 @@ internal data class InsightCandidate(val key: String, val source: CampusSource, 
 internal data class InsightFact(
     val source: CampusSource, val id: String, val title: String, val detail: String,
     val day: LocalDate? = null, val checked: String = "", val revision: String = "", val link: String = "",
-    val channel: String? = null, val expires: Instant? = null
+    val channel: String? = null, val expires: Instant? = null, val occupied: List<LongRange> = emptyList()
 ) {
     fun destination(): String? = when (source) {
         CampusSource.NOTICES, CampusSource.LECTURES -> "校园资讯:$id"

@@ -6,21 +6,26 @@ plugins {
 android {
     namespace = "cn.youpu.campus"
     compileSdk { version = release(37) }
-    val publicNet = providers.gradleProperty("youpuPublic").orNull == "true"
+    val unified = providers.gradleProperty("youpuUnified").orNull == "true"
+    val publicNet = unified || providers.gradleProperty("youpuPublic").orNull == "true"
     val student = providers.gradleProperty("youpuStudent").orNull == "true"
     require(!student || !publicNet) { "Student and paired configurations are exclusive" }
     val linuxProbe = providers.gradleProperty("youpuLinux").orNull == "true"
-    require(!linuxProbe || publicNet) { "youpuLinux requires youpuPublic" }
+    require(!linuxProbe || publicNet && !unified) { "youpuLinux requires the paired-only build" }
     defaultConfig {
-        applicationId = if (student) "cn.youpu.campus.student" else "cn.youpu.campus"
-        buildConfigField("boolean", "STUDENT_API", student.toString())
+        applicationId = when {
+            unified -> "cn.youpu.campus.publicnet"
+            student -> "cn.youpu.campus.student"
+            else -> "cn.youpu.campus"
+        }
+        buildConfigField("boolean", "STUDENT_API", (student || unified).toString())
         minSdk = 26
         targetSdk = 37
-        buildConfigField("int", "API_PORT", "18765")
-        versionCode = 19
-        versionName = "0.19-dev"
+        buildConfigField("int", "API_PORT", if (unified) "0" else "18765")
+        versionCode = 20
+        versionName = "0.20-dev"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
-        buildConfigField("boolean", "PAIRED_API", "false")
+        buildConfigField("boolean", "PAIRED_API", unified.toString())
         manifestPlaceholders["appName"] = "问小懂"
     }
     buildTypes { debug {
@@ -37,7 +42,7 @@ android {
             schoolProbe -> ".schoolprobe" to "18770"
             else -> ".debug" to "18765"
         }
-        applicationIdSuffix = suffix
+        if (!unified) applicationIdSuffix = suffix
         buildConfigField("int", "API_PORT", port)
         buildConfigField("boolean", "HITWH_PREVIEW", preview.toString())
         buildConfigField("boolean", "PAIRED_API", publicNet.toString())
@@ -45,7 +50,7 @@ android {
         else if (!publicNet) manifestPlaceholders["appName"] = "问小懂·调试"
     } }
     val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"
-    if (student) {
+    if (student || unified) {
         val assetsDir = file("../../.local/student-public")
         require(assetsDir.list()?.toSet() == setOf("ca.pem", "endpoint.txt")) {
             "Student assets must contain only the public server CA and endpoint"

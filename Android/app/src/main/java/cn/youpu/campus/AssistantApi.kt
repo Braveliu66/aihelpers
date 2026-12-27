@@ -18,7 +18,9 @@ internal data class Answer(val text: String, val sources: List<String> = emptyLi
 internal class ModelError(val hint: String) : Exception(hint)
 internal data class Exchange(
     val question: String, val answer: Answer, val service: String, val mode: Thinking,
-    val search: Boolean = false
+    val search: Boolean = false, val origin: String = java.util.UUID.randomUUID().toString(),
+    val day: java.time.LocalDate? = null, val goalId: String = "", val forgotten: Boolean = false,
+    val references: Set<String> = emptySet()
 ) {
     val estimatedTokens by lazy { estimateTokens(question) + estimateTokens(answer.text) + 10 }
 }

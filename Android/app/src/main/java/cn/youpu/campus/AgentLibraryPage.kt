@@ -21,7 +21,6 @@ import kotlinx.coroutines.*
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 
-internal data class LibraryEdit(val previous: LibraryItem?, val draft: LibraryStep, val memory: Boolean)
 private val tabs = mapOf("skills" to "技能库", "memory" to "我的记忆", "history" to "查找对话")
 
 private suspend fun ContentResolver.readSkill(uri: Uri) = withContext(Dispatchers.IO) {
@@ -35,14 +34,14 @@ private suspend fun ContentResolver.readSkill(uri: Uri) = withContext(Dispatcher
             buffer.write(bytes,0,count)
         }
     }
-    importSkill(buffer.toByteArray().decodeToString(throwOnInvalidSequence=true))
+    importSkill(buffer.toByteArray().decodeToString(throwOnInvalidSequence=true),readOwner("skill-file",uri.toString()))
 }
 
 @Composable
 internal fun AgentLibraryPage(
     library: AgentLibrary, chats: List<ChatThread>, goals: Map<String,String>, request: LibraryRequest,
     back: () -> Unit, onUse: (String) -> Unit, onLookup: (CampusSource) -> Unit, onHistory: (ChatThread) -> Unit,
-    journal: JournalSession
+    journal: JournalSession, limits: AdviceLimits? = null, onMemory: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val resolver = LocalContext.current.contentResolver
@@ -54,13 +53,22 @@ internal fun AgentLibraryPage(
     var message by remember { mutableStateOf("") }
     var exporting by remember { mutableStateOf<LibraryItem?>(null) }
     var deleting by remember { mutableStateOf<LibraryItem?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            try {
-                editing = LibraryEdit(null,resolver.readSkill(uri),false)
-                message = ""
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { message = "未导入。请选择 64 KB 以内的 UTF-8 SKILL.md，需有规范的 name、description 和正文。仅支持文本技能。" }
+    var imports by remember { mutableStateOf<SkillBatch?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            reading=true
+            val files = uris.mapNotNull { uri ->
+                try { AgentWork.run { resolver.readSkill(uri) } }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+            }
+            val installed = library.items.orEmpty()
+            val target = goal
+            val rows = AgentWork.run { withContext(Dispatchers.Default) { skillCandidates(files,installed,target) } }
+            imports=SkillBatch(rows,uris.size-files.size)
+            reading=false
+            message=""
         }
     }
     exporting?.let { item ->
@@ -74,12 +82,32 @@ internal fun AgentLibraryPage(
         if (!library.load()) return@LaunchedEffect
         val match = library.items?.singleOrNull { !it.memory && it.current.title == request.find }
         if (tab != "history" && request.text.isNotBlank()) {
-            val title = request.text.trim().lineSequence().first().take(20)
-            editing = LibraryEdit(null,LibraryStep(title,request.text,"对话建议",goal),tab=="memory")
+            editing = request.libraryDraft()
         } else if (match != null) {
-            if (request.change.isNotBlank()) editing = LibraryEdit(match,match.current.copy(body=request.change),false)
-            else selected = match
+            if (request.change.isNotBlank() && !match.locked)
+                editing = LibraryEdit(match,match.current.copy(body=request.change,mode=match.mode),false)
+            else {
+                selected = match
+                if (request.change.isNotBlank()) message="已锁定版本。需要修改时请先解锁。"
+            }
         }
+    }
+    if (reading) {
+        AgentPage("正在检查文件",back) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        return
+    }
+    imports?.let { batch ->
+        SkillImportPage(batch,library,goals,limits,{ imports=null }) { changes ->
+            scope.launch {
+                if (library.replaceBatch(changes)) {
+                    imports=null
+                    search=""
+                    goal=changes.map { it.second.current.goalId }.distinct().singleOrNull().orEmpty()
+                    message="已保存 ${changes.size} 项，其中 ${changes.count { it.second.current.draft }} 项为草稿。"
+                }
+            }
+        }
+        return
     }
     fun close() {
         when {
@@ -89,15 +117,15 @@ internal fun AgentLibraryPage(
         }
     }
     BackHandler { close() }
-    fun replace(old: LibraryItem?, next: LibraryItem?) {
+    fun replace(old: LibraryItem?, next: LibraryItem?, stay: Boolean = false) {
         scope.launch {
             if (library.replace(old,next)) {
                 editing = null
-                selected = null
+                selected = if (stay) next else null
                 deleting = null
                 search = ""
                 message = if (next == null) "已删除。" else "已保存到本机。"
-                if (next != null) goal = next.current.goalId
+                if (next != null && !stay) goal = next.current.goalId
             }
         }
     }
@@ -111,6 +139,7 @@ internal fun AgentLibraryPage(
     val list = library.items
     val title = when {
         edit?.memory == true -> "确认记忆"
+        edit?.draft?.basis?.isNotBlank() == true -> "学习方法卡"
         edit != null -> "预览与编辑技能"
         chosen != null -> if (chosen.memory) "记忆详情" else "技能详情"
         else -> "奶蛙资料"
@@ -123,7 +152,7 @@ internal fun AgentLibraryPage(
             if (library.error.isNotBlank()) Text(library.error,color=MaterialTheme.colorScheme.error)
             if (list == null) return@section
             if (edit != null) {
-                LibraryEditor(edit,goals,library.busy) { step ->
+                LibraryEditor(edit,goals,library.busy,limits) { step ->
                     val next = edit.previous?.edit(step) ?: LibraryItem(UUID.randomUUID().toString(),edit.memory,listOf(step))
                     replace(edit.previous,next)
                 }
@@ -131,16 +160,18 @@ internal fun AgentLibraryPage(
             }
             if (message.isNotEmpty()) Text(message,color=MaterialTheme.colorScheme.primary,fontSize=14.sp)
             if (chosen != null) {
-                LibraryDetail(chosen,goals,goal,library.busy,
+                LibraryDetail(chosen,goals,goal,library.busy,limits,
                     onGoal={ goal=it },
-                    onEdit={ editing=LibraryEdit(chosen,it,chosen.memory) },
+                    onEdit={ editing=LibraryEdit(chosen,if (chosen.memory) it else it.copy(mode=chosen.mode),chosen.memory) },
                     onSwitch={ replace(chosen,chosen.copy(enabled=!chosen.enabled)) },
                     onDelete={ deleting=chosen },
                     onExport={
                         if (journal.canExport) exporting=chosen else message="登录后可导出本机保存的记忆。"
                     },
                     onUse={ text -> use(chosen) { onUse(text) } },
-                    onLookup={ source -> use(chosen) { onLookup(source) } })
+                    onLookup={ source -> use(chosen) { onLookup(source) } },
+                    onChange={ replace(chosen,it,stay=true) },
+                    onMethod={ editing=it })
             } else {
                 LibraryTabs(tabs,tab) { tab=it; search=""; message="" }
                 if (tab=="history") {
@@ -168,7 +199,8 @@ internal fun AgentLibraryPage(
                         Button({
                             editing=LibraryEdit(null,LibraryStep("","","手动创建",goal),memory)
                         }) { Text(if (memory) "＋ 新增记忆" else "＋ 描述一个技能") }
-                        if (!memory) OutlinedButton({ picker.launch(arrayOf("*/*")) }) { Text("导入 SKILL.md") }
+                        if (memory) OutlinedButton(onMemory) { Text("让奶蛙了解我") }
+                        else OutlinedButton({ picker.launch(arrayOf("*/*")) }) { Text("导入 SKILL.md · 可多选") }
                     }
                     LibrarySearch(search,"搜索标题或内容") { search=it }
                     val matches = list.filter { item ->
@@ -186,7 +218,7 @@ internal fun AgentLibraryPage(
                                         Text(item.current.title,fontWeight=FontWeight.SemiBold,maxLines=2)
                                         Text(item.current.body,maxLines=2,fontSize=14.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text(listOf(item.current.source,scopeName(goals,item.current.goalId),
-                                            if (!item.enabled) "已停用" else if (memory) "已确认" else "v"+item.steps.size).joinToString(" · "),
+                                            item.statusLabel()).joinToString(" · "),
                                             color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
                                     }
                                 }

@@ -20,9 +20,12 @@ internal fun AgentHub(s: AssistantSession, back: () -> Unit, page: (String) -> U
         AgentGroup {
             HubEntry("目标与规划",R.drawable.mint_target) { page("goals") }
             HubEntry("拟定计划",R.drawable.mint_calendar_days) { page("planner") }
+            HubEntry("复习试排",R.drawable.mint_calendar_days) { page("study") }
+            HubEntry("记学习进度",R.drawable.mint_list_checks) { page("progress") }
             if (!s.guest) HubEntry("主动分析与关注",R.drawable.mint_bell) { page("insights") }
         }
         AgentGroup {
+            HubEntry("让奶蛙了解我",R.drawable.mint_bookmark) { page("memory") }
             HubEntry("我的记忆",R.drawable.mint_bookmark) { library(LibraryRequest("memory")) }
             HubEntry("技能库",R.drawable.mint_sparkles) { library(LibraryRequest()) }
             HubEntry("查找对话",R.drawable.mint_search) { library(LibraryRequest("history")) }
@@ -65,9 +68,9 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
     val version = remember { journal.version }
     fun valid() = (s.guest || journal.owner == model.reader) && date == LocalDate.now(beijing) &&
         (revision < 0 || model.academicRevision == revision) && version == journal.version
-    fun exit() { if (!s.busy) { s.proposal = null; back() } }
+    fun exit() { if (!s.busy) { s.proposal = null; s.clearChoices(); back() } }
     if (proposal != null) {
-        AgentPlanDraft(journal,proposal,::exit,::valid)
+        AgentPlanDraft(journal,proposal,::exit) { valid() && s.proposalCurrent }
         return
     }
     var text by remember { mutableStateOf(initial) }
@@ -76,7 +79,10 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
     var links by remember { mutableStateOf(emptyList<LocalTask>()) }
     var include by remember { mutableStateOf(false) }
     val api = s.policy.deep ?: s.config
-    LaunchedEffect(journal) { journal.attempt { goals = journal.read { agentGoals().filter { it.status == "进行中" } } } }
+    LaunchedEffect(journal) { journal.attempt {
+        goals = journal.read { agentGoals().filter { it.status == "进行中" } }
+        goal = goals.find { it.id == s.goalId }
+    } }
     LaunchedEffect(goal,include) {
         links = emptyList()
         val current = goal
@@ -86,12 +92,13 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
     }
     AgentPage("拟定计划",::exit) {
         AgentCaption("自己编辑待办，或请模型拆成几步。应用前逐条确认。")
-        OutlinedTextField(text,{ text=it },Modifier.fillMaxWidth(),label={ Text("想完成的事与参考资料") },minLines=3,enabled=!s.busy)
+        OutlinedTextField(text,{ text=it; s.chosenSkills=emptySet() },Modifier.fillMaxWidth(),label={ Text("想完成的事与参考资料") },minLines=3,enabled=!s.busy)
         if (goals.isNotEmpty()) {
             Text("关联目标 · 可选",fontWeight=FontWeight.Bold)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 goals.forEach { g ->
                     FilterChip(g == goal,{
+                        s.clearChoices()
                         goal = if (goal == g) null else g
                         include = false
                         links = emptyList()
@@ -106,6 +113,8 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
         val material = listOfNotNull(text.trim(),goal?.let { "目标：${it.title}  ${it.standard}" },
             links.takeIf { include && it.isNotEmpty() }?.joinToString("\n",prefix="已有待办（避免重复）\n") { "${it.date} ${it.title}" }).joinToString("\n")
         val ready = valid() && !s.busy && text.isNotBlank()
+        val context = s.contextFor(text,goal?.id.orEmpty(),planning=true,localOnly=api==null)
+        AgentChoices(s,context,api != null)
         FilledTonalButton({ s.proposal = listOf(PlanItem(text.lineSequence().first().take(100),today,goalId=goal?.id)) },
             Modifier.fillMaxWidth(),enabled=ready) { Text("本机编辑草案") }
         if (!valid()) Text("资料或日期已变化，请返回重新核对。",color=MaterialTheme.colorScheme.error)
@@ -113,9 +122,9 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
             AgentGroup {
                 Text("发送预览",fontWeight=FontWeight.Bold)
                 AgentCaption("${api.endpoint}\n${api.model} · 仅本次，可能计费。不带历史、不开启搜索。")
-                if (material.isNotBlank()) Text(material)
+                if (material.isNotBlank()) Text(context.augment(material))
             }
-            Button({ if (valid()) s.plan(material,goal?.id) },Modifier.fillMaxWidth(),enabled=ready) {
+            Button({ if (valid()) s.plan(material,goal?.id,text) },Modifier.fillMaxWidth(),enabled=ready) {
                 Text(if (s.busy) "正在生成…" else "确认发送并生成草案")
             }
         } else Text("配置聊天或规划模型后可以生成草案。")

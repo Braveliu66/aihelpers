@@ -209,7 +209,8 @@ internal suspend fun syncMessages(app:Application,owner:String,topics:Set<String
         val due=mutableListOf<AppMessage>()
         editInbox(app,owner) { list -> list.map {
             if (!it.deferred) it else {
-                if(!it.read && !it.deleted && prefs.enabled(it.type)) due.add(it)
+                // 升级前暂存的主动风险也不能绕过复核进入普通补发摘要。
+                if(!it.read && !it.deleted && prefs.enabled(it.type) && !it.id.startsWith("risk-")) due.add(it)
                 it.copy(deferred=false)
             }
         } }
@@ -221,6 +222,7 @@ private fun workName(owner:String)="inbox-check-$owner"
 
 internal fun cancelMessages(app:Application,owner:String) {
     WorkManager.getInstance(app).cancelUniqueWork(workName(owner))
+    cancelCompanionCheck(app,owner)
     cancelReminderAlarm(app)
     val manager=app.getSystemService(NotificationManager::class.java)
     manager.activeNotifications.filter { it.tag==owner }.forEach { manager.cancel(owner,it.id) }
@@ -236,6 +238,7 @@ class MessageWorker(context:Context,params:WorkerParameters): CoroutineWorker(co
         return try {
             if (DeviceSession(app).restore()?.canUse(owner,System.currentTimeMillis()/1000)!=true) return Result.success()
             syncMessages(app,owner)
+            safelyMessage(owner) { recheckCompanionRisks(app,owner) }
             val daily=DailyDevice(app,owner)
             if (daily.subscribed) daily.sync()
             Result.success()

@@ -193,7 +193,7 @@ internal suspend fun chatWithTools(
         val fresh = queries.distinct().filterNot(facts::containsKey)
         if (fresh.isNotEmpty()) {
             prepare(fresh)
-            val answers = coroutineScope { fresh.map { q -> async { lookup(q) } }.awaitAll() }
+            val answers = coroutineScope { fresh.map { q -> async { AgentWork.run { lookup(q) } } }.awaitAll() }
             review?.invoke(fresh.zip(answers).joinToString("\n\n") { (q,answer) ->
                 q.source.label + " · " + answer.heading + answer.rows.joinToString("") { "\n${it.title}\n${it.details}" }
             })

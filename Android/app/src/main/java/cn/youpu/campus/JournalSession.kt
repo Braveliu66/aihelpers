@@ -10,6 +10,7 @@ import java.time.LocalDate
 // 随 CampusModel 保留编辑中内容，切换身份释放连接与草稿。
 internal class JournalSession(context: Context, val owner: String, private val signedIn: () -> Boolean) {
     private val db = JournalStore(context, owner)
+    val library by lazy { AgentLibrary(context.applicationContext,owner) }
     val taskSync by lazy { TaskSync(context.applicationContext as android.app.Application, this) }
     fun syncedTasks() { version++ }
     fun syncSettings(enabled: Boolean, files: Boolean) {
@@ -53,6 +54,18 @@ internal class JournalSession(context: Context, val owner: String, private val s
         db.block()
     }
 
+    suspend fun review(context: Context) = withContext(worker) {
+        check(!closed)
+        db.rollingReview(context,java.time.LocalDateTime.now())
+    }
+
+    fun accepted(context: Context, suggestion: GoalSuggestion, operation: String) {
+        scope.launch { attempt {
+            read { rememberChoice(suggestion,operation) }
+            recheckCompanionRisks(context,owner)
+        } }
+    }
+
     suspend fun attempt(action: suspend () -> Unit) {
         try { action() }
         catch (e: CancellationException) { throw e }
@@ -78,6 +91,14 @@ internal class JournalSession(context: Context, val owner: String, private val s
     }
 
     fun authorize(value: Permissions) = write({ allow(value) }) { permissions = value }
+
+    fun entryChanged(day: LocalDate, before: SavedEntry?, after: SavedEntry?) {
+        scope.launch {
+            if (!library.load()) return@launch
+            val ok = library.changeMemory { it.entryChanged(day,before,after) }
+            if (!ok) error = "复盘已更新，长期记忆未能同步，请重新打开奶蛙核对。"
+        }
+    }
 
     fun edit(day: LocalDate) {
         loading?.cancel()

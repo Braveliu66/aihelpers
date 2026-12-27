@@ -2,9 +2,12 @@ package cn.youpu.campus
 
 import android.content.Context
 import android.app.NotificationManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -24,6 +27,10 @@ internal class InsightState(val data: JSONObject = JSONObject()) {
     }
     val revision get() = data.optLong("permission")
     val notify get() = data.optBoolean("alert")
+    fun setStrong(value: Boolean) {
+        data.put("alert",value).put("permission",revision + 1)
+    }
+    fun accepts(fact: InsightFact) = fact.source in enabled || watches.any { it.matches(fact) }
     fun include(source: CampusSource) = source in enabled || watches.any { it.source == source }
     fun toggle(watch: InsightWatch) {
         val list = watches
@@ -75,9 +82,19 @@ internal suspend fun insightState(context: Context, owner: String,
     require(preferences.getString("owner",null) == owner)
     if (edit != null) {
         val revision = state.revision
+        val enabled = state.enabled
+        val watches = state.watches
         edit(state)
         vault.save(state.data)
-        if (state.revision != revision) insightPermissions.intValue++
+        if (state.revision != revision) {
+            insightPermissions.intValue++
+            val sources = setOf(CampusSource.TASKS,CampusSource.SCHEDULE,CampusSource.EXAMS)
+            val revoked = (enabled - state.enabled).any { it in sources } ||
+                (watches - state.watches).any { it.source in sources }
+            withContext(NonCancellable + Dispatchers.IO) {
+                JournalStore(context,owner).use { it.reviseStudyAccess(revision,state.revision,revoked) }
+            }
+        }
     }
     state
 }
@@ -100,11 +117,13 @@ internal suspend fun storeInsightAdvice(context: Context, owner: String, key: St
 }
 
 internal fun InsightState.compare(facts: List<InsightFact>, tasks: List<LocalTask>, goals: List<String>,
-                                  today: LocalDate): List<InsightNote> {
+                                  today: LocalDate, timed: List<TimedPlan> = emptyList(),
+                                  now: Instant = Instant.now()): List<InsightNote> {
     val history = data.optJSONObject("history") ?: JSONObject()
     val allowed = enabled
     val watched = watches
-    val observed = facts.filter { fact -> fact.source in allowed || watched.any { it.matches(fact) } }
+    val observed = facts.filter { fact -> fact.expires?.isAfter(now) != false &&
+        (fact.source in allowed || watched.any { it.matches(fact) }) }
     val usePlans = CampusSource.TASKS in allowed
     val active = observed.map { it.ref }.toSet()
     val duplicates = facts.filter { it.source == CampusSource.EXAMS }
@@ -118,16 +137,30 @@ internal fun InsightState.compare(facts: List<InsightFact>, tasks: List<LocalTas
         val changed = if (same) old?.optBoolean("changed") == true else old != null ||
             fact.source in listOf(CampusSource.EXAMS,CampusSource.GRADES,CampusSource.GPA) &&
                 data.optBoolean("observed-${fact.source.name}")
+        val slots = fact.occupied.joinToString()
+        val moved = if (same) old?.optBoolean("moved") == true
+            else changed && !old?.optString("slots").isNullOrBlank() && old?.optString("slots") != slots
         history.put(fact.ref,JSONObject().put("key",fact.key).put("day",fact.day?.toString())
+            .put("slots",slots).put("moved",moved)
             .put("prior",prior?.toString()).put("changed",changed).put("ambiguous",ambiguous)
             .put("last",today.toString()))
-        if (ignored(fact.key)) null else assessFact(fact,prior,if (usePlans) tasks else emptyList(),
+        if (ignored(fact.key)) return@mapNotNull null
+        val note = assessFact(fact,prior,if (usePlans) tasks else emptyList(),
             if (usePlans) goals else emptyList(),today,watched.any { it.matches(fact) },changed)
+        val examStart = if (fact.source == CampusSource.EXAMS) fact.occupied.firstOrNull()?.first else null
+        if (note?.risk == true && examStart != null) {
+            if (examStart <= now.toEpochMilli()) return@mapNotNull null
+            return@mapNotNull note.copy(fact=fact.copy(expires=Instant.ofEpochMilli(examStart)))
+        }
+        if (!usePlans || note?.risk == true || ambiguous) note
+        else overlapRisk(fact,moved,timed,now) ?: note
     }
     // 来源缺失不表示撤回，仅在过期后清理旧摘要。
     val cutoff = today.minusDays(30).toString()
     history.keys().asSequence().toList().filter { it !in active && history.getJSONObject(it).optString("last") < cutoff }
         .forEach(history::remove)
     data.put("history",history)
-    return notes.sortedByDescending { it.rank }
+    val occupied = observed.flatMap { it.occupied }.sortedBy { it.first }
+    val gaps = if (usePlans) timed.mapNotNull { it.gap(now,occupied) }.filterNot { ignored(it.fact.key) } else emptyList()
+    return (gaps + notes).distinctBy { it.fact.ref }.sortedByDescending { it.rank }
 }

@@ -87,6 +87,10 @@ private fun JournalStore.updateFiles(id: String, doc: JSONObject?, cleanup: Muta
 
 private fun JournalStore.removeTask(id: String, cleanup: MutableSet<String>) {
     val db = writableDatabase
+    clearStudySlots(id)
+    removeStudyProgress(id)
+    forgetStudyDraftTask(id)
+    clearPlanning(STUDY_BINDING + id + "/")
     db.delete("task","id=?",arrayOf(id))
     db.delete("task_history","id=?",arrayOf(id))
     db.delete("goal_task","task=?",arrayOf(id))
@@ -119,6 +123,7 @@ private fun JournalStore.writeDoc(doc: JSONObject, previous: JSONObject?, cleanu
     require(title.isNotBlank())
     val folder = doc.optString("kind") == "folder"
     require(previous == null || (previous.optString("kind") == "folder") == folder)
+    if (!folder && previous != null && previous.studyAnchor() != doc.studyAnchor()) clearStudySlots(id)
     val removed = doc.optLong("removed").takeIf { it > 0 }
     val extra = JSONObject(doc.toString())
     if (!folder) {

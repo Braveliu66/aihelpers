@@ -23,7 +23,7 @@ import { isLive } from './shared'
 import { request } from './client'
 import { parseWeeks, today, type Snapshot } from './academicData'
 import './assistant.css'
-import { FrogAvatar } from './FrogAvatar'
+import { FrogAvatar, replyScene, type Scene } from './FrogAvatar'
 import { FrogEditor, useFrogLook } from './FrogEditor'
 
 type Turn = { question: string; answer: string; quote: string }
@@ -243,6 +243,13 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
   const [drafts, save] = useLocal<Draft[]>('na-plans', [])
   const [text, set] = useState('')
   const [approval, approve] = useState('')
+  const [checking, check] = useState(false)
+  const [response, respond] = useState<{thread: string; scene: Scene}>()
+  useEffect(() => {
+    if (!response) return
+    const timer = window.setTimeout(() => respond(undefined), 2600)
+    return () => window.clearTimeout(timer)
+  }, [response])
   const [query, filter] = useState('')
   const [prefs] = useLocal<string[]>('preferences', ['考试', '待办'])
   const section = !compact && sections.includes(host.sub) ? host.sub : chat
@@ -308,6 +315,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
     const tasks = needsTasks ? host.tasks.filter((t) => activeTask(t) && t.date === day()).map((t) => t.title) : []
     let liveSchedule = ''
     if (isLive && needsCourse && host.verified) {
+      check(true)
       try {
         const snapshot = await request<Snapshot>('/school/schedule/snapshot')
         const current = parseWeeks(snapshot).find((w) => w.dates.includes(today()))
@@ -320,6 +328,8 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
         host.toast((e as Error).message)
         approve('')
         return
+      } finally {
+        check(false)
       }
     }
     const answer = needsCourse
@@ -350,6 +360,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
       ...threads.filter((t) => t.id !== current.id),
     ])
     activate(current.id)
+    respond({ thread: current.id, scene: replyScene(question) })
     set('')
     setQuote('')
     approve('')
@@ -408,7 +419,8 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
             )}
             {!thread?.turns.length ? (
               <div className="na-intro">
-                <FrogAvatar look={look} size={compact ? 82 : 112} />
+                <FrogAvatar look={look} size={compact ? 82 : 112}
+                  scene={checking ? 'thinking' : quote ? 'advice' : 'idle'} />
                 <h2>{quote ? '一起看看这份资料' : '你好，我是奶蛙'}</h2>
                 <p>{quote ? '引用内容只在本机处理。' : '从一件小事开始，安排好今天。'}</p>
                 <div className="na-options">
@@ -432,7 +444,9 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
                     {t.question}
                   </div>
                   <div className="na-reply">
-                    <FrogAvatar look={look} size={compact ? 28 : 38} animate={false} />
+                    <FrogAvatar look={look} size={compact ? 28 : 38} animate={false}
+                      scene={i !== thread.turns.length - 1 ? 'idle' : checking ? 'thinking' :
+                        response?.thread === thread.id ? response.scene : 'idle'} />
                     <div>
                       {t.answer}
                       <div className="na-actions">

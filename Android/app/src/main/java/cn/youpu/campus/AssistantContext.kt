@@ -47,7 +47,8 @@ internal data class ChatContext(val summary: ChatSummary?, val recent: List<Exch
 }
 
 internal fun chatContext(config: AssistantConfig, turns: List<Exchange>, summary: ChatSummary?): ChatContext {
-    val allowed = turns.filter { !it.search && it.service == config.endpoint }
+    // 引用过私人资料的答复只在本机回看，下一轮须按当时的授权重新选取。
+    val allowed = turns.filter { !it.search && !it.forgotten && it.references.isEmpty() && it.service == config.endpoint }
     val active = summary?.takeIf { it.service == config.endpoint && it.covered in 1..allowed.size && it.text.isNotBlank() }
     return ChatContext(active,allowed.drop(active?.covered ?: 0))
 }
