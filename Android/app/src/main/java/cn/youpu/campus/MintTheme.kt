@@ -122,13 +122,22 @@ internal fun MintIcon(id: Int, label: String, onClick: () -> Unit) {
 
 @Composable
 internal fun MintTopBar(title: String, back: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    MintTopBar(title, back, {}, actions)
+}
+
+@Composable
+internal fun MintTopBar(title: String, back: () -> Unit, titleIcon: @Composable () -> Unit,
+                        actions: @Composable RowScope.() -> Unit) {
     val c = MaterialTheme.colorScheme
     Layout(modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 12.dp),
         content = {
             MintIcon(Art.mint_chevron_left, "返回", back)
             Row(verticalAlignment = Alignment.CenterVertically, content = actions)
-            Text(title, color = c.onSurface, fontWeight = FontWeight.Bold, fontSize = 19.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                titleIcon()
+                Text(title, color = c.onSurface, fontWeight = FontWeight.Bold, fontSize = 19.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }) { items, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val left = items[0].measure(loose)

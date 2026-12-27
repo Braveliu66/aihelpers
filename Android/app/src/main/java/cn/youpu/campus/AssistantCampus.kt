@@ -28,7 +28,11 @@ internal suspend fun campusLookup(model: CampusModel, journal: JournalSession, s
         else -> "${source.label}服务暂不可用，请稍后重试。"
     },attachable = false)
 } catch (_: java.io.IOException) {
-    CampusAnswer("连接失败，未能核实最新的${source.label}。请检查网络后再试。",attachable = false)
+    if (source == CampusSource.GRADES || source == CampusSource.GPA) {
+        val hint = "暂时连不上问小懂，未能核实${source.label}。请到「功能 → 查成绩」核对本机记录或稍后再试。"
+        if (query != null) throw ModelError(hint)
+        else CampusAnswer(hint,attachable = false)
+    } else CampusAnswer("连接失败，未能核实最新的${source.label}。请检查网络后再试。",attachable = false)
 }
 
 internal fun projectAnswer(answer: CampusAnswer, query: CampusQuery): CampusAnswer {
@@ -44,7 +48,7 @@ private suspend fun readCampus(model: CampusModel, journal: JournalSession, sour
     today: LocalDate, text: String, query: CampusQuery?): CampusAnswer {
     val owner = journal.owner
     val changed = CampusAnswer("当前账号已变更，请重新查询。",attachable = false)
-    if (owner != GUEST && owner != model.reader) return changed
+    if (owner != GUEST && (owner != model.reader || !journal.canExport)) return changed
     if (source == CampusSource.HELP) return CampusAnswer("想新增一条待办，可以说「明天待办：还书」。修改、删除或批量操作请到待办清单处理。")
     if (source == CampusSource.OTHER_DAY) return CampusAnswer("请指定要查的日期和课表或待办。")
     val keyword = query?.keyword.orEmpty()
@@ -55,61 +59,60 @@ private suspend fun readCampus(model: CampusModel, journal: JournalSession, sour
             if (dates == listOf(today)) today(today).filter { it.finished == null }
             else pendingOn(dates)
         }.filter { it.title.contains(keyword,true) }
-        if (owner != GUEST && owner != model.reader) return changed
+        if (owner != GUEST && (owner != model.reader || !journal.canExport)) return changed
         val range = if (dates == listOf(today)) "今天及此前" else dates.joinToString("、")
         return CampusAnswer("$range · 匹配的未完成待办 ${tasks.size} 条",
             tasks.map { CampusItem(it.title,it.date.toString(),watchId = it.id) })
     }
     if (owner == GUEST || owner != model.reader) return CampusAnswer("请先登录，再使用${source.label}。")
+    if (source == CampusSource.SCHEDULE || ToolRegistry.section(source) != null) {
+        if (!model.academic) return CampusAnswer("请先用教务账号登录，再查询${source.label}。")
+        if (!model.canReadAcademic(owner)) throw ApiError(401)
+    }
     if (source == CampusSource.SCHEDULE) {
-        if (!model.academic || model.busy || model.error != null)
+        if (model.weeks.isEmpty())
             return CampusAnswer("课表尚未核实。请用教务账号登录并在课程表核对当前周。")
-        return scheduleAnswer(model.weeks,model.currentWeek,today,agendaDates(text,query,today),query,text)
+        val current = model.weeks.singleOrNull { it.onDate(today) != null }?.number ?: model.currentWeek
+        val result = scheduleAnswer(model.weeks,current,today,agendaDates(text,query,today),query,text)
+        val label = if (model.localAcademics || model.busy || model.error != null) "本机课表，未核实最新变化" else "本机课表"
+        return result.copy(heading = "$label · ${result.heading}")
     }
     ToolRegistry.section(source)?.let { section ->
-        if (!model.academic) return CampusAnswer("请先用教务账号登录，再查询${source.label}。")
         val prefs = model.getApplication<Application>().getSharedPreferences("school-display",0)
-        fun hidden() = (source == CampusSource.GPA || source == CampusSource.GRADES) && prefs.getBoolean(owner,false)
+        val grades = source == CampusSource.GPA || source == CampusSource.GRADES
+        fun hidden() = grades && prefs.getBoolean(owner,false)
+        fun valid() = model.account?.canUse(owner,Instant.now().epochSecond) == true
         if (hidden()) return hiddenMarks()
-        // fetch 会复用当日有效缓存，过期或已收到变更时只向问小懂读取，不触发校方采集。
         val store = model.academics
         val revision = store.changes.revision
-        val data = store.fetch(owner,section)
-        if (model.reader != owner || !model.academic) return changed
-        val calendar = model.weeks
-        val current = model.currentWeek
-        val result = withContext(Dispatchers.Default) {
-            academicAnswer(source,data,text,LocalDateTime.now(beijing),hidden(),calendar,current,query)
+        val cleared = store.cleared
+        // 与功能页共用当前账号的加密副本。用户主动刷新或无记录时才读平台快照。
+        if (!valid()) throw ApiError(401)
+        val saved = store.cached(owner,section)
+        if (!valid() || store.cleared != cleared) return changed
+        if (hidden()) return hiddenMarks()
+        val snapshot = academicSnapshot(saved,text,store.changes.pending(owner,section)) {
+            try { store.fetch(owner,section,force=true) }
+            catch (e: ApiError) {
+                // 与功能页一致，仅在平台续签后仍确认会话失效时退出，不将断网当作失效。
+                if (e.status == 401 && model.reader == owner) model.logout()
+                throw e
+            }
         }
-        if (model.reader != owner || !model.academic) return changed
+        if (!valid() || !model.academic || cleared != store.cleared) return changed
+        if (hidden()) return hiddenMarks()
+        val calendar = model.weeks
+        val current = calendar.singleOrNull { it.onDate(today) != null }?.number ?: model.currentWeek
+        val result = withContext(Dispatchers.Default) {
+            academicAnswer(source,snapshot.data,text,LocalDateTime.now(beijing),hidden(),calendar,current,query)
+        }
+        if (!valid() || !model.academic || cleared != store.cleared) return changed
         if (store.changes.revision != revision)
             return CampusAnswer("教务数据刚刚发生变化，请重新查询。",attachable = false)
-        return if (hidden()) hiddenMarks() else result
+        if (hidden()) return hiddenMarks()
+        return if (snapshot.notice.isEmpty()) result else result.copy(heading = "${snapshot.notice} · ${result.heading}")
     }
-    if (source == CampusSource.DAILY) {
-        val value = DailyDevice(model.getApplication(),owner).request("latest")
-        if (owner != model.reader) return changed
-        val report = value.optJSONObject("report")?.let(::DailyReport) ?: return CampusAnswer("目前没有可读的 AI 日报。")
-        val items = report.pages.values.flatten().filterNot { it.withdrawn }.distinctBy { it.id }
-            .filter { it.title.contains(keyword,true) || it.source.contains(keyword,true) }
-        if (items.isEmpty()) return CampusAnswer("最新一期 AI 日报没有符合条件的内容。")
-        return CampusAnswer("AIHOT · ${report.date} · 最新一期节选",items.take(6).map {
-            CampusItem(it.title,it.source.ifBlank { "AIHOT" },listOf(it.original,it.url,report.url).firstOrNull(::validDailyLink).orEmpty(),it.id)
-        })
-    }
-    val filter = when (source) {
-        CampusSource.LECTURES -> FeedFilter("today","lecture")
-        CampusSource.NOTICES -> FeedFilter("today","notice")
-        CampusSource.JOBS -> FeedFilter("employment")
-        else -> return CampusAnswer("此项查询暂不可用。")
-    }
-    val page = model.feed("articles?" + filter.copy(q = keyword).query())
-    if (owner != model.reader) return changed
-    val items = page.items().map(::Article).filter {
-        !filter.activeOnly || it.until == null || Instant.parse(it.until) > Instant.now()
-    }.take(5)
-    if (items.isEmpty()) return CampusAnswer("本次未查到可展示的${source.label}，请在对应栏目核对更新情况。")
-    return CampusAnswer("${source.label} · 按发布日节选", items.map {
-        CampusItem(it.title,"${it.date} 发布  ${it.preview()}",it.link.takeIf(::validArticleLink).orEmpty(),it.id)
-    })
+    val result = if (source == CampusSource.DAILY) assistantDaily(model,owner,keyword,text)
+        else assistantFeed(model,owner,source,keyword,text,forModel = query != null)
+    return if (model.reader == owner && journal.canExport) result else changed
 }

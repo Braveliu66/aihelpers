@@ -3,7 +3,7 @@ import { active, type Task } from './taskRules'
 
 export type Hours = Record<string, { start?: string; end?: string }>
 type Span = { start: number; end: number }
-type Plan = Span & { id: string; type: '待办' | '日程' }
+type Plan = Span & { id: string; type: '待办' | '日程'; deadline?: number }
 
 // School times are in Beijing time. Tasks and calendar entries follow the browser's local calendar.
 export function lessonTimes(weeks: Week[], date: string, hours: Hours): (Span | null)[] {
@@ -22,7 +22,8 @@ export function planTimes(tasks: Task[], personal: Slot[]): Plan[] {
   for (const t of tasks) {
     if (!active(t) || t.paused || !t.start?.includes('T') || !t.end?.includes('T')) continue
     const start = Date.parse(t.start), end = Date.parse(t.end)
-    if (end > start) plans.push({start,end,id:t.id,type:'待办'})
+    const deadline = t.deadline?.includes('T') ? Date.parse(t.deadline) : undefined
+    if (end > start) plans.push({start,end,id:t.id,type:'待办',deadline})
   }
   for (const s of personal) {
     if (s.kind !== 2 || !s.time) continue
@@ -34,10 +35,19 @@ export function planTimes(tasks: Task[], personal: Slot[]): Plan[] {
   return plans
 }
 
+export function busyReason(plans: Plan[], lessons: (Span | null)[], now: number) {
+  const ongoing = (s: Span) => s.start <= now && now < s.end
+  if (lessons.some(s => s && ongoing(s))) return '上课中'
+  if (lessons.includes(null)) return '上课时间待核实'
+  const plan = plans.find(ongoing)
+  return plan ? plan.type+'进行中' : ''
+}
+
 export function overlap(school: (Span | null)[], plans: Plan[], now: number) {
   for (const item of school) {
     if (!item || item.start <= now) continue
     const plan = plans.find(p => p.start < item.end && p.end > item.start)
-    if (plan) return {item,plan}
+    // The existing warning key covers the occupied interval. Deadline edits are a separate risk.
+    if (plan) return {item,plan:{start:plan.start,end:plan.end,id:plan.id,type:plan.type}}
   }
 }

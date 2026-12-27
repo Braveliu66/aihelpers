@@ -23,6 +23,26 @@ class CampusToolTest {
         assertEquals(2,ask("列出全部成绩").rows.size)
     }
 
+    @Test fun politeGradeRequestsKeepTheRequestedScope() {
+        fun course(name: String) = record(name,JSONObject().put("course",
+            JSONObject().put("课程名称",name).put("最终成绩","86")))
+        val data = JSONObject().put("items",JSONArray().put(course("高等数学")).put(course("大学英语")))
+        fun ask(text: String) = academicAnswer(CampusSource.GRADES,data,text,now,false,
+            query = CampusQuery(CampusSource.GRADES,all = requestsAllScores(text)))
+        for (text in listOf("查看全部成绩","请给我看一下所有成绩","查看我的成绩单")) {
+            assertEquals(text,2,ask(text).rows.size)
+        }
+        for (text in listOf("帮我看一下高数的成绩","查看一下高数成绩","请问高数考了多少分？")) {
+            assertEquals(text,"高等数学",ask(text).rows.single().title)
+        }
+        assertTrue(ask("查看物理全部成绩").rows.isEmpty())
+        for (text in listOf("帮我查询一下我的成绩","帮我查一下最近的成绩","查看最新的全部成绩")) {
+            val answer = ask(text)
+            assertTrue(text,answer.rows.isEmpty())
+            assertTrue(text,"请追问" in answer.heading)
+        }
+    }
+
     @Test fun aToolMayNotExpandTheQuestionOrDiscloseAmbiguousScores() {
         fun course(term: String, name: String, retry: String = "") = record(name,JSONObject()
             .put("kind","期末成绩查询").put("course", JSONObject().put("课程名称",name)
@@ -107,6 +127,13 @@ class CampusToolTest {
         assertTrue(ask("下周有空教室吗").rows.isEmpty())
         assertTrue(ask("12月24日空教室").rows.isEmpty())
         batch.put("checked_at","2026-12-20T01:00:00Z")
+        val prior = ask("今天第1-2节空教室")
+        assertEquals("M楼-101",prior.rows.single().title)
+        assertTrue("2026-12-20" in prior.heading && "上次" in prior.heading)
+        assertTrue(ask("第1-6节空教室").rows.isEmpty())
+        batch.put("checked_at","2026-12-22T01:00:00Z")
+        assertTrue(ask("空教室").rows.isEmpty())
+        batch.remove("checked_at")
         assertTrue(ask("空教室").rows.isEmpty())
         batch.put("checked_at","2026-12-21T01:00:00Z")
         batch.put("term","2026春")

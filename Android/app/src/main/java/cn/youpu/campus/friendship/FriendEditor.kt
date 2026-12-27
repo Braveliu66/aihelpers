@@ -78,6 +78,23 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
     }
     FriendPanel {
         FriendTitle("头像与资料", R.drawable.mint_circle_user_round)
+        val account = LocalAccountAppearance.current
+        val hasAvatar = account.avatar.isNotBlank()
+        val hasNickname = account.nickname.isNotBlank()
+        if (hasAvatar || hasNickname) {
+            OutlinedButton({
+                if (hasAvatar) avatar = account.avatar
+                if (hasNickname) nick = account.nickname
+            }, Modifier.fillMaxWidth().mintPress(), enabled = !vm.busy &&
+                ((hasAvatar && avatar != account.avatar) || (hasNickname && nick != account.nickname))) {
+                Text(when {
+                    hasAvatar && hasNickname -> "使用我的头像和昵称"
+                    hasAvatar -> "使用我的头像"
+                    else -> "使用我的昵称"
+                })
+            }
+            FriendHint("只填入当前草稿，保存交友卡后才提交审核。")
+        }
         FriendChips(friendIcons.indices.associate { "avatar_0${it+1}" to friendIcons[it] }, listOf(avatar)) { avatar = it }
         FriendPhotoPicker(vm, avatar) { avatar = it }
         FriendInput("昵称",nick,24) { nick = it }

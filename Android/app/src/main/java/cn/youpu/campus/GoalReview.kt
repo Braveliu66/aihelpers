@@ -79,7 +79,7 @@ internal data class StudyRequest(
 )
 internal data class Allocation(val items: List<PlanItem>, val missing: List<StudyRequest>)
 
-internal fun scheduleStudy(requests: List<StudyRequest>, windows: List<StudyWindow>): Allocation {
+internal fun scheduleStudy(requests: List<StudyRequest>, windows: List<StudyWindow>, rest: Long = 0): Allocation {
     val free = windows.toMutableList()
     val missed = mutableListOf<StudyRequest>()
     val items = mutableListOf<PlanItem>()
@@ -94,6 +94,11 @@ internal fun scheduleStudy(requests: List<StudyRequest>, windows: List<StudyWind
         val end = start.plusMinutes(r.minutes.toLong())
         if (end < block.end) free.add(i,StudyWindow(end,block.end))
         if (start > block.start) free.add(i,StudyWindow(block.start,start))
+        if (rest > 0) {
+            val remaining = freeStudyWindows(free,listOf(StudyWindow(start,end).withRest(rest)))
+            free.clear()
+            free.addAll(remaining)
+        }
         items += PlanItem(r.title,start.toLocalDate(),r.original?.planTask(),r.goal,r.links-r.goal,
             start.toLocalTime(),end.toLocalTime(),r.original?.toString())
     }
@@ -126,7 +131,8 @@ internal data class RoutePlan(
 internal fun planRoute(goal: AgentGoal, stages: List<AgentGoal>, docs: List<JSONObject>,
     linked: Map<String,Set<String>>, facts: List<InsightFact>, now: LocalDateTime, from: Int, until: Int,
     sessionMinutes: Int, extras: Map<String,List<StudyWindow>> = emptyMap(),
-    bindings: Map<String,StudyExam?> = emptyMap(), progress: Map<String,StudyProgress> = emptyMap()): RoutePlan {
+    bindings: Map<String,StudyExam?> = emptyMap(), progress: Map<String,StudyProgress> = emptyMap(),
+    claimed: Set<String> = emptySet(), reservations: List<StudyWindow> = emptyList(), rest: Long = 0): RoutePlan {
     val today = now.toLocalDate()
     val horizon = today.plusDays(28).atStartOfDay()
     if (goal.status != "进行中") return RoutePlan(stages,emptyList(),Allocation(emptyList(),emptyList()),
@@ -136,12 +142,13 @@ internal fun planRoute(goal: AgentGoal, stages: List<AgentGoal>, docs: List<JSON
     val targets = (listOf(goal) + current).associateBy { it.id }
     val active = docs.filter { taskActive(it) && !it.optBoolean("paused") }
     val fixed = facts.lessonWindows()
-    val free = studyWindows(now,from,until,fixed + active.flatMap { it.studyPeriods(extras) })
+    val free = studyWindows(now,from,until,fixed +
+        (active.flatMap { it.studyPeriods(extras) } + reservations).map { it.withRest(rest) })
     val reasons = linkedSetOf<String>()
     val requests = mutableListOf<StudyRequest>()
     var blocked = 0
     val ids = linked.filterValues { goals -> goals.any { it in targets } }.keys
-    val related = active.filter { it.getString("id") in ids }
+    val related = active.filter { it.itemId in ids && it.itemId !in claimed }
     for (doc in related) {
         if (doc.itemId in bindings && bindings[doc.itemId] == null) {
             reasons += "部分考试关联暂不可用，请在「复习试排」核对。"
@@ -183,6 +190,6 @@ internal fun planRoute(goal: AgentGoal, stages: List<AgentGoal>, docs: List<JSON
         if (start >= horizon || limit <= now) continue
         requests += StudyRequest(goal.title+" · "+stage.title,stage.id,start,limit,sessionMinutes,3-stage.priority)
     }
-    return RoutePlan(stages+proposed,proposed,scheduleStudy(requests,free),free,
+    return RoutePlan(stages+proposed,proposed,scheduleStudy(requests,free,rest),free,
         requests.sumOf { it.minutes.toLong() },blocked,reasons.toList())
 }

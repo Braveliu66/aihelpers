@@ -239,6 +239,7 @@ class MessageWorker(context:Context,params:WorkerParameters): CoroutineWorker(co
             if (DeviceSession(app).restore()?.canUse(owner,System.currentTimeMillis()/1000)!=true) return Result.success()
             syncMessages(app,owner)
             safelyMessage(owner) { recheckCompanionRisks(app,owner) }
+            safelyMessage(owner) { AgentCoordinator.refresh(app,owner,RefreshCause.SCHEDULED) }
             val daily=DailyDevice(app,owner)
             if (daily.subscribed) daily.sync()
             Result.success()
@@ -296,6 +297,7 @@ internal fun ObserveMessages(model:CampusModel,journal:JournalSession,site:Strin
             postMessages(app,owner,goals.map { AppMessage("goal:${it.id}:${it.end}","task",
                 if(it.end==today) "目标今天到期" else "目标已过期",it.title,"目标与规划") })
         }
+        safelyMessage(owner) { AgentCoordinator.refresh(app,owner,RefreshCause.LOCAL_CHANGE) }
     }
 }
 

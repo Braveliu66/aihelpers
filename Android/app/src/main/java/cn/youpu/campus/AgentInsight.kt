@@ -9,9 +9,11 @@ internal data class InsightCandidate(val key: String, val source: CampusSource, 
 internal data class InsightFact(
     val source: CampusSource, val id: String, val title: String, val detail: String,
     val day: LocalDate? = null, val checked: String = "", val revision: String = "", val link: String = "",
-    val channel: String? = null, val expires: Instant? = null, val occupied: List<LongRange> = emptyList()
+    val channel: String? = null, val expires: Instant? = null, val occupied: List<LongRange> = emptyList(),
+    val audience: String? = null
 ) {
-    fun destination(): String? = when (source) {
+    fun destination(): String? = if (id == "weekly-plan") "联合规划"
+        else if (id.startsWith("delegation/")) "奶蛙工作台" else when (source) {
         CampusSource.NOTICES, CampusSource.LECTURES -> "校园资讯:$id"
         CampusSource.JOBS -> "校招信息:$id"
         CampusSource.EXAMS -> "考试安排"

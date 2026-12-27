@@ -17,11 +17,11 @@ internal fun StudyDraftPage(journal: JournalSession, study: StudyDraft, back: ()
                             beforeApply: suspend () -> Boolean, valid: () -> Boolean,
                             reviewStudy: suspend (List<PlanItem>) -> Map<String,String>) {
     val scope = rememberCoroutineScope()
-    val operation = remember(journal,study) { UUID.randomUUID().toString() }
     val today = localToday(beijing)
     var draft by remember(journal,study) { mutableStateOf(study) }
     var checked by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
+    var handled by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var saved by remember { mutableStateOf<StudyDraft?>(null) }
@@ -33,9 +33,15 @@ internal fun StudyDraftPage(journal: JournalSession, study: StudyDraft, back: ()
         mutableStateOf<Pair<StudyDraftSource,Map<String,String>>?>(null)
     }
     var issues by remember(preview,draft) { mutableStateOf<Map<String,String>?>(null) }
+    suspend fun alreadyHandled(proposal: StudyDraft): Boolean {
+        if (proposal.selected.isEmpty()) return false
+        handled = journal.read { handledStudyOperation(proposal.operation()) }
+        return handled
+    }
     LaunchedEffect(version,today,refresh,items,authorized) {
         if (done || !authorized) return@LaunchedEffect
         journal.attempt {
+            if (!checked && alreadyHandled(draft)) return@attempt
             val data = journal.read { studyDraftSource() }
             if (!checked) {
                 val originals = data.docs.associateBy { it.getString("id") }
@@ -57,6 +63,11 @@ internal fun StudyDraftPage(journal: JournalSession, study: StudyDraft, back: ()
     }
     fun exit() { if (!journal.writing) back() }
     AgentPage("复习试排",::exit) {
+        if (handled) {
+            Text("这批勾选已经处理过，本次没有重复写入。可到「目标与规划 → 调整记录」核对。")
+            Button(::exit) { Text("返回") }
+            return@AgentPage
+        }
         if (done) {
             Text("已应用勾选的 ${draft.chosen.size} 条待办，可在「目标与规划 → 调整记录」撤销。")
             Button(::exit) { Text("完成") }
@@ -113,6 +124,8 @@ internal fun StudyDraftPage(journal: JournalSession, study: StudyDraft, back: ()
             scope.launch {
                 try {
                     journal.attempt {
+                        if (alreadyHandled(proposal)) return@attempt
+                        val operation = proposal.operation()
                         val checkedVersion = journal.version
                         if (!valid() || !beforeApply() || !valid()) {
                             journal.error = "无法核实当前安排，请重新核对。"
@@ -133,7 +146,9 @@ internal fun StudyDraftPage(journal: JournalSession, study: StudyDraft, back: ()
                         }
                         journal.write({
                             atomic {
-                                val applied = applyPlan(operation,chosen,::current,expectedExtras=proposal.expectedExtras)
+                                val applied = applyPlan(operation,chosen,::current,expectedExtras=proposal.expectedExtras,
+                                    proposed=study.items.filter { it.existing?.id in proposal.selected },
+                                    proposedCount=study.items.size,origins=study.origins.takeIf { study.key.isNotEmpty() })
                                 if (applied) adoptStudyDraft(proposal.key,proposal.selected)
                                 applied
                             }
@@ -149,7 +164,7 @@ internal fun StudyDraftPage(journal: JournalSession, study: StudyDraft, back: ()
         },Modifier.fillMaxWidth(),enabled=editable && issues != null && chosen.isNotEmpty() &&
             blocked.isEmpty() && accepts(chosen)) { Text("确认应用 · ${chosen.size} 条") }
         if (journal.canExport && journal.owner != previewOwner && draft.permission >= 0) {
-            DraftStorage(journal,draft,editable && issues != null,valid,back) { next ->
+            DraftStorage(journal,draft,study,editable && issues != null,valid,back) { next ->
                 draft = next
                 saved = next
             }
@@ -159,17 +174,17 @@ internal fun StudyDraftPage(journal: JournalSession, study: StudyDraft, back: ()
 }
 
 @Composable
-private fun DraftStorage(journal: JournalSession, draft: StudyDraft, enabled: Boolean, valid: () -> Boolean,
+private fun DraftStorage(journal: JournalSession, draft: StudyDraft, initial: StudyDraft, enabled: Boolean, valid: () -> Boolean,
                          exit: () -> Unit, saved: (StudyDraft) -> Unit) {
     var name by remember { mutableStateOf("") }
     fun save(key: String, title: String) {
-        val next = draft.copy(key=key,name=title,trimmed=false)
+        val next = draft.forStorage(key,title)
         journal.write({
             atomic {
                 if (!valid() || !journal.canExport) throw JournalConflict()
                 val duplicate = planningRecords(STUDY_DRAFTS).any { (id,row) -> id != key && row.getString("name") == title }
                 if (duplicate) return@atomic "已有同名方案，请换个名称。"
-                val record = next.record()
+                val record = next.record(if (trackingPlans()) initial.proposalOrigins() else emptyMap())
                 val docs = taskDocs().associateBy { it.getString("id") }
                 if (record.liveRows(System.currentTimeMillis(),docs).size != next.items.size)
                     return@atomic "存在已失效的时段或待办，请先重新核对。"
@@ -185,7 +200,7 @@ private fun DraftStorage(journal: JournalSession, draft: StudyDraft, enabled: Bo
     val ready = enabled && draft.items.all { it.start != null && it.end != null && it.source != null }
     AgentGroup {
         Text("留到下次核对")
-        AgentCaption("点保存后，本机才会加密保留方案名、任务关联、时段和勾选。失效或撤权后清理。保存当前草案会替换上一份。")
+        AgentCaption("点保存后，本机才会加密保留方案名、任务关联、时段和勾选。开启执行跟踪时还会保留原建议开始时间与时段指纹，关闭跟踪即清除。失效或撤权后清理。保存当前草案会替换上一份。")
         OutlinedButton({ save(CURRENT_STUDY,"当前草案") },enabled=ready) { Text("保存当前草案") }
         OutlinedTextField(name,{ name = it },Modifier.fillMaxWidth(),enabled=enabled,
             label={ Text("备选名称") },singleLine=true)

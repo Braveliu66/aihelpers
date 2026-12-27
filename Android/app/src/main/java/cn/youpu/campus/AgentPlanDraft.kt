@@ -101,7 +101,7 @@ internal fun AgentPlanDraft(journal: JournalSession, items: List<PlanItem>, stag
                             back: () -> Unit, onApplied: (String) -> Unit = {},
                             accepts: (List<PlanItem>) -> Boolean = { true },
                             beforeApply: suspend () -> Boolean = { true }, valid: () -> Boolean = { true },
-                            study: StudyDraft? = null,
+                            study: StudyDraft? = null, manual: Boolean = false,
                             reviewStudy: suspend (List<PlanItem>) -> Map<String,String> = { emptyMap() }) {
     if (study != null) {
         StudyDraftPage(journal,study,back,onApplied,accepts,beforeApply,valid,reviewStudy)
@@ -210,8 +210,9 @@ internal fun AgentPlanDraft(journal: JournalSession, items: List<PlanItem>, stag
                             journal.error = "最新安排与草案不一致或暂时无法核实，请重新生成。"
                             return@attempt
                         }
+                        val proposed = feedbackProposal(items,skip,manual)
                         journal.write({ applyPlan(operation,chosen,{ current() && accepts(chosen) },selectedStages,
-                            expectedExtras=snapshot!!.extras) }) { applied ->
+                            expectedExtras=snapshot!!.extras,proposed=proposed,proposedCount=items.size) }) { applied ->
                             if (applied) {
                                 done = true
                                 onApplied(operation)

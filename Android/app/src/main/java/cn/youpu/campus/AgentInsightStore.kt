@@ -92,7 +92,12 @@ internal suspend fun insightState(context: Context, owner: String,
             val revoked = (enabled - state.enabled).any { it in sources } ||
                 (watches - state.watches).any { it.source in sources }
             withContext(NonCancellable + Dispatchers.IO) {
-                JournalStore(context,owner).use { it.reviseStudyAccess(revision,state.revision,revoked) }
+                JournalStore(context,owner).use { db ->
+                    val lost = enabled.toSet() - state.enabled.toSet()
+                    db.reviseStudyAccess(revision,state.revision,revoked)
+                    if (CampusSource.TASKS in lost) db.updateReviewSettings("execution",false)
+                    if (lost.isNotEmpty()) AgentTaskStore(db).revoke(lost)
+                }
             }
         }
     }

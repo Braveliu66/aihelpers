@@ -5,9 +5,15 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.UUID
 
 internal const val CURRENT_STUDY = "study-draft/current"
 internal const val STUDY_DRAFTS = "study-draft/"
+
+internal data class StudyOrigin(val start: String, val stamp: String)
+
+internal fun studyTimeStamp(start: String?, end: String?, extras: List<StudyWindow>) =
+    readOwner("study-times",listOf(start,end,extras).toString())
 
 internal data class StudyDraftSource(val goals: List<AgentGoal>, val docs: List<JSONObject>,
                                     val extras: Map<String,List<StudyWindow>>)
@@ -28,10 +34,26 @@ internal data class StudyDraft(
     val key: String = "",
     val changed: Set<String> = emptySet(),
     val trimmed: Boolean = false,
-    val examKeys: Map<String,String> = emptyMap()
+    val examKeys: Map<String,String> = emptyMap(),
+    val id: String = UUID.randomUUID().toString(),
+    val origins: Map<String,StudyOrigin> = emptyMap()
 ) {
     val chosen get() = items.filter { it.existing!!.id in selected }
+    fun operation() = readOwner("study-operation",id + JSONArray(selected.sorted()))
+
+    // 只从首次试排取原建议。未开启跟踪时保存的草案，重开后不能反推最初的建议。
+    fun proposalOrigins() = if (key.isNotEmpty()) origins else items.associate { row ->
+        row.existing!!.id to StudyOrigin(row.start!!.toString(),studyTimeStamp(
+            row.day.atTime(row.start).toString(),row.day.atTime(row.end!!).toString(),row.extraSlots.orEmpty()))
+    }
+
+    // 同一方案重新保存沿用操作号。另存的备选可以单独核对同一批待办。
+    fun forStorage(nextKey: String, title: String) = copy(key=nextKey,name=title,trimmed=false,
+        id=if (nextKey == key || key.isEmpty() && nextKey == CURRENT_STUDY) id else UUID.randomUUID().toString())
 }
+
+internal fun JournalStore.handledStudyOperation(operation: String) =
+    readableDatabase.rawQuery("SELECT 1 FROM plan WHERE id=?",arrayOf(operation)).use { it.moveToFirst() }
 
 internal fun StudyDraft.issues(docs: List<JSONObject>, extras: Map<String,List<StudyWindow>>,
     goals: List<AgentGoal>, today: LocalDate, external: Map<String,String>): Map<String,String> {
@@ -66,7 +88,8 @@ private fun sourceStamp(doc: JSONObject, extras: List<StudyWindow>) =
     readOwner("study-source",doc.planVersion()+extras.toString())
 
 // 不复制完整待办、标题、教务原文或对话。重开时按本人当前待办读取，指纹只用于发现变更。
-internal fun StudyDraft.record() = JSONObject().put("name",name).put("permission",permission)
+internal fun StudyDraft.record(proposals: Map<String,StudyOrigin> = emptyMap()) =
+    JSONObject().put("id",id).put("name",name).put("permission",permission)
     .put("items",JSONArray(items.map { row ->
         val task = row.existing!!
         val id = task.id
@@ -79,9 +102,17 @@ internal fun StudyDraft.record() = JSONObject().put("name",name).put("permission
         JSONObject().put("id",id).put("source",sourceStamp(JSONObject(row.source!!),expectedExtras?.get(id).orEmpty()))
             .put("start",start.toString()).put("end",end.toString()).put("expires",expires)
             .put("deadline",deadlines[id]).put("exam",examKeys[id])
+            .put("proposed",proposals[id]?.start).put("stamp",proposals[id]?.stamp)
             .put("selected",id in selected).put("review",id in changed)
             .put("goals",JSONArray(row.goals)).put("extra",extra?.encodeSlots())
     }))
+
+internal fun JSONObject.clearStudyOrigins() {
+    for (row in items()) {
+        row.remove("proposed")
+        row.remove("stamp")
+    }
+}
 
 internal fun JSONObject.liveRows(now: Long, docs: Map<String,JSONObject>?) = items().filter { row ->
     val doc = docs?.get(row.getString("id"))
@@ -98,6 +129,7 @@ internal fun JSONObject.restoreStudyDraft(key: String, docs: Map<String,JSONObje
     val changed = mutableSetOf<String>()
     val deadlines = mutableMapOf<String,Long>()
     val examKeys = mutableMapOf<String,String>()
+    val origins = mutableMapOf<String,StudyOrigin>()
     val rows = live.map { row ->
         val id = row.getString("id")
         val doc = docs.getValue(id)
@@ -105,6 +137,7 @@ internal fun JSONObject.restoreStudyDraft(key: String, docs: Map<String,JSONObje
         else if (row.getBoolean("selected")) selected.add(id)
         if (row.has("deadline")) deadlines[id] = row.getLong("deadline")
         row.optional("exam")?.let { examKeys[id] = it }
+        row.optional("proposed")?.let { origins[id] = StudyOrigin(it,row.getString("stamp")) }
         val start = LocalDateTime.parse(row.getString("start"))
         val goals = row.getJSONArray("goals")
         PlanItem(doc.getString("title"),start.toLocalDate(),doc.planTask(),
@@ -113,7 +146,8 @@ internal fun JSONObject.restoreStudyDraft(key: String, docs: Map<String,JSONObje
             source=doc.toString(),extraSlots=row.optJSONArray("extra")?.let { it.decodeSlots() })
     }
     return StudyDraft(rows,deadlines,permission,extras,selected,getString("name"),key,changed,
-        optBoolean("trimmed") || live.size != items().size,examKeys)
+        optBoolean("trimmed") || live.size != items().size,examKeys,
+        optString("id").ifBlank { readOwner("legacy-study",key + getJSONArray("items")) },origins)
 }
 
 internal fun JournalStore.reviseStudyAccess(previous: Long, current: Long, revoked: Boolean) = atomic {

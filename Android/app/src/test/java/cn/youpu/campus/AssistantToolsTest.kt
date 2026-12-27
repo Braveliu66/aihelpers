@@ -92,6 +92,67 @@ class AssistantToolsTest {
         assertEquals(2,calls)
     }
 
+    @Test fun explicitAllGradesDoesNotDependOnTheModelsOptionalFlag() = runBlocking {
+        val previous = CampusQuery(CampusSource.GRADES,course="数学")
+        for (q in listOf("列出全部成绩","列出2026秋全部成绩")) {
+            var calls = 0
+            val chat = chatWithTools(body(q),q,day,previous,{
+                if (++calls == 1) ModelReply(Answer(""),listOf(grade.copy(arguments="{}"))) else result
+            }) { query ->
+                assertTrue(query.all)
+                assertTrue(query.course.isBlank())
+                CampusAnswer("已核实")
+            }
+            assertEquals(CampusSource.GRADES,chat.followUp?.source)
+        }
+    }
+
+    @Test fun termFollowUpKeepsTheCourseUnlessAllGradesAreRequested() = runBlocking {
+        val previous = CampusQuery(CampusSource.GRADES,course="数学")
+        for ((q,course) in listOf("那期末呢" to "数学","列出2026秋全部成绩" to "")) {
+            val chat = chatWithTools(body(q),q,day,previous,{ result },fastSources=setOf(CampusSource.GRADES)) {
+                assertEquals(course,it.course)
+                CampusAnswer("已核实")
+            }
+            assertEquals(course,chat.followUp?.course)
+        }
+    }
+
+    @Test fun genericGradesDoNotUseAGuessedCourseOrExpandToAllGrades() = runBlocking {
+        for (q in listOf("查成绩","查一下我的成绩","请问，我的成绩？")) {
+            var calls = 0
+            val chat = chatWithTools(body(q),q,day,null,{
+                if (++calls == 1) ModelReply(Answer(""),listOf(grade.copy(arguments="""{"course":"高数","all":true}""")))
+                else ModelReply(Answer("想看哪门课？"),emptyList())
+            }) { query ->
+                assertTrue(query.course.isBlank())
+                assertFalse(query.all)
+                CampusAnswer("请追问具体课程名称。")
+            }
+            assertEquals(CampusSource.GRADES,chat.followUp?.source)
+            assertEquals("",chat.followUp?.course)
+        }
+    }
+
+    @Test fun sharedGradesStillRequireANamedCourseWhenPunctuationAllowsToolCalls() = runBlocking {
+        val rows = org.json.JSONArray().put(JSONObject().put("scope","2026秋").put("data",JSONObject()
+            .put("course",JSONObject().put("课程名称","高等数学").put("最终成绩","86"))))
+        for ((q,named) in listOf("请问，我的成绩？" to false,"查待办，还有我的高数成绩" to true)) {
+            var calls = 0
+            val chat = chatWithTools(body(q),q,day,null,{ request ->
+                if (++calls == 1 && request.has("tools")) {
+                    ModelReply(Answer(""),listOf(grade.copy(arguments="""{"course":"高数"}""")))
+                } else {
+                    assertEquals(named,"86" in request.toString())
+                    ModelReply(Answer("已核对"),emptyList())
+                }
+            },fastSources=setOf(CampusSource.GRADES)) {
+                academicAnswer(it.source,JSONObject().put("items",rows),q,day.atStartOfDay(),false,query=it)
+            }
+            assertEquals(if (named) "高数" else "",chat.followUp?.course)
+        }
+    }
+
     @Test fun toolRequestIsReadOnlyAndReturnsOnlySelectedFields() = runBlocking {
         val sent = mutableListOf<String>()
         val chat = chatWithTools(body(question),question,day,null,{ request ->

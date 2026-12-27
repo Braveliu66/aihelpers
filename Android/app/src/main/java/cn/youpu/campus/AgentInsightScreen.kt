@@ -70,14 +70,17 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
     val scope = rememberCoroutineScope()
     var state by remember(owner) { mutableStateOf<InsightState?>(null) }
     var saving by remember { mutableStateOf(false) }
-    fun update(change: (InsightState)->Unit) {
+    fun update(recheck: Boolean = false, change: (InsightState)->Unit) {
         if (saving || owner != model.reader) return
         saving = true
         scope.launch {
             try { journal.attempt {
-                state = insightState(context,owner,change)
+                val saved = insightState(context,owner,change)
+                state = saved
                 cancelInsightNotice(context,owner)
-                cancelCompanionCheck(context,owner)
+                if (recheck && saved.notify && CampusSource.TASKS in saved.enabled)
+                    scheduleCompanionCheck(context,owner,saved.intervention.busyUntil,replace=true)
+                else cancelCompanionCheck(context,owner)
             } } finally { saving = false }
         }
     }
@@ -120,6 +123,8 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
             }
             AgentCaption("不改变已设的提醒、数据授权和后台模型设置。上课时段依据已设置的课程作息。")
         }
+        key(owner) { InterventionSettings(current,saving) { update(recheck=true,change=it) } }
+        Text("主动分析来源",style=MaterialTheme.typography.titleMedium)
         AgentCaption("首页会根据本机资料、问小懂公开更新和已授权的目标与待办给建议。不会刷新学校或自动改计划。后台模型需另行授权并设置预算。")
         AgentGroup {
             for (source in ToolRegistry.sources) {
@@ -179,6 +184,22 @@ internal fun rememberHomeInsights(model: CampusModel, journal: JournalSession, r
             }
         }
     }
+    LaunchedEffect(home,owner) {
+        if (!guest) AgentCoordinator.changes.collect { id ->
+            if (id != owner || model.reader != owner) return@collect
+            val old = home.report ?: return@collect
+            journal.attempt {
+                val state = insightState(context,owner)
+                val fresh = journal.read { AgentTaskStore(this).list() }
+                    .filterNot { model.campusDenied && it.kind.source != CampusSource.TASKS }
+                    .mapNotNull { it.homeNote(state,Instant.now()) }
+                if (old === home.report && old.state.revision == state.revision) {
+                    val kept = old.notes.filterNot { it.fact.id.startsWith("delegation/") }
+                    home.report = old.copy(notes=(kept + fresh).sortedByDescending { it.rank })
+                }
+            }
+        }
+    }
     LaunchedEffect(home,journal.version,records,model.weeks,model.live?.revision("campus"),retry) {
         if (guest) return@LaunchedEffect
         home.failed = false
@@ -216,7 +237,9 @@ internal fun AdviceDetails(note: InsightNote, advice: String, close: ()->Unit, o
                 if (advice.isNotBlank()) Text(advice)
                 AgentCaption(listOf(fact.source.label,fact.checked).filter { it.isNotBlank() }.joinToString(" · "))
                 fact.destination()?.let { target ->
-                    TextButton({ close(); open(target) }) { Text("查看" + fact.source.label) }
+                    TextButton({ close(); open(target) }) {
+                        Text("查看" + if (target == "联合规划" || target == "奶蛙工作台") target else fact.source.label)
+                    }
                 }
                 if (fact.link.isNotEmpty()) TextButton({ original(fact.link) }) { Text("查看原文") }
                 if (fact.source == CampusSource.EXAMS)
@@ -240,6 +263,7 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
     val today = localToday(beijing)
     val scope = rememberCoroutineScope()
     val chat = { open("聊一聊") }
+    val workbench = { open("奶蛙工作台") }
     val manage = { open("管理关注") }
     val schedule = { open("课程表") }
     val focus by journal.focus.view.collectAsStateWithLifecycle()
@@ -250,9 +274,10 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
         else -> CompanionScene.Idle
     }
     @Composable fun ReviewLink() {
+        if (note != null) return
         if (owner != model.reader || model.account?.canUse(owner,Instant.now().epochSecond) != true) return
         home.review?.let { summary ->
-            Text(summary,Modifier.fillMaxWidth().clickable(onClickLabel = "查看目标与规划") { open("目标与规划") }
+            Text(summary,Modifier.fillMaxWidth().clickable(onClickLabel = "查看联合规划") { open("联合规划") }
                 .padding(vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.primary)
         }
     }
@@ -282,11 +307,11 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
             .padding(horizontal = if (compact) 12.dp else 16.dp,vertical = 11.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
                 if (!compact) {
-                    FrogEntry(journal, 44.dp, scene = scene)
+                    FrogEntry(journal, 44.dp, scene = scene, onOpen = workbench)
                     Spacer(Modifier.width(12.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    if (compact) FrogEntry(journal, 40.dp, scene = scene)
+                    if (compact) FrogEntry(journal, 40.dp, scene = scene, onOpen = workbench)
                     Text("问问奶蛙",fontWeight = FontWeight.SemiBold,fontSize = 16.sp,lineHeight = 22.sp)
                     Text("AI 对话  ›",color = colors.primary,fontSize = 13.sp,lineHeight = 18.sp)
                 }
@@ -308,6 +333,10 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
         return
     }
     val fact = note.fact
+    @Composable fun PlanLink() {
+        val target = fact.destination()
+        if (target == "联合规划" || target == "奶蛙工作台") TextButton({ open(target) }) { Text(target) }
+    }
     val exams = current.notes.filter { it.fact.source == CampusSource.EXAMS &&
         it.fact.occupied.firstOrNull()?.first?.let { time -> time > now.toEpochMilli() } == true }
     @Composable fun StudyLink() {
@@ -339,13 +368,14 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
     val suggestion = panel.clickable(onClickLabel = "查看建议详情") { details = note }
     if (compact) {
         Column(suggestion.padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FrogEntry(journal, 40.dp, scene = scene)
+            FrogEntry(journal, 40.dp, scene = scene, onOpen = workbench)
             Text("奶蛙建议",fontWeight = FontWeight.SemiBold)
             Text(note.fact.title,maxLines = 2,overflow = TextOverflow.Ellipsis,color = colors.primary)
             Text(note.reason,maxLines = 3,overflow = TextOverflow.Ellipsis,fontSize = 13.sp)
             Button(chat) { Text("AI 对话") }
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 StudyLink()
+                PlanLink()
                 TextButton(manage) { Text("管理关注") }
                 TextButton(::ignore) { Text("忽略此条") }
             }
@@ -356,7 +386,7 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
     var expanded by remember(note.fact.key) { mutableStateOf(false) }
     Column(suggestion.padding(16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FrogEntry(journal, 44.dp, scene = scene)
+            FrogEntry(journal, 44.dp, scene = scene, onOpen = workbench)
             Spacer(Modifier.width(8.dp))
             Text("奶蛙建议",Modifier.weight(1f),fontWeight = FontWeight.SemiBold)
             Button(chat) { Text("AI 对话") }
@@ -370,6 +400,7 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
         if (advice.isNotBlank()) Text("模型建议 · $advice")
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             StudyLink()
+            PlanLink()
             if (note.plan.isNotEmpty()) Button({ draft = current to note.plan }) { Text("核对调整草案") }
             else if (fact.source != CampusSource.TASKS)
                 TextButton({ draft = current to listOf(PlanItem("核对${fact.title}",today)) }) { Text("加入待办") }

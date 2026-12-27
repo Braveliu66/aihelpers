@@ -8,6 +8,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -40,7 +42,7 @@ internal data class AdviceLimits(val daily: Long, val monthly: Long, val inputRa
     val valid get() = listOf(daily,monthly,inputRate,outputRate).all { it in 1..100_000_000_000L }
     fun charge(input: Int, output: Int): Long {
         require(valid && input in 0..10_000_000 && output in 0..10_000_000)
-        return (inputRate * input + outputRate * output + 999999) / 1000000
+        return tokenCharge(inputRate,outputRate,input,output)
     }
     fun accepts(amount: Long, day: Long, month: Long) = valid && amount > 0 &&
         day in 0..daily && month in day..monthly && amount <= daily-day && amount <= monthly-month
@@ -84,7 +86,18 @@ internal class ModelLedger(private val context: Context, private val owner: Stri
     private suspend fun save(o: JSONObject) {
         if (vault == null) memory = o else vault.save(o)
     }
-    suspend fun snapshot() = usageLock.withLock { read() }
+    private fun snapshotOf(data: JSONObject) = if (vault == null) JSONObject(data.toString()) else data
+    suspend fun snapshot() = usageLock.withLock { snapshotOf(read()) }
+    suspend fun savePrices(changes: JSONObject) = usageLock.withLock {
+        val data = read()
+        val prices = data.optJSONObject("prices") ?: JSONObject()
+        for (key in changes.keys()) {
+            if (changes.isNull(key)) prices.remove(key)
+            else prices.put(key,changes.getJSONObject(key).also { require(it.validPrice()) })
+        }
+        save(data.put("prices",prices))
+        snapshotOf(data)
+    }
     suspend fun update(policy: ModelPolicy) {
         usageLock.withLock { save(read().put("policy",policy.encode())) }
         if (owner != GUEST) {
@@ -93,22 +106,15 @@ internal class ModelLedger(private val context: Context, private val owner: Stri
         }
     }
 
-    private fun entry(label: String, model: String, tokens: Int, status: String, cost: Long) =
-        JSONObject().put("purpose",label).put("model",model).put("tokens",tokens)
+    private fun entry(label: String, model: String, status: String, cost: Long) =
+        JSONObject().put("purpose",label).put("model",model)
             .put("time",Instant.now().toString()).put("status",status).put("cost",cost)
-    private fun append(o: JSONObject, item: JSONObject) {
-        val log = o.optJSONArray("log") ?: JSONArray()
-        while (log.length() >= 200) log.remove(0)
-        o.put("log",log.put(item))
-    }
 
     suspend fun foreground(label: String, api: AssistantConfig, ans: Answer?) = usageLock.withLock {
         val data = read()
-        val policy = ModelPolicy.read(data.optJSONObject("policy"))
-        val same = policy.background?.let { it.endpoint == api.endpoint && it.model == api.model } == true
-        val cost = if (same && ans != null && ans.metered && policy.limits.valid)
-            policy.limits.charge(ans.inputTokens,ans.outputTokens) else -1L
-        append(data,entry(label,api.model,ans?.tokens ?: 0,if (ans == null) "未完成" else "已返回",cost))
+        val usage = ans?.withUsageTotal()
+        val cost = foregroundCharge(data,api,usage)
+        appendUsage(data,entry(label,api.model,if (ans == null) "未完成" else "已返回",cost).recordUsage(usage))
         save(data)
     }
 
@@ -126,7 +132,7 @@ internal class ModelLedger(private val context: Context, private val owner: Stri
         data.put("pending",policy.version)
         data.put("seen",seen.put(id,day)).put("day",day).put("month",month)
             .put("daily",spent+amount).put("monthly",monthSpent+amount)
-        append(data,entry("后台建议",requireNotNull(policy.background).model,0,"已预留",amount).put("id",id))
+        appendUsage(data,entry("后台建议",requireNotNull(policy.background).model,"已预留",amount).put("id",id))
         save(data)
         true
     }
@@ -146,7 +152,8 @@ internal class ModelLedger(private val context: Context, private val owner: Stri
         }
         if (data.optString("day") == day.toString()) data.put("daily",data.getLong("daily")+cost-held)
         if (data.optString("month") == day.toString().take(7)) data.put("monthly",data.getLong("monthly")+cost-held)
-        row.put("cost",cost).put("tokens",answer?.tokens ?: 0).put("status",if (uncertain) "用量异常，已暂停" else "已返回")
+        row.recordUsage(answer?.withUsageTotal()).put("cost",cost).put("holdOnly",answer?.metered != true)
+            .put("status",if (uncertain) "用量异常，已暂停" else "已返回")
         save(data)
     }
 }
@@ -168,6 +175,10 @@ class AdviceWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val owner = inputData.getString("owner") ?: return Result.failure()
         val app = applicationContext as Application
         if (owner == GUEST || owner == previewOwner) return Result.success()
+        return AgentWork.runBackground(app) { analyse(app,owner) } ?: Result.retry()
+    }
+
+    private suspend fun analyse(app: Application, owner: String): Result {
         try {
             val session = DeviceSession(app)
             suspend fun active() = session.restore()?.canUse(owner,Instant.now().epochSecond) == true
@@ -197,7 +208,7 @@ class AdviceWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 answer = askModel(api,body)
                 if (valid()) storeInsightAdvice(app,owner,candidate.key,answer.text.take(1200))
             } finally {
-                ledger.settle(policy,key,answer,today)
+                withContext(NonCancellable) { ledger.settle(policy,key,answer,today) }
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { return Result.failure() }

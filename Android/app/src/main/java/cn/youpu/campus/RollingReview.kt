@@ -14,17 +14,18 @@ internal data class GoalSuggestion(val goal: AgentGoal, val route: RoutePlan, va
     val rejected: Boolean, val history: String, val reason: String)
 internal data class ReviewReport(val settings: JSONObject, val enabled: Boolean, val days: List<ReviewDay>,
     val facts: List<InsightFact>, val suggestions: List<GoalSuggestion>, val remaining: List<String> = emptyList(),
-    val bindings: Map<String,StudyExam?> = emptyMap())
+    val bindings: Map<String,StudyExam?> = emptyMap(), val unified: UnifiedPlan? = null)
 
 internal fun JournalStore.updateReviewSettings(key: String, value: Any) = atomic {
     putPlanning(REVIEW_SETTINGS,(planning(REVIEW_SETTINGS) ?: JSONObject()).put(key,value))
     if (key == "execution" && value == false) {
         clearPlanning("day/")
         clearPlanning("choice/")
+        clearPlanFeedback()
     }
 }
 
-private fun JournalStore.linksFor(): Map<String,Set<String>> {
+internal fun JournalStore.linksFor(): Map<String,Set<String>> {
     val result = mutableMapOf<String,MutableSet<String>>()
     readableDatabase.rawQuery("SELECT task,goal FROM goal_task",null).use {
         while (it.moveToNext()) result.getOrPut(it.getString(0)) { mutableSetOf() }.add(it.getString(1))
@@ -32,7 +33,13 @@ private fun JournalStore.linksFor(): Map<String,Set<String>> {
     return result
 }
 
+internal fun JournalStore.keepWeeklyPlan(plan: UnifiedPlan) = atomic {
+    putPlanning("decision/weekly",JSONObject().put("key",plan.key))
+    recordPlanDecision(plan.key,"维持原计划")
+}
+
 internal fun JournalStore.rememberChoice(item: GoalSuggestion, operation: String?) {
+    if (operation == null) recordPlanDecision(item.key,"先不调整")
     val record = JSONObject().put("date",LocalDate.now().toString()).put("accepted",operation != null)
     if (operation != null) record.put("operation",operation)
     putPlanning("decision/"+item.goal.id,record.put("key",item.key))
@@ -98,10 +105,11 @@ internal fun reviewPace(days: List<ReviewDay>, minutes: Int): Pair<Int,String> {
 private fun JournalStore.suggest(goal: AgentGoal, goals: List<AgentGoal>, docs: List<JSONObject>,
     links: Map<String,Set<String>>, facts: List<InsightFact>, settings: JSONObject,
     now: LocalDateTime, pace: Pair<Int,String>, extras: Map<String,List<StudyWindow>>,
-    bindings: Map<String,StudyExam?>, progress: Map<String,StudyProgress>): GoalSuggestion {
+    bindings: Map<String,StudyExam?>, progress: Map<String,StudyProgress>,
+    claimed: Set<String>, reservations: List<StudyWindow>): GoalSuggestion {
     val stages = goals.filter { it.stage && it.parentId == goal.id }
     val route = planRoute(goal,stages,docs,links,facts,now,settings.optInt("from",18),settings.optInt("until",21),
-        pace.first,extras,bindings,progress)
+        pace.first,extras,bindings,progress,claimed,reservations,settings.optLong("rest",15))
     // 忽略核实时间、随机生成的阶段 ID 和当前分钟。仅实质变化才重新开口。
     val periods = route.allocation.items.mapNotNull { it.source?.let(::JSONObject)?.studyPeriod() } +
         route.allocation.missing.mapNotNull { it.original?.studyPeriod() }
@@ -121,7 +129,8 @@ private fun JournalStore.suggest(goal: AgentGoal, goals: List<AgentGoal>, docs: 
     return GoalSuggestion(goal,route,key,rejected,history,pace.second)
 }
 
-internal suspend fun JournalStore.rollingReview(context: Context, now: LocalDateTime, home: Boolean = false): ReviewReport {
+internal suspend fun JournalStore.rollingReview(context: Context, now: LocalDateTime, home: Boolean = false,
+    library: AgentLibrary? = null, favoredGoal: String? = null): ReviewReport {
     val settings = planning(REVIEW_SETTINGS) ?: JSONObject()
     val guest = owner == GUEST || owner == previewOwner
     val state = if (guest) null else insightState(context,owner)
@@ -129,8 +138,8 @@ internal suspend fun JournalStore.rollingReview(context: Context, now: LocalDate
     val empty = ReviewReport(settings,enabled,emptyList(),emptyList(),emptyList())
     if (!enabled) return empty
     val goals = agentGoals()
-    val active = goals.filter { g -> !g.stage && g.status == "进行中" &&
-        (g.parentId == null || goals.any { it.id == g.parentId && it.status == "进行中" }) }.sortedBy { it.priority }
+    val byId = goals.associateBy { it.id }
+    val active = goals.filter { !it.stage && byId.activeLineage(it.id).isNotEmpty() }.sortedBy { it.priority }
     val execution = settings.optBoolean("execution")
     if (home && active.isEmpty() && !execution) return empty
     val docs = taskDocs()
@@ -143,9 +152,26 @@ internal suspend fun JournalStore.rollingReview(context: Context, now: LocalDate
     val links = linksFor()
     val facts = if (guest) emptyList() else companionSchedule(context,owner,settings.optBoolean("weeks"))
     val bindings = studyBindings(docs,studyExams(facts,now),state?.revision ?: -1L,System.currentTimeMillis())
-    val suggestions = active.map { suggest(it,goals,docs,links,facts,settings,now,pace,extras,bindings,progress) }
+    val morning = if (execution && active.isNotEmpty()) morningPlanGoals(context,owner,now.toLocalDate(),library)
+        else emptySet()
+    val unified = if (active.isEmpty()) null else unifiedPlan(goals,docs,links,facts.lessonWindows(),now,settings,
+        extras,progress,bindings,state?.revision ?: -1L,pace.first,favoredGoal,morning,
+        planning(WEEKLY_UNDO_VERSION)?.optString("id").orEmpty()).let {
+        if (planning("decision/weekly")?.optString("key") == it.key) it.copy(rejected=true,riskUntil=null) else it
+    }
+    // 周计划只分配一次。后续阶段共用同一组占用，已分配或已计入缺口的共享待办不再试排。
+    val claimed = (settings.lockedStudyIds() + unified?.tasks.orEmpty().keys).toMutableSet()
+    val reservations = unified?.items.orEmpty().flatMap { it.periods() }.toMutableList()
+    val suggestions = active.map { goal ->
+        val suggestion = suggest(goal,goals,docs,links,facts,settings,now,pace,extras,bindings,progress,claimed,reservations)
+        val allocation = suggestion.route.allocation
+        allocation.items.mapNotNullTo(claimed) { it.existing?.id }
+        allocation.missing.mapNotNullTo(claimed) { it.original?.itemId }
+        allocation.items.flatMapTo(reservations) { it.periods() }
+        suggestion
+    }
     if (state != null && state.revision != insightState(context,owner).revision) return empty.copy(enabled=false)
-    return ReviewReport(settings,true,days,facts,suggestions,if (home) emptyList() else studyRemainders(docs,progress),bindings)
+    return ReviewReport(settings,true,days,facts,suggestions,if (home) emptyList() else studyRemainders(docs,progress),bindings,unified)
 }
 
 internal suspend fun reviewGoalProgress(context: Context, owner: String): String? = withContext(Dispatchers.IO) {
@@ -156,7 +182,11 @@ internal suspend fun reviewGoalProgress(context: Context, owner: String): String
         if (!report.enabled) return@use null
         val ready = report.suggestions.filterNot { it.rejected }
         val gaps = ready.sumOf { it.route.allocation.missing.size }
+        val week = report.unified?.takeUnless { it.rejected }
         when {
+            week != null && week.netGapMinutes > 0 -> "本周净缺 ${gapText(week.netGapMinutes)}，查看目标取舍"
+            week != null && week.missingMinutes > 0 -> "还有 ${week.missingMinutes} 分钟未排入，核对截止和连续空档"
+            week != null && week.items.isNotEmpty() -> "本周有 ${week.items.size} 项调整草案，点此逐项核对"
             gaps > 0 -> "有待办暂时排不下，查看时间缺口"
             ready.any { it.route.allocation.items.any { p -> p.existing != null } } -> "有新的调整草案，点此核对时段"
             now.dayOfWeek == DayOfWeek.SUNDAY && report.settings.optBoolean("execution") -> "本周回顾已就绪，看看下周的安排"

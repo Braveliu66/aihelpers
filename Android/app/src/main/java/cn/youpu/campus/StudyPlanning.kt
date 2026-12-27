@@ -31,6 +31,9 @@ internal fun remainingStudyMinutes(minutes: Int, progress: StudyProgress?): Int 
     return ((minutes.toLong() * (total-done) + total - 1) / total).toInt()
 }
 
+internal fun PlanItem.periods() = listOfNotNull(if (start != null && end != null)
+    StudyWindow(day.atTime(start),day.atTime(end)) else null) + extraSlots.orEmpty()
+
 // 手动编辑后或从备选恢复，都用当前可读的课考时段重新检查。其他待办冲突由 planIssue 复核。
 internal fun studyIssues(items: List<PlanItem>, busy: List<StudyWindow>, exams: List<StudyExam>,
                          deadlines: Map<String,Long>, now: LocalDateTime,
@@ -38,13 +41,11 @@ internal fun studyIssues(items: List<PlanItem>, busy: List<StudyWindow>, exams: 
     for (item in items) {
         val id = item.existing?.id ?: continue
         val limit = deadlines[id]
-        val primary = if (item.start != null && item.end != null)
-            StudyWindow(item.day.atTime(item.start),item.day.atTime(item.end)) else null
-        val periods = listOfNotNull(primary) + item.extraSlots.orEmpty()
+        val periods = item.periods()
         val original = previous[id].orEmpty() + listOfNotNull(item.source?.let { JSONObject(it).studyPeriod() })
         val active = periods.filter { it.end > now }
         val warning = when {
-            primary == null -> "请选择复习起止时间。"
+            item.start == null || item.end == null -> "请选择复习起止时间。"
             limit != null && exams.none { it.epoch == limit } -> "无法核实关联考试，请重新选择。"
             periods.any { it.start < now && it !in original } -> "时段已开始，请另选时间。"
             limit != null && active.any { it.end > localStudyTime(limit) } -> "请安排在考试前完成。"
@@ -59,22 +60,27 @@ internal const val STUDY_BINDING = "study-exam/"
 
 // 已有本机关联、暂时读不到考试时保留空值，不能把旧草案当作没有考试的待办。
 internal fun StudyDraft.constraints(rows: List<PlanItem>, bindings: Map<String,StudyExam?>,
-    goals: List<AgentGoal>, now: LocalDateTime): Map<String,String> = buildMap {
-    val active = goals.filter { it.status == "进行中" }.associateBy { it.id }
+    goals: List<AgentGoal>, now: LocalDateTime, links: Map<String,Set<String>> = emptyMap(),
+    locked: Set<String> = emptySet()): Map<String,String> = buildMap {
+    val byId = goals.associateBy { it.id }
     for (row in rows) {
         val id = row.existing!!.id
+        if (id in locked) {
+            put(id,"原安排已锁定。请先在路线与复盘中解除锁定。")
+            continue
+        }
         val exam = bindings[id]
         if (id in bindings && exam == null || exam?.key != examKeys[id] || exam?.epoch != deadlines[id]) {
             put(id,"考试关联已变化或暂不可用，请重新核对后试排。")
             continue
         }
-        val goal = active[row.source?.let { JSONObject(it).optString("goal") }] ?: continue
-        val main = if (row.start == null || row.end == null) null
-            else StudyWindow(row.day.atTime(row.start),row.day.atTime(row.end))
-        val periods = listOfNotNull(main) + row.extraSlots.orEmpty()
-        if (periods.any { it.end > now && (goal.start != null && it.start.toLocalDate() < goal.start ||
-                goal.end != null && it.end.toLocalDate() > goal.end) })
-            put(id,"超出「${goal.title}」的目标日期，请核对复习时段。")
+        val targets = links[id] ?: setOfNotNull(row.source?.let { JSONObject(it).optString("goal") })
+        val periods = row.periods()
+        for (goal in targets.flatMap { byId.activeLineage(it) }) {
+            if (periods.any { it.end > now && (goal.start != null && it.start.toLocalDate() < goal.start ||
+                    goal.end != null && it.end.toLocalDate() > goal.end) })
+                put(id,"超出「${goal.title}」的目标日期，请核对复习时段。")
+        }
     }
 }
 
@@ -104,7 +110,7 @@ internal data class StudyPlanningData(
     val docs: List<JSONObject>, val extras: Map<String,List<StudyWindow>>,
     val progress: Map<String,StudyProgress>, val goals: Map<String,AgentGoal>,
     val facts: List<InsightFact>, val exams: List<StudyExam>, val bindings: Map<String,StudyExam?>,
-    val drafts: List<StudyDraft>, val permission: Long
+    val drafts: List<StudyDraft>, val permission: Long, val locks: Set<String> = emptySet()
 ) {
     val tasks = docs.filter { taskActive(it) && !it.optBoolean("paused") && it.optString("repeat").isBlank() }
     fun goal(task: JSONObject) = goals[task.optString("goal")]
@@ -123,5 +129,6 @@ internal fun JournalStore.studyData(facts: List<InsightFact>, permission: Long):
     val exams = studyExams(facts,LocalDateTime.now())
     return StudyPlanningData(docs,studyExtras(docs),studyProgress(docs),agentGoals().filter { it.status == "进行中" }
         .associateBy { it.id },facts,exams,studyBindings(docs,exams,permission,System.currentTimeMillis()),
-        if (owner == GUEST || owner == previewOwner) emptyList() else savedStudyDrafts(docs,permission),permission)
+        if (owner == GUEST || owner == previewOwner) emptyList() else savedStudyDrafts(docs,permission),permission,
+        planning(REVIEW_SETTINGS)?.lockedStudyIds().orEmpty())
 }

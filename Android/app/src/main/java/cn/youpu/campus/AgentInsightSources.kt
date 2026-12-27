@@ -296,9 +296,18 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
         cache.revision = state.revision
         cache.until = stamp.plusSeconds(300)
     }
-    val notes = summarize(state)
+    val base = summarize(state)
+    val extra = withContext(Dispatchers.IO) {
+        JournalStore(context,owner).use { store ->
+            store.multiGoalRisks(context,state,Instant.now()) +
+                AgentTaskStore(store).list().filterNot { model.campusDenied && it.kind.source != CampusSource.TASKS }
+                    .mapNotNull { it.homeNote(state,Instant.now()) }
+        }
+    }
+    val notes = (extra + base).sortedByDescending { it.rank }
     if (!valid() || journal.version != version || model.academicRevision != academic) throw CancellationException()
-    val first = notes.firstOrNull()
+    // 本机汇总和委托可能跨来源，不作为后台模型输入。
+    val first = notes.firstOrNull()?.takeIf { it in base }
     val paid = if (first == null) false else try {
         val policy = ModelPolicy.read(ModelLedger(context,owner).snapshot().optJSONObject("policy"))
         policy.background != null && policy.limits.valid && first.fact.source in policy.sources
