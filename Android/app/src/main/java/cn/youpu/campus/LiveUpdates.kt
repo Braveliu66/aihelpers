@@ -34,6 +34,8 @@ internal class LiveUpdates(val owner: String) {
     fun changes(topic: String) = snapshotFlow { revision(topic) }
 
     internal fun accept(topic: String) {
+        if (topic == "daily") ContentCache.changed("ai-daily")
+        if (topic == "campus") ContentCache.changed("campus")
         if (topic == "ready") ready++ else topics[topic]?.let { it.intValue++ }
         if (topic == "market_message") topics.getValue("market").intValue++
     }

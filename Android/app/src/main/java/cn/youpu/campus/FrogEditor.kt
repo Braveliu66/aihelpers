@@ -63,8 +63,8 @@ internal fun decodeLook(stored: String?): FrogLook {
 private val looks = WeakHashMap<JournalSession, MutableState<FrogLook>>()
 
 @Composable
-internal fun FrogEntry(journal: JournalSession, size: Dp, labelled: Boolean = false,
-                       scene: CompanionScene = CompanionScene.Idle) {
+internal fun FrogEntry(journal: JournalSession, size: Dp, scene: CompanionScene = CompanionScene.Idle,
+                       onOpen: (() -> Unit)? = null) {
     val context = LocalContext.current
     val prefs = remember(journal) {
         if (journal.owner == GUEST) null else context.getSharedPreferences("frog-appearance", Context.MODE_PRIVATE)
@@ -73,28 +73,11 @@ internal fun FrogEntry(journal: JournalSession, size: Dp, labelled: Boolean = fa
         looks.getOrPut(journal) { mutableStateOf(decodeLook(prefs?.getString(journal.owner, null))) }
     }
     var open by remember(journal) { mutableStateOf(false) }
-    val c = MaterialTheme.colorScheme
     val action = Modifier.mintPress().clip(RoundedCornerShape(16.dp))
-        .clickable(role = Role.Button) { open = true }
-    if (labelled && size > 64.dp) {
-        FrogAvatar(saved, Modifier.size(size).semantics { contentDescription = "奶蛙，点一下打招呼" }, scene = scene)
-        FilledTonalButton({ open = true }) {
-            Glyph(R.drawable.mint_sparkles, size = 16)
-            Spacer(Modifier.width(6.dp))
-            Text("装扮奶蛙")
-        }
-    } else if (labelled) {
-        Row(action.background(c.primaryContainer.copy(alpha = .68f)).heightIn(min = 44.dp)
-            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FrogAvatar(saved, Modifier.size(size), scene = scene)
-            Text("装扮奶蛙", fontSize = 14.sp, color = c.onPrimaryContainer, fontWeight = FontWeight.Medium)
-            Glyph(R.drawable.mint_chevron_right, tint = c.onPrimaryContainer, size = 14)
-        }
-    } else {
-        Box(action.semantics { contentDescription = "装扮奶蛙" }, contentAlignment = Alignment.Center) {
-            FrogAvatar(saved, Modifier.size(size), scene = scene)
-        }
+        .clickable(role = Role.Button) { if (onOpen != null) onOpen() else open = true }
+    Box(action.semantics { contentDescription = if (onOpen == null) "装扮奶蛙" else "奶蛙工作台" },
+        contentAlignment = Alignment.Center) {
+        FrogAvatar(saved, Modifier.size(size), scene = scene)
     }
     if (open) FrogEditor(saved, prefs == null, { open = false }) { look ->
         prefs?.edit()?.putString(journal.owner, look.encode())?.apply()

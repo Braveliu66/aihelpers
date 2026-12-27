@@ -107,7 +107,8 @@ internal class AcademicChanges {
 }
 
 // 空教室整批独立加密，切换个人栏目无需反复解密整学期教室表。
-internal class AcademicStore(private val app: Application, private val sessions: DeviceSession) {
+internal class AcademicStore(private val app: Application, private val sessions: DeviceSession,
+                             private val onCleared: (String) -> Unit = {}) {
     val changes = AcademicChanges()
     // 预加载由 CampusModel 统一发出版本号。单独查看教务页也可能写入新记录。
     var homeRevision by mutableIntStateOf(0)
@@ -123,10 +124,14 @@ internal class AcademicStore(private val app: Application, private val sessions:
         app.getSharedPreferences("active-session", Application.MODE_PRIVATE).getString("owner", null)
 
     suspend fun clear(owner: String) = lock.withLock {
-        file(owner, "jobs").forget()
-        file(owner, "rooms").forget()
         cleared++
-        homeRevision++
+        try {
+            file(owner, "jobs").forget()
+            file(owner, "rooms").forget()
+        } finally {
+            homeRevision++
+            onCleared(owner)
+        }
     }
 
     private suspend fun read(owner: String, section: String) = try {

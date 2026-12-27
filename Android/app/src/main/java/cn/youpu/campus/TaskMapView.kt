@@ -178,7 +178,7 @@ internal fun TaskCalendarView(session: JournalSession, model: CampusModel?, rows
         }
     }
     adjustment?.let {
-        AgentPlanDraft(session,listOf(it),{ adjustment = null })
+        AgentPlanDraft(session,listOf(it),emptyList(),{ adjustment = null },manual=true)
         return
     }
     if (entries == null) {

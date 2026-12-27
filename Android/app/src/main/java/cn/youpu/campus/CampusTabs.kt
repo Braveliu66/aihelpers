@@ -7,14 +7,12 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.platform.LocalDensity
@@ -23,6 +21,8 @@ import java.util.Locale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.youpu.campus.R.drawable as Art
@@ -43,8 +43,18 @@ private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScop
 
 @Composable
 fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val owner = if (guest || model.preview) GUEST else model.reader ?: GUEST
+    val appearance = remember(owner,model.preview) { AccountAppearanceStore(model.getApplication(),owner) }
+    LaunchedEffect(appearance) { appearance.load() }
+    CompositionLocalProvider(LocalAccountAppearance provides appearance.profile) {
+        CampusContent(model,guest,owner,appearance,leaveGuest)
+    }
+}
+
+@Composable
+private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, appearance: AccountAppearanceStore,
+                          leaveGuest: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val journal = remember(owner) { model.journal(owner) }
     JournalErrors(journal)
     LaunchedEffect(owner,journal) { FocusStore.get(context).select(owner,journal) }
@@ -166,6 +176,8 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                 }
             }
             "聊一聊", "我的 AI 伙伴" -> site = "assistant"
+            "奶蛙工作台" -> site = "assistant-hub"
+            "联合规划" -> site = "assistant-review"
             "目标与规划" -> site = "goals"
             "复习试排" -> site = "study"
             "管理关注" -> site = "insights"
@@ -257,7 +269,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
         if (site == "goals" || site == "insights") {
             key(owner,site) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
-                    if (site == "goals") AgentPlanScreen(journal,{ site = "" })
+                    if (site == "goals") AgentPlanScreen(journal,{ site = "" },workbench={ openFunction("奶蛙工作台") })
                     else AgentInsightSettings(model,journal) { site = "" }
                 }
             }
@@ -283,14 +295,16 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             }
             return@Box
         }
-        if (site == "assistant" || site == "assistant-settings" || site == "assistant-memory") {
+        if (site in setOf("assistant","assistant-settings","assistant-memory","assistant-hub","assistant-review")) {
             key(owner, site) {
                 val start = when (site) {
                     "assistant-settings" -> "settings"
                     "assistant-memory" -> "library"
+                    "assistant-hub" -> "hub"
+                    "assistant-review" -> "review"
                     else -> ""
                 }
-                AssistantScreen(model, journal, remember { model.assistant(journal) }, start) { site = "" }
+                AssistantScreen(model, journal, remember { model.assistant(journal) }, start, navigate=::openFunction) { site = "" }
             }
             return@Box
         }
@@ -389,7 +403,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                             site = "advice"
                         }
                         1 -> CampusTools(homePrefs, homeKey, week, toolQuery, { toolQuery = it }, ::openFunction)
-                        else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) {
+                        else -> MyPage(model, guest, appearance, ::openSchedule, { friend?.revokeAccess() }) {
                             openFunction(if (it == "消息通知") "通知设置" else it)
                         }
                     }
@@ -481,18 +495,32 @@ private fun CampusTitle(tab: Int, scroll: ScrollState, week: Week?, owner: Strin
 }
 
 @Composable
-private fun MyPage(model: CampusModel, guest: Boolean, schedule: () -> Unit, revoked: () -> Unit, show: (String) -> Unit) {
+private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppearanceStore,
+                   schedule: () -> Unit, revoked: () -> Unit, show: (String) -> Unit) {
     val account = model.account
     val academic = !guest && !model.preview && model.academic
     val c = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().background(c.surface, round).padding(18.dp),
+    val fallback = if (model.preview) "威海校区学生" else if (academic) "教务账号" else account?.username ?: "体验访客"
+    val profile = appearance.profile
+    val scope = rememberCoroutineScope()
+    var editing by remember(appearance) { mutableStateOf(false) }
+    if (editing) key(appearance) {
+        AccountAppearanceEditor(profile,fallback,guest || model.preview,{ editing = false },appearance::save)
+    }
+    Row(Modifier.fillMaxWidth().background(c.surface, round).mintPress()
+        .clickable(enabled = appearance.ready || appearance.failed,onClickLabel = "编辑头像和昵称") {
+            if (appearance.failed) scope.launch { appearance.load() } else editing = true
+        }.padding(18.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Image(painterResource(Art.wenxiaodong), null, Modifier.size(58.dp).clip(CircleShape))
-        Column {
-            Text(if (model.preview) "威海校区学生" else if (academic) "教务账号" else account?.username ?: "体验访客", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        AccountAvatar(profile,fallback,58)
+        Column(Modifier.weight(1f)) {
+            Text(profile.nickname.ifBlank { fallback }, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(if (model.preview) "$school · 仅公开信息" else if (academic) school else if (guest) "尚未登录" else "问小懂账号",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (appearance.failed) Text("资料读取失败，点击重试",color = c.error,fontSize = 13.sp)
         }
+        Text(if (appearance.failed) "重试" else "编辑",color = c.primary,fontSize = 14.sp)
     }
     val groups = listOf(
         listOf("教务个人数据" to Art.mint_graduation_cap, "首页卡片" to Art.mint_panels_top_left),

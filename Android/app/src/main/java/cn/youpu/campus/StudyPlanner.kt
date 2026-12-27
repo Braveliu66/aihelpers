@@ -1,21 +1,25 @@
 package cn.youpu.campus
 
 import org.json.JSONObject
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
 internal data class StudyNeed(
     val id: String, val minutes: Int, val deadline: LocalDateTime? = null, val locked: Boolean = false,
-    val subject: String = "", val weight: Int = 0, val earliest: LocalDateTime? = null
+    val subject: String = "", val weight: Int = 0, val earliest: LocalDateTime? = null,
+    val morning: Boolean = false, val preferredDay: LocalDate? = null
 )
 
 internal data class StudyProposal(
-    val items: List<PlanItem>, val messages: List<String>, val missingMinutes: Int, val missingCount: Int = 0
+    val items: List<PlanItem>, val messages: List<String>, val missingMinutes: Int, val missingCount: Int = 0,
+    val demand: Map<String,Int> = emptyMap(), val missing: Map<String,Int> = emptyMap(),
+    val capacity: Int = 0
 )
 
 private fun LocalDateTime.nextMinute() = truncatedTo(ChronoUnit.MINUTES).let { if (it < this) it.plusMinutes(1) else it }
 
-private fun StudyWindow.withRest(rest: Long) = StudyWindow(start.minusMinutes(rest),end.plusMinutes(rest))
+internal fun StudyWindow.withRest(rest: Long) = StudyWindow(start.minusMinutes(rest),end.plusMinutes(rest))
 
 // 待办主段只有一个日期，跨午夜的窗口需要按自然日分开。
 private fun dailyWindows(windows: List<StudyWindow>, now: LocalDateTime): List<StudyWindow> {
@@ -54,27 +58,31 @@ private class StudyWork(
 
 internal fun planStudy(
     docs: List<JSONObject>, requests: List<StudyNeed>, windows: List<StudyWindow>, occupied: List<StudyWindow>,
-    extras: Map<String,List<StudyWindow>>, now: LocalDateTime, split: Boolean, restMinutes: Int
+    extras: Map<String,List<StudyWindow>>, now: LocalDateTime, split: Boolean, restMinutes: Int,
+    sharedWindows: Boolean = false
 ): StudyProposal {
     val all = docs.associateBy { it.getString("id") }
     val reserved = all.filterValues { taskActive(it) && !it.optBoolean("paused") }
-        .mapValues { it.value.studyPeriods(extras) }
+        .mapValues { it.value.studyPeriods(extras) }.filterValues { it.isNotEmpty() }
     val open = dailyWindows(windows,now)
     val rest = restMinutes.coerceAtLeast(0).toLong()
+    // 联合方案只用已统一扣过原时段的空档，逐项确认时不依赖另一项被移走。
+    val available = if (sharedWindows)
+        freeStudyWindows(open,occupied + reserved.values.flatten().map { it.withRest(rest) }) else open
     val pending = mutableListOf<StudyWork>()
     val coveredSubjects = mutableSetOf<String>()
     val messages = mutableListOf<String>()
-    var missing = 0
-    var count = 0
-    fun report(title: String, minutes: Int, reason: String) {
-        count++
-        missing += minutes
+    val missing = mutableMapOf<String,Int>()
+    val demand = mutableMapOf<String,Int>()
+    fun report(id: String, title: String, minutes: Int, reason: String) {
+        missing[id] = minutes
         messages += "「$title」$reason，还缺 $minutes 分钟。"
     }
     for (need in requests.distinctBy { it.id }.filter { it.minutes > 0 }) {
+        demand[need.id] = need.minutes
         val doc = all[need.id]
         if (doc == null || !taskActive(doc)) {
-            report(doc?.optString("title") ?: "原待办",need.minutes,"已不可用")
+            report(need.id,doc?.optString("title") ?: "原待办",need.minutes,"已不可用")
             continue
         }
         val title = doc.getString("title")
@@ -83,24 +91,23 @@ internal fun planStudy(
         // 排期会改计划日，只有本人明确设置的可做时间才是固定下界。
         val adjusted = JSONObject(doc.toString()).put("date",first.toLocalDate().toString())
         val wait = taskWait(adjusted,docs,first)
-        if (doc.optString("repeat").isNotBlank() || wait.isNotBlank()) {
-            report(title,need.minutes,wait.ifBlank { "重复事项请单独调整" })
-            continue
-        }
-        val (history,future) = reserved.getValue(need.id).partition { it.end <= now }
-        val conflicts = occupied + reserved.filterKeys { it != need.id }.values.flatten()
+        val (history,future) = reserved[need.id].orEmpty().partition { it.end <= now }
+        val conflicts = if (future.isEmpty()) emptyList() else occupied + reserved.filterKeys { it != need.id }.values.flatten()
         val kept = future.filter { slot ->
             maxOf(now,slot.start) >= first && slot.end <= limit && conflicts.none(slot::overlaps)
         }
-        val covered = kept.sumOf { StudyWindow(maxOf(it.start,now),it.end).minutes.toInt() }
+        val covered = dailyWindows(kept,now).sumOf { it.minutes.toInt() }
         val left = need.minutes - covered
+        demand[need.id] = left.coerceAtLeast(0)
         if (covered > 0) coveredSubjects += need.subject.ifBlank { need.id }
         when {
             left <= 0 -> messages += "「$title」已有时段足够，无需补排。"
-            need.locked -> report(title,left,"已锁定，保留原安排")
+            doc.optString("repeat").isNotBlank() || wait.isNotBlank() ->
+                report(need.id,title,left,wait.ifBlank { "重复事项请单独调整" })
+            need.locked -> report(need.id,title,left,"已锁定，保留原安排")
             future.any { it.start < now && (it !in kept || it.start.toLocalDate() < now.toLocalDate()) } ->
-                report(title,left,"进行中的时段需先核对，保留原安排")
-            first >= limit -> report(title,left,"截止前没有可用时段")
+                report(need.id,title,left,"进行中的时段需先核对，保留原安排")
+            first >= limit -> report(need.id,title,left,"截止前没有可用时段")
             else -> pending += StudyWork(need,doc,first,limit,history,kept,left)
         }
     }
@@ -109,8 +116,10 @@ internal fun planStudy(
     val scheduled = mutableListOf<StudyWindow>()
     fun allocate(work: StudyWork, reserve: List<StudyWork>) {
         // 其他待办的原时段始终占用，即使只确认当前一项也不会撞上未采纳的安排。
-        val fixed = reserved.filterKeys { it != work.need.id }.values.flatten() + work.history + work.kept
-        val free = freeStudyWindows(open,occupied + fixed.map { it.withRest(rest) } + scheduled)
+        val free = if (sharedWindows) freeStudyWindows(available,scheduled) else {
+            val fixed = reserved.filterKeys { it != work.need.id }.values.flatten() + work.history + work.kept
+            freeStudyWindows(open,occupied + fixed.map { it.withRest(rest) } + scheduled)
+        }
         var budget = work.left.toLong()
         if (split && reserve.isNotEmpty()) {
             val capacity = free.sumOf { it.minutes }
@@ -121,8 +130,16 @@ internal fun planStudy(
                 budget = minOf(budget,maxOf(minimum,capacity - base))
             }
         }
+        fun fits(start: LocalDateTime, window: StudyWindow) = start.plusMinutes(budget) <= minOf(window.end,work.limit)
+        val morning = if (!work.need.morning) null else free.firstNotNullOfOrNull { window ->
+            val start = maxOf(window.start,work.first,window.start.toLocalDate().atTime(6,0)).nextMinute()
+            if (start.hour in 6..11 && fits(start,window)) StudyWindow(start,window.end) else null
+        }
+        val preferred = morning ?: work.need.preferredDay?.let { day -> free.find {
+            it.start.toLocalDate() == day && fits(maxOf(it.start,work.first).nextMinute(),it)
+        } }
         var earliest = work.first
-        for (window in free) {
+        for (window in preferred?.let { listOf(it) } ?: free) {
             if (budget <= 0) break
             val start = maxOf(window.start,earliest).nextMinute()
             val room = StudyWindow(start,minOf(window.end,work.limit)).minutes
@@ -147,8 +164,12 @@ internal fun planStudy(
     }
     for (work in pending) {
         if (work.left > 0) allocate(work,emptyList())
-        if (work.left > 0) report(work.doc.getString("title"),work.left,
-            if (split) "可用时间不足" else "没有足够的连续时间")
+        if (work.left > 0) {
+            val limit = if (work.limit <= (open.lastOrNull()?.end ?: now)) "截止前" else ""
+            report(work.need.id,work.doc.getString("title"),work.left,
+                limit + if (split) "可用时间不足" else "没有足够的连续时间")
+        }
     }
-    return StudyProposal(pending.filter { it.added.isNotEmpty() }.map { it.item() },messages,missing,count)
+    return StudyProposal(pending.filter { it.added.isNotEmpty() }.map { it.item() },messages,
+        missing.values.sum(),missing.size,demand,missing,if (sharedWindows) available.sumOf { it.minutes.toInt() } else 0)
 }

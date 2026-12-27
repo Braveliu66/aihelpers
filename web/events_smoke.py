@@ -176,7 +176,11 @@ with sync_playwright() as driver:
         page.add_init_script("""sessionStorage.setItem('wxd:session','isolated-companion')
           if (!sessionStorage.getItem('seeded')) {
             localStorage.setItem('wxd:student:demo-only:tasks',JSON.stringify([
-              {id:'t',title:'私有任务',date:'2027-03-01',start:'2027-03-01T09:20',end:'2027-03-01T09:40',done:false}]))
+              {id:'t',title:'私有任务',date:'2027-03-01',start:'2027-03-01T09:20',end:'2027-03-01T09:40',done:false},
+              {id:'d',title:'私有截止任务',date:'2027-03-01',start:'2027-03-01T11:15',end:'2027-03-01T12:15',
+               deadline:'2027-03-01T11:45',done:false},
+              {id:'next',title:'下一项',date:'2027-03-01',start:'2027-03-01T13:30',end:'2027-03-01T14:30',
+               deadline:'2027-03-01T14:00',done:false}]))
             sessionStorage.setItem('seeded','1')
           }""")
         page.route("**/*",reply)
@@ -228,6 +232,12 @@ with sync_playwright() as driver:
         assert not page.evaluate(shown), 'quiet'
         settings.click()
         sheet.get_by_label('免打扰',exact=True).uncheck()
+        sheet.get_by_role('button',name='忙碌 30 分钟').click()
+        page.keyboard.press('Escape')
+        expect(assistant).to_contain_text('忙碌中')
+        assert not page.evaluate(shown), 'manually busy'
+        settings.click()
+        sheet.get_by_role('button',name='结束忙碌').click()
         page.keyboard.press('Escape')
         expect(page.locator('.toast')).to_contain_text('时间冲突')
         assert page.evaluate(shown) and '私有任务' not in page.evaluate(shown)
@@ -267,6 +277,52 @@ with sync_playwright() as driver:
         expect(assistant).to_contain_text('课表与已安排的日程时段重叠')
         expect(page.locator('.toast')).to_contain_text('时间冲突')
         assert len(page.evaluate("JSON.parse("+shown+")")) == 2
+        # Restore the current, still-readable exam. Restoring does not clear warning history.
+        assistant.get_by_text('忽略',exact=True).click()
+        settings.click()
+        sheet.get_by_role('button',name='恢复 测试考试 · 考试').click()
+        page.keyboard.press('Escape')
+        expect(assistant).to_contain_text('测试考试')
+        # A known calendar appointment postpones a task deadline warning. Expired events
+        # drop out on resume. Revoking access while busy must suppress the pending warning.
+        schedule['weeks'][0]['data']['entries'].pop()
+        page.evaluate("window.dispatchEvent(new Event('refresh-school'))")
+        personal('10:00')
+        at('10:01')
+        settings.click()
+        sheet.get_by_label('待办时段',exact=True).check()
+        page.keyboard.press('Escape')
+        expect(assistant).to_contain_text('晚于截止时间')
+        expect(assistant).to_contain_text('日程进行中')
+        expect(assistant).not_to_contain_text('私有截止任务')
+        assert len(page.evaluate("JSON.parse("+shown+")")) == 2
+        settings.click()
+        sheet.get_by_label('待办时段',exact=True).uncheck()
+        page.keyboard.press('Escape')
+        at('11:00')
+        expect(assistant).not_to_contain_text('晚于截止时间')
+        assert len(page.evaluate("JSON.parse("+shown+")")) == 2
+        settings.click()
+        sheet.get_by_label('待办时段',exact=True).check()
+        sheet.get_by_role('button',name='忙碌 30 分钟').click()
+        page.keyboard.press('Escape')
+        at('11:29')
+        expect(assistant).to_contain_text('忙碌中')
+        at('11:30')
+        expect(assistant).to_contain_text('待办进行中')
+        assert len(page.evaluate("JSON.parse("+shown+")")) == 2
+        at('11:45')
+        assistant.get_by_text('查看详情',exact=True).click()
+        expect(sheet).to_contain_text('14:00')
+        expect(sheet).not_to_contain_text('11:45')
+        page.keyboard.press('Escape')
+        assert len(page.evaluate("JSON.parse("+shown+")")) == 2
+        at('12:15')
+        expect(page.locator('.toast')).to_contain_text('晚于截止时间')
+        assert len(page.evaluate("JSON.parse("+shown+")")) == 3
+        at('14:00')
+        expect(assistant).not_to_contain_text('晚于截止时间')
+        print('PASS: manual busy, calendar, task, revoke, restore and deadline expiry')
         print('PASS: weak and strong, grants, class hours, focus, quiet mode, foreground recheck and deduplication')
         assert not errors, errors
         print('PASS: two slots, urgency, grade change, clear, reload, updated room, private details, cold local resume, slow network, offline, account isolation')

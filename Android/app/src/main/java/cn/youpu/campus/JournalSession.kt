@@ -54,9 +54,9 @@ internal class JournalSession(context: Context, val owner: String, private val s
         db.block()
     }
 
-    suspend fun review(context: Context) = withContext(worker) {
+    suspend fun review(context: Context, favoredGoal: String? = null) = withContext(worker) {
         check(!closed)
-        db.rollingReview(context,java.time.LocalDateTime.now())
+        db.rollingReview(context,java.time.LocalDateTime.now(),library=library,favoredGoal=favoredGoal)
     }
 
     fun accepted(context: Context, suggestion: GoalSuggestion, operation: String) {

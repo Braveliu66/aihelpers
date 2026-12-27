@@ -129,12 +129,17 @@ internal fun matchesCourse(name: String, course: String) =
 private val scoreKind = Regex("期中|期末|重修|补考")
 private val allScores = Regex("所有|全部|完整|各科|每门|成绩单")
 internal fun requestsAllScores(text: String) = allScores.containsMatchIn(text)
-private val scoreWords = Regex("请|帮我|查一下|查查|查询|查|列出|显示|看看|看一下|告诉我|我的?|那|的|这门|课程|科目|成绩|分数|考了|是多少分?|多少分?|几分|出来了|出了|公布了|怎么样|如何|呢|呀|啊|吗|[？?，。！!]")
+private val scoreWords = Regex("请问?|帮我|给我|(?:查看|查询|查查|查)(?:一下)?|列出|显示|看看|看一下|告诉我|我的?|那|的|这门|课程|科目|成绩|分数|考了|是多少分?|多少分?|几分|出来了|出了|公布了|怎么样|如何|呢|呀|啊|吗|[？?，。！!]")
+
+internal fun requestedScoreCourse(text: String) = text.replace(semester,"").replace(relativeTerm,"")
+    .replace(scoreKind,"").replace(allScores,"").replace(scoreWords,"").trim()
 
 private fun ScoreEntry.category() = listOfNotNull(kind,course.valueOfField("补考重修标记"),
     course.valueOfField("学生成绩类别")).filter(String::isNotBlank).distinct().joinToString(" · ")
 
 private fun scoreAnswer(rows: List<JSONObject>, text: String, term: String, query: CampusQuery?): CampusAnswer {
+    if ("最近" in text || "最新" in text)
+        return CampusAnswer("请追问具体课程或学期。核实时间无法说明成绩的公布顺序。")
     val entries = rows.mapNotNull { row ->
         val data = row.optJSONObject("data") ?: return@mapNotNull null
         val course = data.optJSONObject("course") ?: return@mapNotNull null
@@ -145,14 +150,13 @@ private fun scoreAnswer(rows: List<JSONObject>, text: String, term: String, quer
     val kinds = scoreKind.findAll(text).map { it.value }.toList().ifEmpty {
         listOfNotNull(query?.kind?.takeIf { it.isNotBlank() })
     }
-    val original = text.replace(semester,"").replace(relativeTerm,"").replace(scoreKind,"")
-        .replace(allScores,"").replace(scoreWords,"").trim()
+    val original = requestedScoreCourse(text)
     val course = when {
         original.isNotBlank() && entries.any { matchesCourse(it.first.name,original) } -> original
         !query?.course.isNullOrBlank() && (original.isBlank() || courseKey(query.course) in courseKey(text)) -> query.course
         else -> original
     }
-    if (!all && course.isBlank()) return CampusAnswer("请追问具体课程名称。")
+    if (!all && course.isBlank()) return CampusAnswer("请追问具体课程名称。要看全表可说「查看全部成绩」，查排名可说「我的学分绩排名」。")
     val selected = entries.filter { (entry,_) ->
         matchesCourse(entry.name,course) && entry.term.startsWith(term) && kinds.all { it in entry.category() }
     }
@@ -206,11 +210,13 @@ private val periodQuery = Regex("""第?(\d{1,2})(?:[-–、,，到至](\d{1,2}))
 private fun roomAnswer(batch: JSONObject?, text: String, today: LocalDate, weeks: List<Week>, currentWeek: Int): CampusAnswer {
     if (batch == null) return CampusAnswer("尚未获取空教室快照，请在空闲教室页核对。")
     val verified = batch.checked("checked_at") ?: return CampusAnswer("快照核实时间未知，请在空闲教室页核对。")
-    if (verified.toLocalDate() != today)
-        return CampusAnswer("暂无今日核实的空教室快照。上次更新 ${dayTime.format(verified)}，请在空闲教室页核对。")
+    if (verified.toLocalDate().isAfter(today)) return CampusAnswer("空教室快照时间异常，请核对设备日期。")
     val week = weeks.firstOrNull { it.number == currentWeek }
     if (week == null || week.term != batch.optString("term") || week.onDate(today) == null)
         return CampusAnswer("无法核实空教室快照与当前课表是否同一学期，请在空闲教室页核对。")
+    val year = week.term.take(4).toIntOrNull()
+    if (year != null && year != today.year && !(year == today.year-1 && "秋" in week.term && today.monthValue <= 2))
+        return CampusAnswer("当前学期年份未核实，请核对课表。")
     val dayText = text.replace(periodQuery,"")
     val requested = queryDate(dayText,today)
     if (requested == null && (calendarDay.containsMatchIn(dayText) ||
@@ -243,7 +249,8 @@ private fun roomAnswer(batch: JSONObject?, text: String, today: LocalDate, weeks
         rooms.size > 10 -> "按快照节选 10 间空教室"
         else -> "空教室快照 · ${rooms.size} 间"
     }
-    return CampusAnswer("$day $label · 教务 ${dayTime.format(verified)}",rooms.take(10).map { room ->
+    val checked = if (verified.toLocalDate() == today) "教务核实" else "上次教务核实"
+    return CampusAnswer("$day $label · $checked ${dayTime.format(verified)}",rooms.take(10).map { room ->
         CampusItem(room.name, "$day · " + room.days[index].joinToString("、") { "${it*2-1}–${it*2}节" },
             watchId = room.name)
     })

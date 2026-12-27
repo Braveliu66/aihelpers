@@ -141,6 +141,7 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         purgeStudyDrafts()
         sql.delete("goal_task","task NOT IN (SELECT id FROM task)",null)
         sql.delete("plan","applied<=?",arrayOf(cutoff.toString()))
+        purgePlanFeedback(cutoff)
         Unit
     }
 
@@ -355,7 +356,9 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
     // 整批只用一次事务，来源在事务前后都要有效。撤销后保留操作号，旧请求不能重新提交。
     fun applyPlan(operation: String, items: List<PlanItem>, valid: () -> Boolean,
                   stages: List<PlanStage> = emptyList(),
-                  expectedExtras: Map<String,List<StudyWindow>>? = null) = atomic {
+                  expectedExtras: Map<String,List<StudyWindow>>? = null,
+                  proposed: List<PlanItem>? = null, proposedCount: Int = proposed?.size ?: 0,
+                  origins: Map<String,StudyOrigin>? = null) = atomic {
         val handled = sql.rawQuery("SELECT 1 FROM plan WHERE id=?",arrayOf(operation)).use { it.moveToFirst() }
         if (handled) return@atomic false
         if (!valid()) throw JournalConflict()
@@ -400,15 +403,18 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         },stages)
         sql.execSQL("INSERT INTO plan VALUES(?,?,?)",
             arrayOf(operation,receipt.time,seal("plan:$operation",receipt.encode())))
+        if (proposed != null) recordPlanFeedback(receipt,proposed,proposedCount,saved,origins)
         if (!valid()) throw JournalConflict()
         true
     }
 
-    fun planReceipts() = sql.rawQuery("SELECT id,applied,body FROM plan WHERE body IS NOT NULL AND applied>? ORDER BY applied DESC",
+    fun planReceipts(include: (String) -> Boolean = { true }) = sql.rawQuery(
+        "SELECT id,applied,body FROM plan WHERE body IS NOT NULL AND applied>? ORDER BY applied DESC",
         arrayOf((System.currentTimeMillis() - 30 * 86400000L).toString())).use { c ->
         buildList {
             while (c.moveToNext()) {
                 val id = c.getString(0)
+                if (!include(id)) continue
                 add(decodePlan(id,c.getLong(1),open("plan:$id",c.getBlob(2))))
             }
         }
@@ -466,5 +472,9 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         val remaining = receipt.remainingAfter(approved)
         val body = remaining?.let { seal("plan:${receipt.id}",it.encode()) }
         sql.execSQL("UPDATE plan SET body=? WHERE id=?",arrayOf(body,receipt.id))
+        // 撤销后重新试排可以再次确认。旧草案与回执的操作号不变，重开不能重放。
+        if (approved.changes.isNotEmpty())
+            putPlanning(WEEKLY_UNDO_VERSION,JSONObject().put("id",UUID.randomUUID().toString()))
+        undoPlanFeedback(approved)
     }
 }

@@ -18,8 +18,9 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 @Composable
-internal fun ChatHeader(s: AssistantSession, busy: Boolean, back: () -> Unit, page: (String) -> Unit) {
-    MintTopBar(if (s.current.isolated) "独立对话" else "奶蛙",back) {
+internal fun ChatHeader(s: AssistantSession, busy: Boolean, back: () -> Unit, page: (String) -> Unit,
+                        titleIcon: @Composable () -> Unit) {
+    MintTopBar(if (s.current.isolated) "独立对话" else "奶蛙",back,titleIcon) {
         val colors = MaterialTheme.colorScheme
         Row(Modifier.background(colors.surface.copy(alpha = .87f),CircleShape),
             verticalAlignment = Alignment.CenterVertically) {

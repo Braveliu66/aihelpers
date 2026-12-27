@@ -47,7 +47,10 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     internal var restoring by mutableStateOf(false)
         private set
     private val sessions = DeviceSession(app)
-    internal val academics = AcademicStore(app, sessions)
+    private var assistant: AssistantSession? = null
+    internal val academics = AcademicStore(app, sessions) { owner ->
+        if (reader == owner) assistant?.discard(academicSources)
+    }
     internal var academicRevision by mutableIntStateOf(0)
         private set
     private var preload: Job? = null
@@ -70,6 +73,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     var preview by mutableStateOf(BuildConfig.HITWH_PREVIEW)
         private set
     init {
+        AgentWork.configure(app)
         if (preview) sessions.select(previewOwner)
     }
 
@@ -79,6 +83,10 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
     }
 
     val academic get() = account?.schoolLogin == true
+    internal suspend fun canReadAcademic(owner: String): Boolean {
+        val session = sessions.restore() ?: return false
+        return session.schoolLogin && session.canUse(owner,Instant.now().epochSecond) && academic && reader == owner
+    }
     internal val reader: String?
         get() = if (preview) previewOwner else account?.owner
     internal val live by derivedStateOf {
@@ -99,7 +107,10 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         try {
             return sessions.request(owner, "campus/$path")
         } catch (e: ApiError) {
-            if (e.status == 403 && reader == owner) campusDenied = true
+            if (e.status == 403 && reader == owner) {
+                campusDenied = true
+                assistant?.discard(campusFeedSources)
+            }
             throw e
         }
     }
@@ -133,7 +144,6 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var journal: JournalSession? = null
-    private var assistant: AssistantSession? = null
 
     internal fun assistant(session: JournalSession): AssistantSession {
         check(session === journal)
@@ -604,6 +614,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
         expiry?.cancel()
         clearSchool()
         account = null
+        campusDenied = false
         needsSchoolExchange = false
         closeJournal()
         lastCheck = null

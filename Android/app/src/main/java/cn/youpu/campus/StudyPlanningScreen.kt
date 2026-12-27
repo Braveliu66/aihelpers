@@ -1,6 +1,7 @@
 package cn.youpu.campus
 
 import android.app.TimePickerDialog
+import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +20,30 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.time.*
 
+private suspend fun JournalSession.studyFacts(context: Context): List<InsightFact> =
+    if (owner == GUEST || owner == previewOwner) emptyList() else
+        companionSchedule(context,owner,read { planning(REVIEW_SETTINGS)?.optBoolean("weeks") == true })
+
+@Composable
+internal fun ReviewStudyDraft(journal: JournalSession, selected: StudyDraft, valid: () -> Boolean, back: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    AgentPlanDraft(journal,selected.items,emptyList(),back=back,study=selected,valid=valid,
+        onApplied={ scope.launch { journal.attempt { recheckCompanionRisks(context,journal.owner) } } },
+        reviewStudy = { rows ->
+            val facts = journal.studyFacts(context)
+            val now = LocalDateTime.now()
+            val exams = studyExams(facts,now)
+            val blocked = studyIssues(rows,facts.lessonWindows(),exams,selected.deadlines,now,
+                selected.expectedExtras.orEmpty())
+            blocked + journal.read {
+                val examsByTask = studyBindings(taskDocs(),exams,selected.permission,System.currentTimeMillis())
+                selected.constraints(rows,examsByTask,agentGoals(),now,linksFor(),
+                    planning(REVIEW_SETTINGS)?.lockedStudyIds().orEmpty())
+            }
+        })
+}
+
 @Composable
 internal fun StudyPlanningScreen(journal: JournalSession, back: () -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -33,8 +58,6 @@ internal fun StudyPlanningScreen(journal: JournalSession, back: () -> Unit) {
     var version by remember { mutableIntStateOf(-1) }
     fun valid() = revision == insightPermissions.intValue && (guest || journal.canExport) &&
         today == LocalDate.now()
-    suspend fun loadFacts() = if (guest) emptyList() else companionSchedule(context,journal.owner,
-        journal.read { planning(REVIEW_SETTINGS)?.optBoolean("weeks") == true })
     LaunchedEffect(journal,revision,journal.version,today,reload,draft != null) {
         if (draft != null) return@LaunchedEffect
         journal.attempt {
@@ -42,7 +65,7 @@ internal fun StudyPlanningScreen(journal: JournalSession, back: () -> Unit) {
             val state = if (guest) null else insightState(context,journal.owner)
             enabled = guest || (journal.canExport && state != null && CampusSource.TASKS in state.enabled)
             if (enabled == true) {
-                val facts = loadFacts()
+                val facts = journal.studyFacts(context)
                 val loaded = journal.read { studyData(facts,state?.revision ?: -1L) }
                 if (valid() && journal.version == start) {
                     data = loaded
@@ -53,19 +76,7 @@ internal fun StudyPlanningScreen(journal: JournalSession, back: () -> Unit) {
     }
     val selected = draft
     if (selected != null) {
-        AgentPlanDraft(journal,selected.items,emptyList(),back = { draft = null; reload++ },
-            study=selected,valid=::valid,reviewStudy = { rows ->
-                val facts = loadFacts()
-                val now = LocalDateTime.now()
-                val exams = studyExams(facts,now)
-                val blocked = studyIssues(rows,facts.lessonWindows(),exams,selected.deadlines,now,
-                    selected.expectedExtras.orEmpty()).toMutableMap()
-                blocked += journal.read {
-                    val links = studyBindings(taskDocs(),exams,selected.permission,System.currentTimeMillis())
-                    selected.constraints(rows,links,agentGoals(),now)
-                }
-                blocked
-            })
+        ReviewStudyDraft(journal,selected,::valid) { draft = null; reload++ }
         return
     }
     AgentPage("复习试排",back) {
@@ -131,7 +142,7 @@ private fun StudyPicker(journal: JournalSession, data: StudyPlanningData, today:
     var adding by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var result by remember(data) { mutableStateOf<StudyProposal?>(null) }
-    val chosen = data.tasks.filter { picks.containsKey(it.itemId) }
+    val chosen = data.tasks.filter { it.itemId !in data.locks && picks.containsKey(it.itemId) }
     val ready = chosen.isNotEmpty() && chosen.all { picks[it.itemId]?.toIntOrNull() in 1..10080 &&
         (it.itemId !in data.bindings || data.bindings[it.itemId] != null) } &&
         day >= today && day.plusDays(days-1L) <= today.plusDays(27) && end > start &&
@@ -202,7 +213,8 @@ private fun StudyPicker(journal: JournalSession, data: StudyPlanningData, today:
         val linked = data.bindings[id]
         if (filter.isNotBlank() && listOf(doc.optString("title"),doc.optString("course"),linked?.title.orEmpty())
                 .none { it.contains(filter.trim(),ignoreCase=true) }) continue
-        StudyTaskChoice(data,doc,picks[id],locked[id] == true,intensive[id] == true,running,
+        StudyTaskChoice(data,doc,picks[id]?.takeUnless { id in data.locks },locked[id] == true,intensive[id] == true,
+            running && id !in data.locks,
             { if (it == null) picks.remove(id) else picks[id] = it; result = null },
             { locked[id] = it; result = null },{ intensive[id] = it; result = null },{ bind(id,it) })
     }
@@ -255,6 +267,7 @@ private fun StudyTaskChoice(data: StudyPlanningData, doc: JSONObject, value: Str
             Text(doc.getString("title"),Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
         }
         data.goal(doc)?.let { AgentCaption("目标 · ${it.title}　${it.standard}") }
+        if (id in data.locks) AgentCaption("已锁定原安排。可到「路线与复盘」解除锁定。")
         data.progress[id]?.let { AgentCaption("当前进度 · ${it.label()}") }
         slots.forEach { AgentCaption("已有 · ${it.start.toLocalDate()} ${it.start.toLocalTime()}–${it.end.toLocalTime()}") }
         if (value != null) {

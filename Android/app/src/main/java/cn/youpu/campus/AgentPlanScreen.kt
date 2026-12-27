@@ -17,7 +17,8 @@ import java.util.UUID
 private val priorities = listOf("优先","普通","稍后")
 
 @Composable
-internal fun AgentPlanScreen(journal: JournalSession, back: () -> Unit, initialTitle: String = "") {
+internal fun AgentPlanScreen(journal: JournalSession, back: () -> Unit, initialTitle: String = "",
+                             workbench: (() -> Unit)? = null) {
     fun fresh(title: String = "", parent: String? = null, stage: Boolean = false) =
         AgentGoal(UUID.randomUUID().toString(),title,parent,stage)
     var goals by remember(journal) { mutableStateOf<List<AgentGoal>?>(null) }
@@ -44,7 +45,7 @@ internal fun AgentPlanScreen(journal: JournalSession, back: () -> Unit, initialT
         return
     }
     draft?.let {
-        AgentPlanDraft(journal,it,{ draft = null })
+        AgentPlanDraft(journal,it,emptyList(),{ draft = null },manual=true)
         return
     }
     connect?.let {
@@ -70,6 +71,7 @@ internal fun AgentPlanScreen(journal: JournalSession, back: () -> Unit, initialT
             FilledTonalButton({ history = true },Modifier.mintPress()) { Text("调整记录") }
         }
         OutlinedButton({ review = true },Modifier.fillMaxWidth()) { Text("阶段路线 · 今日安排与每周复盘") }
+        if (workbench != null) TextButton(workbench) { Text("奶蛙工作台 · 接续委托") }
         if (journal.owner == GUEST) AgentCaption("体验模式 · 退出后清除本次记录")
         if (goals == null) LinearProgressIndicator()
         if (goals?.isEmpty() == true) AgentCaption("从一个目标开始，例如六级听力或实习申请。可以拆成子目标和阶段，关联已有待办。")

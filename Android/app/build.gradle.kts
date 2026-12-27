@@ -22,8 +22,9 @@ android {
         minSdk = 26
         targetSdk = 37
         buildConfigField("int", "API_PORT", if (unified) "0" else "18765")
-        versionCode = 20
-        versionName = "0.20-dev"
+        versionCode = 24
+        versionName = "0.24-dev"
+        testInstrumentationRunner = "cn.youpu.campus.AgentLifecycleProbe"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
         buildConfigField("boolean", "PAIRED_API", unified.toString())
         manifestPlaceholders["appName"] = "问小懂"

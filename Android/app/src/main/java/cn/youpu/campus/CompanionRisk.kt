@@ -81,15 +81,22 @@ internal enum class Delivery { InApp, Later, Notify }
 internal fun companionQuiet(focus: Boolean, inClass: Boolean, night: Boolean, system: Boolean) =
     focus || inClass || night || system
 
-internal fun InsightState.delivery(note: InsightNote, now: Instant, allowed: Boolean, quiet: Boolean,
-                                   seen: Boolean = false): Delivery {
+// 旧快照可能只有明确的占用时段，最晚在开始前提醒。
+private val InsightFact.interventionEnd get() =
+    expires ?: occupied.minOfOrNull { it.first }?.let(Instant::ofEpochMilli)
+
+private fun InsightState.canAlert(note: InsightNote, now: Instant, seen: Boolean): Boolean {
     val fact = note.fact
-    if (!notify || !allowed || seen || !note.risk || !accepts(fact) || CampusSource.TASKS !in enabled ||
-        ignored(fact.key) || fact.expires?.isAfter(now) == false) return Delivery.InApp
-    return if (quiet) Delivery.Later else Delivery.Notify
+    return notify && !seen && note.risk && accepts(fact) && CampusSource.TASKS in enabled &&
+        !ignored(fact.key) && fact.interventionEnd?.isAfter(now) == true
 }
+
+internal fun InsightState.delivery(note: InsightNote, now: Instant, allowed: Boolean, quiet: Boolean,
+                                   seen: Boolean = false, readings: Map<InterventionSignal,TimingReading> = emptyMap()) =
+    if (!allowed || !canAlert(note,now,seen)) Delivery.InApp
+    else intervention.decide(now,note.fact.interventionEnd,quiet,readings)
 
 internal fun InsightState.nextRisk(notes: List<InsightNote>, shown: Set<String>, now: Instant) =
     notes.firstOrNull { note ->
-        delivery(note,now,allowed=true,quiet=false,seen="risk-${note.fact.key}" in shown) == Delivery.Notify
+        canAlert(note,now,seen="risk-${note.fact.key}" in shown)
     }

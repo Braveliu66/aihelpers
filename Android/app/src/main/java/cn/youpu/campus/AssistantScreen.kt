@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
@@ -27,7 +28,8 @@ private val bubble = RoundedCornerShape(18.dp)
 
 @Composable
 internal fun AssistantScreen(
-    model: CampusModel, journal: JournalSession, s: AssistantSession, start: String, advice: AdviceChat? = null, back: () -> Unit
+    model: CampusModel, journal: JournalSession, s: AssistantSession, start: String, advice: AdviceChat? = null,
+    navigate: (String) -> Unit = {}, back: () -> Unit
 ) {
     val settingsFirst = start == "settings"
     var page by remember { mutableStateOf(start) }
@@ -37,7 +39,13 @@ internal fun AssistantScreen(
     var planText by remember { mutableStateOf("") }
     var planRevision by remember { mutableIntStateOf(-1) }
     var previous by remember { mutableStateOf("") }
+    var assignment by remember { mutableStateOf<Assignment?>(null) }
     fun open(next: String) {
+        if (next == "new-assignment") {
+            assignment = assignmentRequest(s.input)
+            page = "hub"
+            return
+        }
         if (next == "planner") { s.proposal = null; s.clearChoices() }
         if (next == "library") s.material = ""
         previous = page
@@ -67,15 +75,19 @@ internal fun AssistantScreen(
                 }
                 page == "settings" -> AssistantSettings(s,{ open("costs") }) { if (settingsFirst) back() else close() }
                 page == "costs" -> AgentCosts(s) { if (previous == "settings") { previous = ""; page = "settings" } else close() }
-                page == "hub" -> AgentHub(s,{ page = "" },{ next ->
+                page == "hub" -> AgentHub(model,s,journal,assignment,{ assignment = null },navigate,
+                    { if (start == "hub") back() else page = "" },{ next ->
                     if (next == "planner") { planText = s.input; planRevision = -1 }
                     if (next == "goals") title = ""
                     open(next)
                 },::openLibrary) { selectedTool = it; page = "" }
-                page == "goals" -> AgentPlanScreen(journal,::close,title)
+                page == "goals" -> AgentPlanScreen(journal,::close,title) { page = "hub" }
+                page == "review" -> RollingReviewScreen(journal,::close)
                 page == "study" -> StudyPlanningScreen(journal,::close)
                 page == "progress" -> ProgressRequest(journal,s,ProgressDraft(),::close)
                 page == "insights" -> AgentInsightSettings(model,journal,::close)
+                page == "planner" && planRevision >= 0 && !s.lookupCurrent(model) ->
+                    TextButton(::close) { Text("所选资料已失效，返回重新查询") }
                 page == "planner" -> AgentPlanner(model,journal,s,planText,planRevision,::close)
                 page == "library" || page == "memory" -> {
                     var goals by remember { mutableStateOf<Map<String,String>?>(null) }
@@ -178,13 +190,13 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             else s.lookup(model,requested,question = "")
         }
     }
-    var export by remember { mutableStateOf<AddTask?>(null) }
+    var export by remember(s.local) { mutableStateOf<AddTask?>(null) }
     var report by remember(thread.id) { mutableStateOf<ProgressDraft?>(null) }
-    var schedule by remember { mutableStateOf<CampusItem?>(null) }
+    var schedule by remember(s.local) { mutableStateOf<CampusItem?>(null) }
     var web by remember { mutableStateOf(false) }
     var searchPreview by remember { mutableStateOf("") }
     var selected by remember(s.local) { mutableStateOf<CampusItem?>(null) }
-    var attachPreview by remember { mutableStateOf(false) }
+    var attachPreview by remember(s.local) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
     var follow by remember { mutableStateOf(true) }
@@ -192,7 +204,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     var viewportHeight by remember { mutableIntStateOf(0) }
     val turns = advice?.turns ?: s.transientTurns
     val temporary = remember(turns) { turns.groupBy { it.position } }
-    val local = if (advice == null) s.local else null
+    val local = if (advice == null) s.local?.takeIf { it.rows.isEmpty() || s.lookupCurrent(model) } else null
     val config = s.config
     val operation = remember(s.input,local) { UUID.randomUUID() }
 
@@ -216,6 +228,20 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         if (web) { searchPreview = question; return }
         if (selected != null || s.material.isNotBlank()) {
             if (config == null) page("settings") else attachPreview = true
+            return
+        }
+        if (!thread.isolated && assignmentRequest(question) != null) {
+            page("new-assignment")
+            return
+        }
+        if (!thread.isolated && question in setOf("我的委托","奶蛙工作台","查看委托","继续委托","继续上次的委托")) {
+            s.input = ""
+            page("hub")
+            return
+        }
+        if (!thread.isolated && Regex("联合规划|多目标|这周排得下|本周时间够|每周复盘").containsMatchIn(question)) {
+            s.input = ""
+            page("review")
             return
         }
         if (!thread.isolated && requestsStudyPicker(question)) {
@@ -274,9 +300,12 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         list.requestScrollToItem(count)
     }
     Column(Modifier.fillMaxSize().mintEnter(thread.id),verticalArrangement = Arrangement.Bottom) {
-        if (advice == null) ChatHeader(s,busy,back,page)
+        val frog: @Composable () -> Unit = {
+            FrogEntry(journal,48.dp,scene = if (advice != null && count == 0) CompanionScene.Advice else reaction)
+        }
+        if (advice == null) ChatHeader(s,busy,back,page,frog)
         else {
-            MintTopBar("继续追问",back) {}
+            MintTopBar("继续追问",back,frog) {}
             Surface(shape = bubble,color = colors.primaryContainer,modifier = Modifier.padding(horizontal = 14.dp)) {
                 Column(Modifier.fillMaxWidth().heightIn(max = 116.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
                     Text("仅本次对话 · 返回后清除",fontSize = 12.sp,color = colors.primary)
@@ -284,17 +313,11 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                 }
             }
         }
-        if (advice == null && count > 0) Box(Modifier.align(Alignment.CenterHorizontally)) {
-            FrogEntry(journal, 36.dp, labelled = true, scene = reaction)
-        }
         if (advice == null && thread.isolated) Text("仅用本对话与单独选择的资料",Modifier.align(Alignment.CenterHorizontally),
             fontSize = 13.sp,color = colors.primary)
         if (count == 0) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
-                FrogEntry(journal, if (advice == null) 124.dp else 64.dp, labelled = true,
-                    scene = if (advice != null) CompanionScene.Advice else CompanionScene.Idle)
-                Spacer(Modifier.height(14.dp))
                 Text(if (advice == null) "今天想聊点什么？" else "想了解哪些细节？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
                 if (config == null) FilledTonalButton({ page("settings") },Modifier.mintPress()) { Text("连接自己的模型") }
@@ -448,7 +471,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         val material = listOfNotNull(s.material.takeIf { it.isNotBlank() },row?.let { it.title + "\n" + it.details }).joinToString("\n")
         ConfirmAction("仅本次发给模型？","${config.endpoint}\n${config.model} · 可能计费，不附历史，不启用搜索。\n\n$material\n\n${s.input}",
             "发送本次",{ attachPreview = false }) {
-            s.send(model,s.input.trim(),false,material)
+            s.send(model,s.input.trim(),false,material,row=row)
             selected = null
             attachPreview = false
         }
@@ -504,11 +527,18 @@ private fun ChooseTaskDay(title: String, dismiss: () -> Unit, add: (AddTask) -> 
 @Composable
 private fun UserBubble(value: String) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
-        Surface(Modifier.padding(start = 36.dp).widthIn(max = 440.dp),
-            shape = RoundedCornerShape(20.dp,20.dp,6.dp,20.dp),color = colors.primaryContainer,contentColor = colors.onSurface) {
-            SelectionContainer { Text(value,Modifier.padding(horizontal = 16.dp,vertical = 10.dp),lineHeight = 24.sp) }
+    val profile = LocalAccountAppearance.current
+    val hasAvatar = profile.avatar.isNotBlank()
+    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,Alignment.End)) {
+        Column(Modifier.weight(1f,fill = false).padding(start = if (hasAvatar) 12.dp else 36.dp).widthIn(max = 440.dp),
+            horizontalAlignment = Alignment.End,verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (profile.nickname.isNotBlank()) Text(profile.nickname,color = colors.onSurfaceVariant,
+                fontSize = 13.sp,maxLines = 1,overflow = TextOverflow.Ellipsis)
+            Surface(shape = RoundedCornerShape(20.dp,20.dp,6.dp,20.dp),color = colors.primaryContainer,contentColor = colors.onSurface) {
+                SelectionContainer { Text(value,Modifier.padding(horizontal = 16.dp,vertical = 10.dp),lineHeight = 24.sp) }
+            }
         }
+        if (hasAvatar) AccountAvatar(profile,"我",34)
     }
 }
 

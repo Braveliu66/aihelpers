@@ -11,15 +11,21 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 @Composable
 internal fun AgentCosts(s: AssistantSession, back: () -> Unit) {
-    var snapshot by remember { mutableStateOf<JSONObject?>(null) }
+    var snapshot by remember(s) { mutableStateOf<JSONObject?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
     var problem by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        try { snapshot = s.ledger.snapshot() }
+    val day = localToday(beijing)
+    LaunchedEffect(s,day,refresh) {
+        try {
+            snapshot = s.ledger.snapshot()
+            problem = ""
+        }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { problem = "无法读取费用记录。" }
     }
@@ -38,11 +44,13 @@ internal fun AgentCosts(s: AssistantSession, back: () -> Unit) {
         val amounts = remember { with(policy.limits) {
             mutableStateListOf(daily,monthly,inputRate,outputRate).map { if (it == 0L) "" else amountText(it) }.toMutableStateList()
         } }
-        val today = LocalDate.now(beijing).toString()
+        val today = day.toString()
         val daily = if (data.optString("day") == today) data.optLong("daily") else 0L
         val monthly = if (data.optString("month") == today.take(7)) data.optLong("monthly") else 0L
+        UsageSummary(data,day) { refresh++ }
+        ModelPricesPanel(s,data) { snapshot = it }
         AgentGroup {
-            Text("后台用量 · 含预留",fontWeight = FontWeight.SemiBold)
+            Text("后台预算占用 · 含预留",fontWeight = FontWeight.SemiBold)
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 for ((label,amount) in listOf("今日" to daily,"本月" to monthly)) {
                     Column(Modifier.weight(1f)) {
@@ -110,18 +118,89 @@ internal fun AgentCosts(s: AssistantSession, back: () -> Unit) {
             s.savePolicy(ModelPolicy(deep = policy.deep),back)
         },Modifier.fillMaxWidth(),enabled = !s.busy) { Text("立即关闭并移除后台密钥") }
         Text("最近调用 · 最多 200 条",fontWeight = FontWeight.Bold)
-        AgentCaption("只记录用途、模型、时间与用量。无可用费率时仅显示 Token。")
+        AgentCaption("按请求记录，同一轮对话可能调用多次。费用按调用时的费率估算。")
         val log = data.optJSONArray("log")
         if (log == null || log.length() == 0) AgentCaption("暂无调用记录")
         else AgentGroup {
-            for (i in log.length()-1 downTo 0) {
+            var count by remember { mutableIntStateOf(10) }
+            for (i in log.length()-1 downTo (log.length()-count).coerceAtLeast(0)) {
                 if (i < log.length()-1) HorizontalDivider()
                 val row = log.getJSONObject(i)
                 val time = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(beijing).format(Instant.parse(row.getString("time")))
-                val cost = row.getLong("cost")
-                Text("$time  ${row.getString("purpose")} · ${row.getString("model")}\n${row.getString("status")} · ${row.getInt("tokens")} Token" +
-                    if (cost >= 0L) " · 约 ¥${amountText(cost)}" else "",fontSize=14.sp)
+                val usage = row.callUsage()
+                val price = if (usage.held > 0) "预留 ¥${amountText(usage.held)}" else usage.priceLabel()
+                Text("$time  ${row.getString("purpose")} · ${row.getString("model")}\n${row.getString("status")} · ${usage.tokenLabel()} · $price",fontSize=14.sp)
+            }
+            if (log.length() > count) TextButton({ count += 20 }) { Text("查看更多调用") }
+        }
+    }
+}
+
+private fun Long.grouped() = String.format(Locale.US,"%,d",this)
+private fun ModelUsage.tokenLabel(): String {
+    if (missingUsage == calls) return "用量未知"
+    return buildString {
+        append("${tokens.grouped()} Token")
+        if (input + output > 0) {
+            append("（输入 ${input.grouped()}，输出 ${output.grouped()}")
+            if (unsplit > 0) append("，未拆分 ${unsplit.grouped()}")
+            append("）")
+        }
+        if (missingUsage > 0) append(" · ${missingUsage} 次用量未知")
+    }
+}
+private fun ModelUsage.priceLabel() = when {
+    unknownCost == calls -> "费用未知"
+    unknownCost > 0 -> "约 ¥${amountText(cost)} · ${unknownCost} 次费用未知"
+    else -> "约 ¥${amountText(cost)}"
+}
+
+@Composable
+private fun UsageSummary(data: JSONObject, day: LocalDate, refresh: () -> Unit) {
+    var period by remember { mutableStateOf("all") }
+    var group by remember { mutableStateOf("") }
+    val report = remember(data,day,period) { usageReport(data,day,period) }
+    val usage = report.total
+    AgentGroup {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("奶蛙用量与费用",Modifier.weight(1f),fontWeight = FontWeight.Bold,fontSize = 18.sp)
+            TextButton(refresh) { Text("刷新") }
+        }
+        LibraryTabs(mapOf("today" to "今日","month" to "本月","all" to "累计"),period) { period = it }
+        if (usage.calls == 0L) {
+            Text("暂无调用记录")
+            AgentCaption("调用模型后，这里会显示 Token 用量与预估费用。")
+        } else {
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label,value) in listOf("Token 总量" to if (usage.missingUsage == usage.calls) "未知" else usage.tokens.grouped(),
+                    "预估费用" to if (usage.unknownCost == usage.calls) "未知" else "¥${amountText(usage.cost)}")) {
+                    Column(Modifier.weight(1f)) {
+                        AgentCaption(label)
+                        Text(value,fontSize = 22.sp,fontWeight = FontWeight.Bold,color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Text("共 ${usage.calls} 次调用" + if (usage.input + usage.output > 0)
+                " · 输入 ${usage.input.grouped()} · 输出 ${usage.output.grouped()}" else "")
+            if (usage.unsplit > 0) AgentCaption("${usage.unsplit.grouped()} Token 仅有总数，已计入用量。")
+            if (usage.missingUsage > 0) AgentCaption("${usage.missingUsage} 次用量未知，未计入 Token 总量。")
+            if (usage.unknownCost > 0) AgentCaption("${usage.unknownCost} 次费用未知，未计入估算。可在下方设置前台费率。")
+            if (usage.held > 0) AgentCaption("本时段预留中有 ¥${amountText(usage.held)} 未取得可靠结算记录，未计入估算。")
+            Row {
+                for ((id,name) in listOf("model" to "按模型","purpose" to "按用途")) {
+                    TextButton({ group = if (group == id) "" else id }) { Text(if (group == id) "收起$name" else name) }
+                }
+            }
+            if (group.isNotEmpty()) {
+                val rows = if (group == "model") report.byModel else report.byPurpose
+                for ((name,part) in rows.entries.sortedByDescending { it.value.tokens }) {
+                    HorizontalDivider()
+                    Text(name,fontWeight = FontWeight.Medium)
+                    AgentCaption("${part.calls} 次 · ${part.tokenLabel()} · ${part.priceLabel()}")
+                }
             }
         }
+        AgentCaption("按北京时间统计本机留存记录。估算仅含可计价调用，实际以服务商账单为准。")
+        if (period == "all") AgentCaption("旧版已清理的明细无法补回。")
     }
 }

@@ -13,10 +13,12 @@ import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 
 @Composable
-internal fun AgentHub(s: AssistantSession, back: () -> Unit, page: (String) -> Unit,
+internal fun AgentHub(model: CampusModel, s: AssistantSession, journal: JournalSession, request: Assignment?, consumed: () -> Unit,
+    navigate: (String) -> Unit, back: () -> Unit, page: (String) -> Unit,
     library: (LibraryRequest) -> Unit, lookup: (CampusSource) -> Unit) {
-    AgentPage("奶蛙助手",back) {
+    AgentPage("奶蛙工作台",back) {
         if (s.guest) AgentCaption("体验模式 · 退出后清除本次内容")
+        AgentDesk(model,journal,s,request,consumed,page,navigate)
         AgentGroup {
             HubEntry("目标与规划",R.drawable.mint_target) { page("goals") }
             HubEntry("拟定计划",R.drawable.mint_calendar_days) { page("planner") }
@@ -24,15 +26,18 @@ internal fun AgentHub(s: AssistantSession, back: () -> Unit, page: (String) -> U
             HubEntry("记学习进度",R.drawable.mint_list_checks) { page("progress") }
             if (!s.guest) HubEntry("主动分析与关注",R.drawable.mint_bell) { page("insights") }
         }
+        Text("了解我的奶蛙",fontWeight=FontWeight.SemiBold,fontSize=18.sp)
         AgentGroup {
             HubEntry("让奶蛙了解我",R.drawable.mint_bookmark) { page("memory") }
             HubEntry("我的记忆",R.drawable.mint_bookmark) { library(LibraryRequest("memory")) }
             HubEntry("技能库",R.drawable.mint_sparkles) { library(LibraryRequest()) }
             HubEntry("查找对话",R.drawable.mint_search) { library(LibraryRequest("history")) }
         }
+        Text("使用记录与设置",fontWeight=FontWeight.SemiBold,fontSize=18.sp)
         AgentGroup {
             HubEntry("模型与 API",R.drawable.mint_settings) { page("settings") }
             HubEntry("模型与费用",R.drawable.mint_chart_column) { page("costs") }
+            AgentWorkSettings()
         }
         Text("本机查询",fontWeight = FontWeight.SemiBold,fontSize = 18.sp)
         AgentCaption("不调用模型。缺少缓存时，部分查询需要连接问小懂。")
@@ -67,7 +72,7 @@ internal fun AgentPlanner(model: CampusModel, journal: JournalSession, s: Assist
     val proposal = s.proposal
     val version = remember { journal.version }
     fun valid() = (s.guest || journal.owner == model.reader) && date == LocalDate.now(beijing) &&
-        (revision < 0 || model.academicRevision == revision) && version == journal.version
+        (revision < 0 || (model.academicRevision == revision && s.lookupCurrent(model))) && version == journal.version
     fun exit() { if (!s.busy) { s.proposal = null; s.clearChoices(); back() } }
     if (proposal != null) {
         AgentPlanDraft(journal,proposal,::exit) { valid() && s.proposalCurrent }

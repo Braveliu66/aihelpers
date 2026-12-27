@@ -3,6 +3,9 @@ package cn.youpu.campus
 import android.app.Application
 import android.graphics.Bitmap
 import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -14,6 +17,7 @@ import java.nio.ByteBuffer
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
+import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -163,14 +167,19 @@ internal class SessionPages {
     }
     @Volatile var epoch = 0L
         private set
+    // 委托的核实标记不跨进程、账号、断网或校园内容变更复用。
+    var campusSession by mutableStateOf(UUID.randomUUID().toString())
+        private set
 
     @Synchronized fun reset() {
         epoch++
+        campusSession = UUID.randomUUID().toString()
         visits.clear()
     }
 
     @Synchronized fun changed(module: String) {
         epoch++
+        if (module == "campus") campusSession = UUID.randomUUID().toString()
         visits.values.filter { it.module == module }.forEach { it.page = null }
     }
 
@@ -188,8 +197,10 @@ internal class SessionPages {
     }
 }
 
+private val session = SessionPages()
+internal val campusSession get() = session.campusSession
+
 internal object ContentCache {
-    private val session = SessionPages()
     fun resetSession() = session.reset()
     fun changed(module: String) = session.changed(module)
 

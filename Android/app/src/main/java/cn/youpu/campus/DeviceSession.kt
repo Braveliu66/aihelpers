@@ -55,7 +55,7 @@ internal class DeviceSession(private val app: Application) {
         private val lock = Mutex()
         private var watching = false
 
-        @Synchronized private fun connected(app: Application): Boolean {
+        @Synchronized internal fun connected(app: Application): Boolean {
             val manager = app.getSystemService(ConnectivityManager::class.java) ?: return false
             if (!watching) {
                 manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -229,7 +229,12 @@ internal class DeviceSession(private val app: Application) {
     }
 
     suspend fun schoolData(owner: String, section: String) =
-        authorized(owner) { api.schoolData(section, it) }
+        authorized(owner) { token ->
+            readSchoolSnapshot(section) {
+                assertActive(owner)
+                api.schoolData(section,token)
+            }
+        }
 
     suspend fun libraryRequest(owner: String, path: String, method: String, body: JSONObject?,
                                checkAccess: suspend () -> Unit) = authorized(owner) { token ->

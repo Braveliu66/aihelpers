@@ -273,12 +273,19 @@ private fun MarketMine(pages: MarketPages) {
         market.me?.let { me ->
             var name by remember(me.name) { mutableStateOf(me.name) }
             var show by remember(market.showGender) { mutableStateOf(market.showGender) }
+            val nickname = LocalAccountAppearance.current.nickname
             MarketPanel {
                 AuthorName(me.label, Modifier.fillMaxWidth(), large = true)
                 Text(if (me.temporary) me.school + " · 临时权限仅限集市，不含教务权限"
                     else if (me.student) me.school + " · 身份来自教务关联"
                     else "外校表示未关联本校教务。请用教务账号登录后发布。", fontSize = 13.sp)
                 MarketField("集市昵称", name, 20) { name = it }
+                if (nickname.isNotBlank()) {
+                    OutlinedButton({ name = nickname }, Modifier.mintPress(), enabled = !market.busy && name != nickname) {
+                        Text("使用我的昵称")
+                    }
+                    Text("只填入当前草稿，保存资料后才在集市公开。", fontSize = 13.sp)
+                }
                 if (me.student && me.gender.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("在集市公开性别 · " + me.gender, Modifier.weight(1f))
                     Switch(show, { show = it })
