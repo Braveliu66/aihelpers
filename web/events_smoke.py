@@ -3,9 +3,10 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 import os
+import sys
 from playwright.sync_api import sync_playwright, expect
 
-root = Path(__file__).parent / "student"
+root = Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).parent / "student"
 now = datetime.now(timezone.utc)
 def stamp(days):
     return (now + timedelta(days=days)).isoformat()
@@ -47,6 +48,12 @@ with sync_playwright() as driver:
     page = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
     page.set_default_timeout(12000)
     page.add_init_script("sessionStorage.setItem('wxd:session','isolated-demo')")
+    # Seed before the first IndexedDB migration, never recreate legacy records on reload.
+    page.add_init_script("""if (!sessionStorage.getItem('seeded')) {
+        for (const account of ['demo-only','another']) localStorage.setItem('wxd:student:'+account+':tasks',
+          JSON.stringify([{id:'local',title:'本机待办-'+account,date:'2020-01-01',done:false}]))
+        sessionStorage.setItem('seeded','1')
+    }""")
     page.route("**/*",reply)
     page.on("pageerror",lambda e: errors.append(str(e)))
     page.goto('https://test.invalid/')
@@ -87,10 +94,7 @@ with sync_playwright() as driver:
         expect(page.locator('.wx-layer')).to_contain_text('96')
         # Cold reload with a slow WAN. The local gateway resolves the account before /me.
         page.set_viewport_size({"width":1440,"height":960})
-        page.evaluate("""() => {
-            for (const account of ['demo-only','another']) localStorage.setItem('wxd:student:'+account+':tasks',
-              JSON.stringify([{id:'local',title:'本机待办-'+account,date:'2020-01-01',done:false}]))
-        }""")
+        assert page.evaluate("localStorage.getItem('wxd:student:demo-only:tasks')") is None
         delayed = []
         page.route('**/student/api/v1/me',lambda r:delayed.append(r),times=1)
         page.reload(wait_until="domcontentloaded")
@@ -126,6 +130,40 @@ with sync_playwright() as driver:
         expect(page.locator('.side-task')).to_have_count(0)
         reply(delayed.pop())
         expect(page.locator('.wx-events')).to_contain_text('B101')
+        # A fresh browser profile has one exam and one urgent notice. Reading is not dismissal.
+        page = browser.new_page(viewport={"width":390,"height":844})
+        page.add_init_script("sessionStorage.setItem('wxd:session','isolated-events')")
+        page.route("**/*",reply)
+        page.on("pageerror",lambda e: errors.append(str(e)))
+        exams[:] = [exam("期末数学",3)]
+        grades.clear()
+        notices[:] = [dict(notices[0],activeUntil=stamp(10))]
+        exam_day = exams[0]['data']['考试具体时间'][:10]
+        page.clock.set_fixed_time(datetime.fromisoformat(exam_day+'T08:59:00+08:00'))
+        page.goto('https://test.invalid/')
+        card = page.locator('.wx-events')
+        expect(card).to_contain_text('全部 2')
+        card.locator('.side-title').click()
+        page.locator('.wx-layer .wx-event button:last-child').filter(has_text='期末数学').click()
+        page.get_by_text('‹ 返回列表',exact=True).click()
+        page.keyboard.press('Escape')
+        page.clock.set_fixed_time(datetime.fromisoformat(exam_day+'T09:59:00+08:00'))
+        page.reload()
+        expect(card).to_contain_text('全部 2')
+        expect(card).to_contain_text('进行中')
+        page.clock.set_fixed_time(datetime.fromisoformat(exam_day+'T10:00:00+08:00'))
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(card).to_contain_text('全部 1')
+        expect(card).not_to_contain_text('期末数学')
+        card.locator('.side-title').click()
+        page.locator('.wx-layer .wx-event button:last-child').filter(has_text='紧急调整').click()
+        page.get_by_role('button',name='关闭此事项').click()
+        expect(card).to_have_count(0)
+        page.reload()
+        page.get_by_text('全部重要事情',exact=True).click()
+        expect(page.locator('.wx-sheet')).to_contain_text('已收起 1')
+        expect(card).to_have_count(0)
+        print('PASS: ongoing exam retained, expired on resume, last notice dismissed across reload')
         assert not errors, errors
         print('PASS: two slots, urgency, grade change, clear, reload, updated room, private details, cold local resume, slow network, offline, account isolation')
     except Exception:
