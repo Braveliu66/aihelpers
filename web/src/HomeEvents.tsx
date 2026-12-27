@@ -63,8 +63,20 @@ function useEvents(h: Host, active: boolean) {
   const [history, save] = useLocal<History>('event-versions',{})
   const [clock, tick] = useState(Date.now)
   useEffect(() => {
-    const timer = setInterval(() => tick(Date.now()),30000)
-    return () => clearInterval(timer)
+    // Exam times have minute precision. Recheck immediately after a background tab resumes.
+    let timer: number
+    function refresh() {
+      window.clearTimeout(timer)
+      const now = Date.now()
+      tick(now)
+      timer = window.setTimeout(refresh, 30000 - now % 30000)
+    }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   },[])
   const next = {...history}
   const events: Event[] = []
@@ -162,11 +174,16 @@ export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
     hide(old => [...new Set([...old,...ids])])
     remember(ids)
   }
+  function toggleEvent(id:string) {
+    if (hidden.includes(id)) hide(old => old.filter(x => x !== id))
+    else dismiss([id])
+  }
   function row(x:Event, detail:boolean) {
     const archived = hidden.includes(x.id)
     return <div className="wx-event" key={x.id}>
-      <button disabled={preview} aria-label={(archived ? '恢复 ' : '收起 ')+x.title}
-        onClick={() => archived ? hide(old => old.filter(id => id!==x.id)) : dismiss([x.id])}>
+      <button disabled={preview} aria-label={(archived ? '恢复 ' : '关闭事项 ')+x.title}
+        title={archived ? '恢复此事项' : '关闭此事项'}
+        onClick={() => toggleEvent(x.id)}>
         {archived ? '↶' : <Check size={15}/>}
       </button>
       <button onClick={() => detail ? select(x.id) : list(true)}>
@@ -221,6 +238,10 @@ export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
         {current ? <>
           <button className="ghost" onClick={() => select('')}>‹ 返回列表</button>
           <h3>{current.title}</h3><p>{current.content || current.summary}</p>
+          <button className="ghost" disabled={preview} onClick={() => {
+            toggleEvent(current.id)
+            select('')
+          }}>{hidden.includes(current.id) ? '恢复此事项' : '关闭此事项'}</button>
           <button className="btn primary" onClick={() => {
             list(false); select(''); h.go(current.page,current.sub,current.link)
           }}>查看{current.sub}</button>

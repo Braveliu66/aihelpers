@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ImportantTest {
+    @Test fun examStaysWhileInProgressAndLastNoticeCanBeClosedAndRestored() {
+        val end = java.time.LocalDateTime.of(2027,1,5,10,0)
+        val exam = ImportantItem("exam","A","高数","考场","考试安排",
+            due = end.minusHours(1).atZone(beijing).toInstant().toEpochMilli(),
+            expires = end.atZone(beijing).toInstant().toEpochMilli())
+        val notice = ImportantItem("notice","1","紧急通知","调整","校园资讯:1",campus = true)
+        fun active(now: java.time.LocalDateTime, closed: Set<String> = emptySet()): List<ImportantItem> {
+            val rows = rankImportant(listOf(exam.copy(),notice.copy()),now.atZone(beijing).toInstant().toEpochMilli())
+            return ImportantView(now,rows,closed,emptyList()) { _, _ -> }.active
+        }
+        assertEquals(listOf(exam,notice),active(end.minusHours(2)))
+        assertEquals(listOf(exam),active(end.minusSeconds(1),setOf(notice.key)))
+        assertEquals(listOf(notice),active(end))
+        assertTrue(active(end,setOf(notice.key)).isEmpty())
+        assertTrue(active(end.plusDays(1),setOf(notice.key)).isEmpty())
+        assertEquals(listOf(notice),active(end.plusDays(1)))
+    }
+
     @Test fun academicRefreshReplacesChangedAndRemovedRowsWhileNoticesArePending() {
         val exam = ImportantItem("exam","1","高数","A101","考试安排")
         val notice = ImportantItem("notice","1","停课","周五","校园资讯:1",campus = true)

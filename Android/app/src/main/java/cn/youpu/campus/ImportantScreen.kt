@@ -11,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,7 +105,9 @@ internal fun ImportantPanel(view: ImportantView, all: Boolean, open: (String)->U
         }
         @Composable fun entry(item: ImportantItem) {
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ view.update(listOf(item),!archive) }) {
+                IconButton({ view.update(listOf(item),!archive) }, Modifier.semantics {
+                    contentDescription = (if (archive) "恢复 " else "关闭事项 ") + item.title
+                }) {
                     Text(if (archive) "↶" else "✓",Modifier.border(1.dp,c.primary,RoundedCornerShape(50))
                         .padding(horizontal = 6.dp),color = c.primary)
                 }
@@ -124,10 +128,19 @@ internal fun ImportantPanel(view: ImportantView, all: Boolean, open: (String)->U
         if (!archive && rows.isNotEmpty()) TextButton({ view.update(rows,true) },Modifier.align(Alignment.End)) { Text("一键清空") }
     }
     view.items.find { it.key == selected }?.let { event ->
+        val closed = event.key in view.hidden
         AlertDialog(onDismissRequest = { selected = null },title = { Text(event.title) },
-            text = { Text(event.content ?: event.summary(view.now),Modifier.verticalScroll(rememberScrollState())) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(event.content ?: event.summary(view.now))
+                    TextButton({
+                        selected = null
+                        view.update(listOf(event),!closed)
+                    }) { Text(if (closed) "恢复此事项" else "关闭此事项") }
+                }
+            },
             confirmButton = { TextButton({ selected = null; open(event.target) }) { Text(event.target.substringBefore(':')) } },
-            dismissButton = { TextButton({ selected = null }) { Text("关闭") } })
+            dismissButton = { TextButton({ selected = null }) { Text("返回列表") } })
     }
 }
 
