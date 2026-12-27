@@ -13,6 +13,18 @@ internal data class HomeSlot(val id: String, val wide: Boolean = true, val links
 internal val defaultHome = listOf(HomeSlot("course"), HomeSlot("important"), HomeSlot("tasks"), HomeSlot("ai"),
     HomeSlot("goals"), HomeSlot("daily"))
 
+// 当日展示顺序不写回用户布局。未知日期与课程已结束均保留课表。
+internal fun dayOffCards(cards: List<HomeSlot>, lessons: List<Lesson>?, hasAdvice: Boolean): List<HomeSlot> {
+    if (lessons?.isEmpty() != true) return cards
+    val course = cards.find { it.id == "course" } ?: return cards
+    val next = cards.find { it.id == "important" }
+        ?: cards.find { hasAdvice && it.id == "ai" }
+        ?: cards.find { it.id == "tasks" }
+        ?: return cards - course
+    if (cards.indexOf(next) < cards.indexOf(course)) return cards - course
+    return (cards - next).map { if (it == course) next.copy(wide = course.wide) else it }
+}
+
 internal data class HomeInfo(val name: String, val icon: Int, val hint: String)
 internal val homeLibrary = linkedMapOf(
     "course" to HomeInfo("今日课表", Art.ic_calendar_days, "下一堂课和今天的安排"),

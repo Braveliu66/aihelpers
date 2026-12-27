@@ -5,6 +5,21 @@ import org.junit.Test
 import java.time.LocalTime
 
 class HomeLayoutTest {
+    @Test fun verifiedDayOffBorrowsCourseSlotWithoutChangingSavedCards() {
+        val cards = listOf(HomeSlot("course"),HomeSlot("tasks"),HomeSlot("ai",false),HomeSlot("important",false))
+        fun visible(important: Boolean, advice: Boolean) = dayOffCards(
+            cards.filter { important || it.id != "important" },emptyList(),advice)
+        assertEquals(listOf("important","tasks","ai"),visible(true,true).map { it.id })
+        assertTrue(visible(true,true).first().wide)
+        assertEquals(listOf("ai","tasks"),visible(false,true).map { it.id })
+        assertEquals(listOf("tasks","ai"),visible(false,false).map { it.id })
+        assertEquals(cards, dayOffCards(cards,null,true))
+        assertEquals(cards, dayOffCards(cards,listOf(Lesson("A",1,1,"","")),true))
+        assertEquals(cards.drop(1),dayOffCards(cards.drop(1),emptyList(),true))
+        assertTrue(dayOffCards(cards.take(1),emptyList(),true).isEmpty())
+        assertFalse(cards.last().wide)
+    }
+
     @Test fun directResizeAndDropKeepHiddenSlotsAndLinks() {
         val links = HomeSlot("links",true,listOf("闲置集市","课程表"))
         val saved = listOf(links,HomeSlot("daily"),HomeSlot("tasks",false),HomeSlot("course"))

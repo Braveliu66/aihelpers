@@ -61,27 +61,39 @@ internal fun rememberHomeJournal(journal: JournalSession, cards: List<HomeSlot>)
 @Composable
 internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: CampusModel, journal: JournalSession, week: Week?,
                        status: String, daily: DailyState?, important: ImportantView, insights: HomeInsights,
-                       local: HomeJournal, records: HomeRecords, open: (String) -> Unit) {
+                       local: HomeJournal, records: HomeRecords, open: (String) -> Unit,
+                       ask: (InsightNote) -> Unit) {
     val cards = layout.cards
     val date = localToday(beijing)
     ImportantUndo(important)
-    val visible = cards.filter {
+    val lessons = week?.onDate(date)
+    val current = insights.report?.takeIf {
+        journal.owner == model.reader && model.account?.canUse(journal.owner,java.time.Instant.now().epochSecond) == true
+    }
+    val now = homeClock().atZone(beijing).toInstant()
+    val note = current?.notes?.firstOrNull { it.fact.expires?.isAfter(now) != false }
+    val available = cards.filter {
         when (it.id) {
             "important" -> important.active.isNotEmpty()
             "daily" -> daily?.status?.showCard(daily.device.pending) == true
             else -> true
         }
     }
+    val visible = if (layout.editing) available else dayOffCards(available, lessons, note != null)
     if (visible.isEmpty() && !layout.editing) {
         OutlinedButton({ layout.start(); layout.adding = true }, Modifier.fillMaxWidth()) { Text("＋ 添加首页卡片") }
         return
     }
     EditableHomeGrid(layout,scroll,if (layout.editing) cards else visible) { slot, wide ->
+        val hero = !layout.editing && slot == visible.firstOrNull() &&
+            (slot.id == "important" || slot.id == "tasks" || slot.id == "ai" && note != null)
+        Box {
+            if (hero) CoastBackground(wide)
             if (slot !in visible) {
                 HomePanel(slot,{}) { Detail("有更新时显示") }
             } else when (slot.id) {
-                "important" -> ImportantPanel(important,false,open,compact = !wide)
-                "ai" -> AgentInsightHome(model, journal, insights, open, compact = !wide)
+                "important" -> ImportantPanel(important,false,open,compact = !wide,hero = hero)
+                "ai" -> AgentInsightHome(model,journal,insights,current,note,open,!wide,hero,ask)
                 "statistics" -> StatisticsSummary(journal, wide) { open("数据统计") }
                 "messages", "campus" -> MessageSummary(journal.owner, wide, slot.id == "campus") { open("消息通知") }
                 "daily" -> if (daily != null) {
@@ -92,10 +104,10 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
                         Detail("最新一期 · 未读")
                     }
                 }
-                "course" -> CourseHero(week?.onDate(date), journal.owner, wide,
+                "course" -> CourseHero(lessons, journal.owner, wide,
                     if (week == null) status else "日期待核实") { open("课程表") }
                 "tasks" -> {
-                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, homeRound)
+                    Column(Modifier.fillMaxWidth().background(if (hero) Color.Transparent else MaterialTheme.colorScheme.surface, homeRound)
                         .padding(horizontal = if (wide) 16.dp else 10.dp, vertical = 8.dp)) {
                         TaskPanel(journal, model, localToday(), wide, local.tasks) { open("待办清单") }
                     }
@@ -139,12 +151,25 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
                     }
                 }
             }
+        }
     }
 }
 
 internal fun courseFocus(lessons: List<Lesson>, times: Map<Int, Pair<LocalTime, LocalTime>?>, now: LocalTime): Lesson? {
     if (lessons.any { times[it.slot] == null }) return lessons.minByOrNull { it.slot }
     return lessons.filter { now < requireNotNull(times[it.slot]).second }.minByOrNull { requireNotNull(times[it.slot]).first }
+}
+
+@Composable
+private fun BoxScope.CoastBackground(wide: Boolean) {
+    val dark = isSystemInDarkTheme()
+    val shade = if (dark) Color(0xFF164650) else Color(0xFFD9F4F5)
+    Box(Modifier.matchParentSize().clip(homeRound).background(shade)) {
+        Image(painterResource(R.drawable.mint_coast), null, Modifier.matchParentSize(),
+            alignment = Alignment.CenterEnd, contentScale = ContentScale.Crop, alpha = if (dark) .64f else 1f)
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+            0f to shade, .53f to shade.copy(alpha = .92f), 1f to shade.copy(alpha = if (wide) .02f else .7f))))
+    }
 }
 
 @Composable
@@ -156,7 +181,6 @@ private fun CourseHero(lessons: List<Lesson>?, owner: String, wide: Boolean, sta
     val clock = lesson?.let { times[it.slot] }
     val timed = times.values.all { it != null }
     val dark = isSystemInDarkTheme()
-    val shade = if (dark) Color(0xFF164650) else Color(0xFFD9F4F5)
     val ink = if (dark) Color(0xFFE6F4F5) else Color(0xFF0E2731)
     val accent = if (dark) Color(0xFF85CED1) else Color(0xFF005E70)
     val title = when {
@@ -170,11 +194,8 @@ private fun CourseHero(lessons: List<Lesson>?, owner: String, wide: Boolean, sta
         now >= clock.first -> "正在上课"
         else -> "下一节课"
     }
-    Box(Modifier.fillMaxWidth().mintPress().clip(homeRound).background(shade).clickable(onClick = open)) {
-        Image(painterResource(R.drawable.mint_coast), null, Modifier.matchParentSize(),
-            alignment = Alignment.CenterEnd, contentScale = ContentScale.Crop, alpha = if (dark) .64f else 1f)
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-            0f to shade, .53f to shade.copy(alpha = .92f), 1f to shade.copy(alpha = if (wide) .02f else .7f))))
+    Box(Modifier.fillMaxWidth().mintPress().clip(homeRound).clickable(onClick = open)) {
+        CoastBackground(wide)
         Column(Modifier.fillMaxWidth(if (wide) .78f else 1f).heightIn(min = if (wide) 148.dp else 128.dp)
             .padding(if (wide) 17.dp else 13.dp), verticalArrangement = Arrangement.Center) {
             Row(verticalAlignment = Alignment.CenterVertically) {

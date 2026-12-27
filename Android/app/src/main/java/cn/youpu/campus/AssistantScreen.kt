@@ -27,7 +27,7 @@ private val bubble = RoundedCornerShape(18.dp)
 
 @Composable
 internal fun AssistantScreen(
-    model: CampusModel, journal: JournalSession, s: AssistantSession, start: String, back: () -> Unit
+    model: CampusModel, journal: JournalSession, s: AssistantSession, start: String, advice: AdviceChat? = null, back: () -> Unit
 ) {
     val settingsFirst = start == "settings"
     var page by remember { mutableStateOf(start) }
@@ -93,7 +93,7 @@ internal fun AssistantScreen(
                     Conversation(model,journal,s,back,::open,::openLibrary,
                         { title = it; open("goals") },
                         { text,rev -> planText = text; planRevision = rev; open("planner") },
-                        selectedTool,{ selectedTool = null })
+                        selectedTool,{ selectedTool = null },advice)
                 }
             }
         }
@@ -150,8 +150,8 @@ private fun ConfirmAction(title: String, detail: String, label: String, dismiss:
 @Composable
 private fun Conversation(model: CampusModel, journal: JournalSession, s: AssistantSession, back: () -> Unit,
     page: (String) -> Unit, library: (LibraryRequest) -> Unit, goal: (String) -> Unit,
-    plan: (String,Int) -> Unit, requested: CampusSource?, handled: () -> Unit) {
-    val thread = s.current
+    plan: (String,Int) -> Unit, requested: CampusSource?, handled: () -> Unit, advice: AdviceChat?) {
+    val thread = advice?.thread ?: s.current
     val busy = s.busy || journal.writing
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf<CampusSource?>(null) }
@@ -173,13 +173,18 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     var follow by remember { mutableStateOf(true) }
     var replyHeight by remember(s.pending) { mutableIntStateOf(0) }
     var viewportHeight by remember { mutableIntStateOf(0) }
-    val temporary = remember(s.transientTurns) { s.transientTurns.groupBy { it.position } }
-    val local = s.local
+    val turns = advice?.turns ?: s.transientTurns
+    val temporary = remember(turns) { turns.groupBy { it.position } }
+    val local = if (advice == null) s.local else null
     val config = s.config
     val operation = remember(s.input,local) { UUID.randomUUID() }
 
     fun send() {
-        val question = s.input.trim()
+        val question = (advice?.input ?: s.input).trim()
+        if (advice != null) {
+            if (config == null) page("settings") else attachPreview = true
+            return
+        }
         if (question.isEmpty() || busy) return
         if (web) { searchPreview = question; return }
         if (selected != null || s.material.isNotBlank()) {
@@ -205,7 +210,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             else -> s.send(model,question,false)
         }
     }
-    val count = thread.turns.size + s.transientTurns.size + (if (local != null) 1 else 0) +
+    val count = thread.turns.size + turns.size + (if (local != null) 1 else 0) +
         (if (s.pending.isNotEmpty()) 1 else 0)
     LaunchedEffect(s.pending) {
         if (s.pending.isNotEmpty()) follow = true
@@ -222,18 +227,27 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         list.requestScrollToItem(count)
     }
     Column(Modifier.fillMaxSize().mintEnter(thread.id),verticalArrangement = Arrangement.Bottom) {
-        ChatHeader(s,busy,back,page)
-        if (count > 0) Box(Modifier.align(Alignment.CenterHorizontally)) {
+        if (advice == null) ChatHeader(s,busy,back,page)
+        else {
+            MintTopBar("继续追问",back) {}
+            Surface(shape = bubble,color = colors.primaryContainer,modifier = Modifier.padding(horizontal = 14.dp)) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 116.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                    Text("仅本次对话 · 返回后清除",fontSize = 12.sp,color = colors.primary)
+                    Text(advice.context,fontSize = 14.sp,lineHeight = 20.sp)
+                }
+            }
+        }
+        if (advice == null && count > 0) Box(Modifier.align(Alignment.CenterHorizontally)) {
             FrogEntry(journal, 36.dp, labelled = true)
         }
-        if (thread.isolated) Text("仅用本对话与单独选择的资料",Modifier.align(Alignment.CenterHorizontally),
+        if (advice == null && thread.isolated) Text("仅用本对话与单独选择的资料",Modifier.align(Alignment.CenterHorizontally),
             fontSize = 13.sp,color = colors.primary)
         if (count == 0) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
-                FrogEntry(journal, 124.dp, labelled = true)
+                FrogEntry(journal, if (advice == null) 124.dp else 64.dp, labelled = true)
                 Spacer(Modifier.height(14.dp))
-                Text("今天想聊点什么？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
+                Text(if (advice == null) "今天想聊点什么？" else "想了解哪些细节？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
                 if (config == null) FilledTonalButton({ page("settings") },Modifier.mintPress()) { Text("连接自己的模型") }
                 else Text(config.model,color = colors.onSurfaceVariant,fontSize = 14.sp,maxLines = 1)
@@ -316,8 +330,9 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         if (s.error.isNotBlank()) Text(s.error,Modifier.padding(horizontal = 16.dp).heightIn(max = 64.dp)
             .verticalScroll(rememberScrollState()),color = colors.error,fontSize = 14.sp)
         if (selected != null) TextButton({ selected = null }) { Text("一次性资料 · ${selected!!.title.take(16)}   ×") }
-        if (s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
-        ChatComposer(s,busy,web,selected != null || s.material.isNotEmpty(),{ web = !web },{ page("settings") },::send)
+        if (advice == null && s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
+        ChatComposer(s,busy,web,advice != null || selected != null || s.material.isNotEmpty(),
+            { web = !web },{ page("settings") },::send,advice)
     }
     schedule?.let { row ->
         ChooseTaskDay(row.title,{ schedule = null }) { action ->
@@ -346,9 +361,11 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     }
     val row = selected
     if (config != null) s.permission?.let { source ->
-        AlertDialog(onDismissRequest = { s.authorize(null) },title = { Text("允许模型使用${source.label}？") },
+        AlertDialog(onDismissRequest = { s.authorize(null) },title = {
+            Text(if (advice != null) "允许本次读取${source.label}？" else "允许模型使用${source.label}？")
+        },
             text = {
-                Text("仅发送与问题相关的资料。\n${ToolRegistry.describe(source)}\n\n接收模型 · ${config.model}\n${config.endpoint}\n\n" +
+                Text(if (advice != null) "只读取本题所需的资料，发送前会展示具体内容供你确认。" else "仅发送与问题相关的资料。\n${ToolRegistry.describe(source)}\n\n接收模型 · ${config.model}\n${config.endpoint}\n\n" +
                     "同一问题可按需补查本类资料，最多 4 次问答请求，分次计费。本次问答不存入历史。" +
                     if (thread.isolated || s.guest) "仅允许本次使用。" else "可在「模型与 API」撤销授权。",
                     Modifier.verticalScroll(rememberScrollState()))
@@ -359,7 +376,18 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                 if (!thread.isolated && !s.guest) TextButton({ s.authorize(true) }) { Text("今后允许此类") }
             })
     }
-    if ((row != null || s.material.isNotBlank()) && attachPreview && config != null) {
+    if (advice != null && config != null) {
+        val target = "${config.model} · ${config.endpoint}\n按请求计费，每题最多 4 次。补查资料会先请你核对。\n\n"
+        if (attachPreview) {
+            val question = advice.input.trim()
+            ConfirmAction("发送本次追问？",target + advice.prompt(question),"确认发送",{ attachPreview = false }) {
+                attachPreview = false
+                s.send(model,question,false,advice = advice)
+            }
+        }
+        if (advice.preview.isNotEmpty()) ConfirmAction("把新增资料发给模型？",target + advice.preview,
+            "确认发送",{ advice.confirm(false) }) { advice.confirm(true) }
+    } else if ((row != null || s.material.isNotBlank()) && attachPreview && config != null) {
         val material = listOfNotNull(s.material.takeIf { it.isNotBlank() },row?.let { it.title + "\n" + it.details }).joinToString("\n")
         ConfirmAction("仅本次发给模型？","${config.endpoint}\n${config.model} · 可能计费，不附历史，不启用搜索。\n\n$material\n\n${s.input}",
             "发送本次",{ attachPreview = false }) {

@@ -53,6 +53,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     var schedule by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
     var site by rememberSaveable { mutableStateOf("") }
+    var followUp by remember(journal) { mutableStateOf<AdviceChat?>(null) }
     val reader = model.reader?.takeUnless { guest }
     val homePrefs = remember(owner) { context.getSharedPreferences("home-layout", android.content.Context.MODE_PRIVATE) }
     val homeKey = when { guest -> GUEST; model.preview -> previewOwner; else -> owner }
@@ -257,6 +258,26 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             }
             return@Box
         }
+        if (site == "advice") {
+            val chat = followUp
+            if (chat == null || !chat.valid() || chat.fact.expires?.isAfter(homeClock().atZone(beijing).toInstant()) == false) {
+                LaunchedEffect(chat) {
+                    followUp = null
+                    site = ""
+                    Toast.makeText(context,"建议已更新，请重新查看",Toast.LENGTH_SHORT).show()
+                }
+            } else key(chat) {
+                val session = remember { model.assistant(journal) }
+                DisposableEffect(chat) {
+                    onDispose {
+                        session.stop()
+                        followUp = null
+                    }
+                }
+                AssistantScreen(model,journal,session,"",chat) { site = "" }
+            }
+            return@Box
+        }
         if (site == "assistant" || site == "assistant-settings" || site == "assistant-memory") {
             key(owner, site) {
                 val start = when (site) {
@@ -338,7 +359,30 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                         if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }
                     }
                     when (tab) {
-                        0 -> HomeCards(placement, state, model, journal, week, status, daily, important, insights, local, records, ::openFunction)
+                        0 -> HomeCards(placement,state,model,journal,week,status,daily,important,insights,local,records,::openFunction) { note ->
+                            val session = model.assistant(journal)
+                            val report = insights.report ?: return@HomeCards
+                            if (session.busy && session.ready) {
+                                Toast.makeText(context,"奶蛙正在处理其他请求，请稍后追问",Toast.LENGTH_SHORT).show()
+                                return@HomeCards
+                            }
+                            val permission = insightPermissions.intValue
+                            val access = session.accessRevision
+                            val cleared = model.academics.cleared
+                            val denied = model.campusDenied
+                            val day = java.time.LocalDate.now(beijing)
+                            followUp = AdviceChat(note.fact,report.adviceFor(note)) {
+                                model.reader == owner && model.account?.canUse(owner,java.time.Instant.now().epochSecond) == true &&
+                                    permission == insightPermissions.intValue && day == java.time.LocalDate.now(beijing) &&
+                                    cleared == model.academics.cleared && denied == model.campusDenied &&
+                                    access == session.accessRevision &&
+                                    insights.report?.notes?.any { it.fact.key == note.fact.key } == true &&
+                                    report.academic == model.academicRevision && report.journal == journal.version &&
+                                    (note.fact.source !in listOf(CampusSource.GRADES,CampusSource.GPA) ||
+                                        !context.getSharedPreferences("school-display",0).getBoolean(owner,false))
+                            }
+                            site = "advice"
+                        }
                         1 -> CampusTools(homePrefs, homeKey, week, toolQuery, { toolQuery = it }, ::openFunction)
                         else -> MyPage(model, guest, ::openSchedule, { friend?.revokeAccess() }) {
                             openFunction(if (it == "消息通知") "通知设置" else it)
