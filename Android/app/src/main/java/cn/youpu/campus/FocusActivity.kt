@@ -67,6 +67,8 @@ class FocusActivity : ComponentActivity() {
         var immersive by rememberSaveable { mutableStateOf(false) }
         var restart by remember { mutableStateOf<String?>(null) }
         val canSee = state.canSee
+        val journal = state.journal?.get()?.takeIf { canSee && it.owner == state.owner && it.canRecordProgress }
+        var edit by remember(journal) { mutableStateOf<FocusRecord?>(null) }
         if (canSee) ObserveUsage(state.owner, page)
         val active = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
         val view = LocalView.current
@@ -130,7 +132,9 @@ class FocusActivity : ComponentActivity() {
                 }
                 page == "专注统计" && canSee -> {
                     val records by produceState<List<FocusRecord>?>(null, state.version) { value = store.history(state.owner) }
-                    records?.let { list -> FocusStats(list) { store.submit(delete = it, revision = t.revision) } }
+                    records?.let { list ->
+                        FocusStats(list,journal,{ edit = it }) { store.submit(delete = it, revision = t.revision) }
+                    }
                 }
                 else -> {
                     BoxWithConstraints(Modifier.weight(1f).widthIn(max = 1100.dp).fillMaxWidth()) {
@@ -150,6 +154,11 @@ class FocusActivity : ComponentActivity() {
                                     if (t.primary == Action.START && !notify && !asked && Build.VERSION.SDK_INT >= 33) permissions()
                                     store.submit(t.primary, t.revision)
                                 }, { confirmStop = t.revision }, { restart = t.revision }, { store.submit(Action.SKIP, t.revision) })
+                                val latest = state.latest
+                                if (journal != null && latest != null) Row {
+                                    FilledTonalButton({ edit = latest }) { Text("记进度与分配时间") }
+                                    TextButton({ store.dismissProgress(latest.id) }) { Text("跳过") }
+                                }
                                 if (!immersive) {
                                     if (canSee) {
                                         val zone = ZoneId.systemDefault()
@@ -173,6 +182,12 @@ class FocusActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+        if (journal != null) {
+            edit?.let { record ->
+                StudyProgressDialog(journal,focus=record,close={ edit = null; store.dismissProgress(record.id) })
+            }
+            JournalErrors(journal)
         }
         val reset = restart != null
         val expected = restart ?: confirmStop

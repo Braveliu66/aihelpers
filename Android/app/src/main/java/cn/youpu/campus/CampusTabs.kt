@@ -47,7 +47,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     val owner = if (guest || model.preview) GUEST else model.reader ?: GUEST
     val journal = remember(owner) { model.journal(owner) }
     JournalErrors(journal)
-    LaunchedEffect(owner) { FocusStore.get(context).select(owner) }
+    LaunchedEffect(owner,journal) { FocusStore.get(context).select(owner,journal) }
     var toolQuery by rememberSaveable(owner) { mutableStateOf("") }
     var tab by rememberSaveable { mutableIntStateOf(if (model.preview) 1 else 0) }
     var schedule by rememberSaveable { mutableStateOf(false) }
@@ -167,6 +167,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
             }
             "聊一聊", "我的 AI 伙伴" -> site = "assistant"
             "目标与规划" -> site = "goals"
+            "复习试排" -> site = "study"
             "管理关注" -> site = "insights"
             "模型与 API" -> site = "assistant-settings"
             "记忆管理" -> site = "assistant-memory"
@@ -247,6 +248,10 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
                     openSchedule()
                 }
             }
+            return@Box
+        }
+        if (site == "study") {
+            key(owner) { StudyPlanningScreen(journal) { site = "" } }
             return@Box
         }
         if (site == "goals" || site == "insights") {

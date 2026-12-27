@@ -5,6 +5,31 @@ import org.junit.Test
 import java.time.LocalTime
 
 class HomeLayoutTest {
+    @Test fun emptyPlanningCardsShareTheEarlierSlotWithoutTakingOtherHalfCards() {
+        val cards = listOf(HomeSlot("focus",false),HomeSlot("goals"),HomeSlot("course"),
+            HomeSlot("tasks"),HomeSlot("ai",false),HomeSlot("links",false,listOf("课程表")))
+        val saved = encodeHome(cards)
+        val rows = displayHomeRows(cards,true,true)
+        assertEquals(listOf(listOf("focus","ai"),listOf("goals","tasks"),listOf("course"),listOf("links")),
+            rows.map { row -> row.map { it.id } })
+        assertTrue(rows.last().size == 1 && !rows.last().single().wide)
+        assertEquals(saved,encodeHome(cards))
+        assertEquals(cards.map { listOf(it) },displayHomeRows(cards,false,true))
+        assertEquals(homeRows(alignHome(cards),true),displayHomeRows(cards,true,false))
+    }
+
+    @Test fun emptyPairWaitsForBothSourcesAndNeverRecreatesARemovedCard() {
+        assertFalse(pairEmptyHome(null,0))
+        assertFalse(pairEmptyHome(0,null))
+        assertFalse(pairEmptyHome(1,0))
+        assertFalse(pairEmptyHome(0,1))
+        assertTrue(pairEmptyHome(0,0))
+        val cards = listOf(HomeSlot("tasks"),HomeSlot("ai"),HomeSlot("goals"))
+        assertEquals(listOf("tasks","goals"),displayHomeRows(cards,true,true).first().map { it.id })
+        val withoutGoal = cards.dropLast(1)
+        assertEquals(withoutGoal.map { listOf(it) },displayHomeRows(withoutGoal,true,true))
+    }
+
     @Test fun verifiedDayOffBorrowsCourseSlotWithoutChangingSavedCards() {
         val cards = listOf(HomeSlot("course"),HomeSlot("tasks"),HomeSlot("ai",false),HomeSlot("important",false))
         fun visible(important: Boolean, advice: Boolean) = dayOffCards(

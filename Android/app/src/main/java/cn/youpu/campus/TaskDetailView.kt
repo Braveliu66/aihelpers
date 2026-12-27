@@ -170,6 +170,7 @@ internal fun TaskDetailView(session: JournalSession, model: CampusModel?, origin
                 } else {
                     val day = LocalDate.parse(doc.getString("date"))
                     val priority = listOf("低", "中", "高")
+                    if (!isNew && !original.inBin) TaskProgress(session,original)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(doc.optBoolean("star"), { put("star", !doc.optBoolean("star")) }, { Text("★ 标星") })
                         TaskMenu("优先级 · " + priority.getOrElse(doc.optInt("priority",1)) { "中" },

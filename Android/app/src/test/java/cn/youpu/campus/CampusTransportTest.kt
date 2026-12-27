@@ -16,9 +16,18 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.*
 
 class CampusTransportTest {
+    @Test fun unifiedInstallNeverFallsBackFromAnExistingPairing() {
+        assertTrue(useStudentGateway(hasKey=false,studentInstall=false,hasPairFiles=false))
+        assertTrue(useStudentGateway(hasKey=true,studentInstall=true,hasPairFiles=false))
+        assertFalse(useStudentGateway(hasKey=true,studentInstall=false,hasPairFiles=false))
+        for (key in listOf(true,false)) for (fresh in listOf(true,false))
+            assertFalse(useStudentGateway(key,fresh,hasPairFiles=true))
+    }
+
     @Test fun studentPackageHasItsOwnPathAndGuestEntry() {
         assertEquals("https://test.example:443/student/api/v1/", campusBase("test.example:443", true))
         assertTrue(startAsGuest(student = true, hasAccount = false))
+        assertFalse(startAsGuest(student = true, hasAccount = false, restoring = true))
         assertFalse(startAsGuest(student = true, hasAccount = true))
         assertFalse(startAsGuest(student = false, hasAccount = false))
     }
@@ -69,6 +78,14 @@ class CampusTransportTest {
             val key = phone.getKey("phone", pass) as PrivateKey
             val identity = DeviceIdentity(key, cert, cert.publicKey)
             val ca = host.getCertificate("server") as X509Certificate
+            val unified = CampusTransport(endpoint, ca, identity, allowStudentRegistration=true)
+            val registration = unified.open("auth/register")
+            assertEquals("/student/api/v1/auth/register", registration.url.path)
+            // 此测试服务强制客户端证书，公开注册不应携带个人设备身份。
+            assertThrows(IOException::class.java) { registration.responseCode }
+            assertEquals("/api/v1/auth/login", unified.open("auth/login").url.path)
+            assertEquals(401, unified.open("me").responseCode)
+            assertTrue(runBlocking { CampusApi(lazyOf(unified)).authenticated("me", "GET", null, "sample").getBoolean("ok") })
             val api = CampusApi(lazyOf(CampusTransport(endpoint, ca, identity)))
             assertTrue(runBlocking { api.authenticated("me", "GET", null, "sample").getBoolean("ok") })
             val events = api.liveEvents("sample")

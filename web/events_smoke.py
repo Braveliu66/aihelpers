@@ -15,6 +15,7 @@ def exam(key, days):
         "课程名称":key,"考试具体时间":stamp(days)[:10]+" 09:00","start":"09:00","end":"10:00","考试地点":"A201"})
 exams = [exam("高数",3),exam("英语",7),exam("物理",10)]
 grades = []
+schedule = dict(weeks=[],version="0")
 notices = [dict(id=str(i),channel="notice",revision=1,title=title,publishedAt=stamp(-1),
                 activeUntil=stamp(days),facts={},site="today",link="",verifiedAt=stamp(0))
            for i,(title,days) in enumerate([("紧急调整",3),("短期报名",1),("普通通知",5),("重要但已过期",-1)])]
@@ -29,7 +30,7 @@ def reply(route):
         values = {"/me":dict(account="demo-only",username="测试同学",schoolLogin=True),
                   "/me/local":dict(account="demo-only",username="同学",localOnly=True),
                   "/health":dict(ok=True,isolated=True), "/school/profile/verification":dict(bound=True),
-                  "/school/exams":exams,"/school/scores":grades,"/school/schedule/snapshot":dict(weeks=[],version="0"),
+                  "/school/exams":exams,"/school/scores":grades,"/school/schedule/snapshot":schedule,
                   "/campus/articles":(dict(items=notices[1:],nextCursor=None) if "cursor=" in route.request.url
                                       else dict(items=notices[:1],nextCursor="next"))}
         if path in values:
@@ -164,6 +165,109 @@ with sync_playwright() as driver:
         expect(page.locator('.wx-sheet')).to_contain_text('已收起 1')
         expect(card).to_have_count(0)
         print('PASS: ongoing exam retained, expired on resume, last notice dismissed across reload')
+        # Only a separately granted, scheduled task may turn an exam into an interruption.
+        now = datetime.fromisoformat('2027-03-01T00:00:00+00:00')
+        exams[:] = [exam('测试考试',0)]
+        notices.clear()
+        lesson = dict(day=1,period='1-2',name='测试课程',sessions=[dict(place='A201')])
+        schedule['weeks'] = [dict(key='第1周',scope='2027春',checkedAt=stamp(0),data=dict(
+            term='2027春',week='第1周',dates=[f'03/0{i}' for i in range(1,8)],entries=[lesson]))]
+        page = browser.new_page(viewport={"width":390,"height":844},timezone_id="Asia/Shanghai")
+        page.add_init_script("""sessionStorage.setItem('wxd:session','isolated-companion')
+          if (!sessionStorage.getItem('seeded')) {
+            localStorage.setItem('wxd:student:demo-only:tasks',JSON.stringify([
+              {id:'t',title:'私有任务',date:'2027-03-01',start:'2027-03-01T09:20',end:'2027-03-01T09:40',done:false}]))
+            sessionStorage.setItem('seeded','1')
+          }""")
+        page.route("**/*",reply)
+        page.on("pageerror",lambda e: errors.append(str(e)))
+        def at(t):
+            page.clock.set_fixed_time(datetime.fromisoformat('2027-03-01T'+t+':00+08:00'))
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        at("08:30")
+        page.goto('https://test.invalid/')
+        assistant = page.locator('.wx-assistant')
+        settings = page.get_by_role('button',name='管理奶蛙建议')
+        sheet = page.locator('.wx-sheet')
+        settings.click()
+        expect(sheet.get_by_role('radio',name='弱陪伴')).to_be_checked()
+        sheet.get_by_label('考试',exact=True).check()
+        sheet.get_by_label('课表',exact=True).check()
+        page.keyboard.press('Escape')
+        expect(assistant).to_contain_text('测试考试')
+        expect(assistant).not_to_contain_text('重叠')
+        settings.click()
+        sheet.get_by_label('待办时段',exact=True).check()
+        page.keyboard.press('Escape')
+        expect(assistant).to_contain_text('重叠')
+        expect(assistant).not_to_contain_text('私有任务')
+        shown = "localStorage.getItem('wxd:student:demo-only:advice-warnings')"
+        assert not page.evaluate(shown)
+        settings.click()
+        sheet.get_by_role('radio',name='强提醒').check()
+        page.keyboard.press('Escape')
+        expect(assistant).to_contain_text('重叠')
+        assert not page.evaluate(shown), 'unknown class time'
+        settings.click()
+        sheet.get_by_text('课程作息',exact=True).click()
+        sheet.get_by_label('1-2 节开始').fill('08:00')
+        sheet.get_by_label('1-2 节结束').fill('08:40')
+        page.keyboard.press('Escape')
+        assert not page.evaluate(shown), 'in class'
+        page.evaluate("""() => {
+          const key='wxd:student:demo-only:focus-session'
+          localStorage.setItem(key,JSON.stringify({minutes:25,end:Date.parse('2027-03-01T08:49:00+08:00'),history:[]}))
+          dispatchEvent(new StorageEvent('storage',{key}))
+        }""")
+        at("08:42")
+        assert not page.evaluate(shown), 'in focus'
+        settings.click()
+        sheet.get_by_label('免打扰',exact=True).check()
+        page.keyboard.press('Escape')
+        at("08:50")
+        assert not page.evaluate(shown), 'quiet'
+        settings.click()
+        sheet.get_by_label('免打扰',exact=True).uncheck()
+        page.keyboard.press('Escape')
+        expect(page.locator('.toast')).to_contain_text('时间冲突')
+        assert page.evaluate(shown) and '私有任务' not in page.evaluate(shown)
+        page.reload()
+        expect(assistant).to_contain_text('重叠')
+        expect(page.locator('.toast')).to_have_count(0)
+        settings.click()
+        sheet.get_by_label('待办时段',exact=True).uncheck()
+        page.keyboard.press('Escape')
+        expect(assistant).not_to_contain_text('重叠')
+        # Calendar entries last an hour. A touching edge is safe, a one-minute overlap is not.
+        def personal(t, day='2027-03-01'):
+            page.evaluate("""([time,date]) => {
+              const key='wxd:student:demo-only:events'
+              localStorage.setItem(key,JSON.stringify([{kind:2,id:'p',title:'私人安排',date,time}]))
+              dispatchEvent(new StorageEvent('storage',{key}))
+            }""", [t,day])
+        personal('09:10')
+        expect(assistant).not_to_contain_text('重叠')
+        personal('10:00')
+        settings.click()
+        sheet.get_by_label('免打扰',exact=True).check()
+        sheet.get_by_label('个人日程',exact=True).check()
+        page.keyboard.press('Escape')
+        expect(assistant).not_to_contain_text('重叠')
+        personal('09:59')
+        expect(assistant).to_contain_text('日程时段重叠')
+        assistant.get_by_text('忽略',exact=True).click()
+        settings.click()
+        sheet.get_by_label('免打扰',exact=True).uncheck()
+        page.keyboard.press('Escape')
+        expect(assistant).to_contain_text('问问奶蛙')
+        assert len(page.evaluate("JSON.parse("+shown+")")) == 1, 'ignored conflict must not reappear'
+        personal('08:15','2027-03-02')
+        schedule['weeks'][0]['data']['entries'].append(dict(lesson,day=2))
+        page.evaluate("window.dispatchEvent(new Event('refresh-school'))")
+        expect(assistant).to_contain_text('课表与已安排的日程时段重叠')
+        expect(page.locator('.toast')).to_contain_text('时间冲突')
+        assert len(page.evaluate("JSON.parse("+shown+")")) == 2
+        print('PASS: weak and strong, grants, class hours, focus, quiet mode, foreground recheck and deduplication')
         assert not errors, errors
         print('PASS: two slots, urgency, grade change, clear, reload, updated room, private details, cold local resume, slow network, offline, account isolation')
     except Exception:

@@ -26,6 +26,11 @@ internal fun durationText(ms: Long): String {
     }
 }
 
+internal fun allocationDuration(ms: Long): String {
+    val seconds = ms / 1000 % 60
+    return durationText(ms) + if (ms >= 60000 && seconds > 0) " $seconds 秒" else ""
+}
+
 @Composable
 private fun NumberSetting(title: String, value: Int, max: Int, unit: String, change: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -82,7 +87,8 @@ internal fun FocusSettings(initial: FocusPrefs, notify: Boolean, exact: Boolean,
 }
 
 @Composable
-internal fun FocusStats(records: List<FocusRecord>, remove: (Long) -> Unit) {
+internal fun FocusStats(records: List<FocusRecord>, journal: JournalSession?, edit: (FocusRecord) -> Unit,
+    remove: (Long) -> Unit) {
     val c = MaterialTheme.colorScheme
     val zone = ZoneId.systemDefault()
     val today = localToday(zone)
@@ -178,15 +184,23 @@ internal fun FocusStats(records: List<FocusRecord>, remove: (Long) -> Unit) {
                     Text(timeText(start) + " — " + timeText(record.end) + if (cross) " · 跨日" else "")
                     Text("全程 " + durationText(record.ms) + if (record.complete) " · 已完成" else " · 提前结束",
                         fontSize = 14.sp, color = c.onSurfaceVariant)
+                    if (journal != null) {
+                        val left by produceState<Long?>(null,journal,journal.version,record) {
+                            journal.attempt { value = record.unassignedMs(journal.read { focusMinutes(record.id) }) }
+                        }
+                        TextButton({ edit(record) },enabled=!journal.writing) {
+                            Text("补记或纠正" + (left?.let { " · 未分配 " + allocationDuration(it) } ?: ""))
+                        }
+                    }
                 }
-                TextButton({ delete = record.id }) { Text("删除", color = c.error) }
+                TextButton({ delete = record.id },enabled=journal?.writing != true) { Text("删除", color = c.error) }
             }
         }
-        if (records.isNotEmpty()) item { TextButton({ delete = 0 }) { Text("清空本人历史", color = c.error) } }
+        if (records.isNotEmpty()) item { TextButton({ delete = 0 },enabled=journal?.writing != true) { Text("清空本人历史", color = c.error) } }
     }
     delete?.let { id ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text(if (id == 0L) "清空本人全部专注记录？" else "删除本次专注？") },
-            text = { Text("删除后无法恢复，统计会同步更新。") },
+            text = { Text("删除后无法恢复，统计和时间分配会同步更新。单独记录的待办进度会保留。") },
             confirmButton = { TextButton({ remove(id); delete = null }) { Text("确认删除", color = c.error) } },
             dismissButton = { TextButton({ delete = null }) { Text("取消") } })
     }

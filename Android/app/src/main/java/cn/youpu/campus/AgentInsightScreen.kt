@@ -3,13 +3,13 @@ package cn.youpu.campus
 import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
-import android.content.Context
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -20,12 +20,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -54,6 +56,7 @@ internal fun AgentWatchButton(journal: JournalSession, source: CampusSource, tit
                     }
                     watch = item in saved.watches
                     cancelInsightNotice(context,journal.owner)
+                    cancelCompanionCheck(context,journal.owner)
                 } }
             },enabled = state != null) { Text(if (followed) "取消关注" else "确认关注") } },
             dismissButton = { TextButton({ confirm = false }) { Text("返回") } })
@@ -74,11 +77,12 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
             try { journal.attempt {
                 state = insightState(context,owner,change)
                 cancelInsightNotice(context,owner)
+                cancelCompanionCheck(context,owner)
             } } finally { saving = false }
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) update { it.data.put("alert",true) }
+        if (allowed) update { it.setStrong(true) }
         else Toast.makeText(context,"系统通知未开启，建议仍在首页可见。",Toast.LENGTH_SHORT).show()
     }
     AgentPage("主动分析与关注",{ if (!saving) back() }) {
@@ -88,6 +92,34 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
         }
         LaunchedEffect(owner) { journal.attempt { state = insightState(context,owner) } }
         val current = state ?: return@AgentPage
+        Text("陪伴模式",style = MaterialTheme.typography.titleMedium)
+        AgentGroup {
+            for (strong in listOf(false,true)) {
+                val selected = current.notify == strong
+                Row(Modifier.fillMaxWidth().selectable(selected,enabled = !saving,role = Role.RadioButton) {
+                    if (!selected) {
+                        if (strong && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        else update { it.setStrong(strong) }
+                    }
+                }.padding(vertical=8.dp),verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected,null,enabled = !saving)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(if (strong) "强提醒" else "弱陪伴",fontWeight = FontWeight.SemiBold)
+                        AgentCaption(if (strong) "仅明确影响计划时发通知。专注、上课和免打扰期间推迟，结束后重新核对。"
+                            else "仅在应用内显示建议，不发主动通知。")
+                    }
+                }
+            }
+            if (current.notify) {
+                val manager = context.getSystemService(NotificationManager::class.java)
+                if (!manager.areNotificationsEnabled() || !MessagePrefs(model.getApplication<Application>(),owner).enabled("ai") ||
+                    manager.getNotificationChannel("message-ai")?.importance == NotificationManager.IMPORTANCE_NONE)
+                    AgentCaption("助手通知已关闭，暂时只在应用内显示。请检查消息设置和系统通知权限。")
+                if (CampusSource.TASKS !in current.enabled) AgentCaption("开启「目标、进度与待办」后才能核对计划风险。")
+            }
+            AgentCaption("不改变已设的提醒、数据授权和后台模型设置。上课时段依据已设置的课程作息。")
+        }
         AgentCaption("首页会根据本机资料、问小懂公开更新和已授权的目标与待办给建议。不会刷新学校或自动改计划。后台模型需另行授权并设置预算。")
         AgentGroup {
             for (source in ToolRegistry.sources) {
@@ -105,16 +137,6 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
             }
         }
         AgentCaption("关闭分类会同时清除该类已关注项目。仅关注单项时，在查询结果点「帮我盯着」。")
-        AgentGroup {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("明确影响计划时发系统提醒",Modifier.weight(1f))
-                Switch(current.data.optBoolean("alert", true),{ value ->
-                    if (value && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    else update { it.data.put("alert",value) }
-                }, enabled = !saving)
-            }
-            Text("专注和免打扰时仅在首页展示。通知不包含私人内容。",style = MaterialTheme.typography.bodySmall)
-        }
         Text("单项关注 · ${current.watches.size}",style = MaterialTheme.typography.titleMedium)
         for (item in current.watches) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${item.source.label} · ${item.title}",Modifier.weight(1f))
@@ -124,29 +146,9 @@ internal fun AgentInsightSettings(model: CampusModel, journal: JournalSession, b
     }
 }
 
-private suspend fun notifyRisk(context: Context, journal: JournalSession, report: InsightReport) {
-    val owner = journal.owner
-    val note = report.notes.firstOrNull { it.risk }
-    if (note == null) {
-        cancelInsightNotice(context, owner)
-        return
-    }
-    val state = insightState(context, owner)
-    if (state.revision != report.state.revision || state.ignored(note.fact.key)) return
-    val view = journal.focus.view.value
-    val manager = context.getSystemService(NotificationManager::class.java)
-    val quiet = !state.data.optBoolean("alert", true) || view == null || view.owner != owner ||
-        (view.timer.status == Status.RUN && view.timer.phase == Phase.FOCUS) ||
-        manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL ||
-        manager.getNotificationChannel("plan-risk")?.importance == NotificationManager.IMPORTANCE_NONE ||
-        state.data.optBoolean("notified-${note.fact.key}")
-    postMessage(context.applicationContext as Application, owner, AppMessage(
-        "risk-${note.fact.key}", "ai", "一项安排有变化", "可能影响你的计划，请打开目标与规划核对。",
-        "目标与规划", important = true), quiet = quiet)
-}
-
 internal class HomeInsights {
     var report by mutableStateOf<InsightReport?>(null)
+    var review by mutableStateOf<String?>(null)
     var failed by mutableStateOf(false)
     var retry by mutableIntStateOf(0)
 }
@@ -160,6 +162,12 @@ internal fun rememberHomeInsights(model: CampusModel, journal: JournalSession, r
     val retry = home.retry
     val guest = owner == GUEST
     val cache = remember(journal,today,retry) { InsightFeedCache() }
+    LaunchedEffect(home,journal.version,model.academicRevision,model.weeks,retry,insightPermissions.intValue) {
+        home.review = null
+        if (!guest && model.reader == owner) journal.attempt {
+            home.review = reviewGoalProgress(context,owner)
+        }
+    }
     LaunchedEffect(home) {
         if (!guest) adviceReady.collect { id ->
             if (id != owner || model.reader != owner) return@collect
@@ -187,7 +195,7 @@ internal fun rememberHomeInsights(model: CampusModel, journal: JournalSession, r
             }
             if (model.reader == owner) {
                 if (!fresh.sameCard(home.report)) home.report = fresh
-                notifyRisk(context,journal,fresh)
+                postCompanionRisk(context,owner,fresh.notes,fresh.state.revision)
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { home.failed = true }
@@ -211,6 +219,8 @@ internal fun AdviceDetails(note: InsightNote, advice: String, close: ()->Unit, o
                     TextButton({ close(); open(target) }) { Text("查看" + fact.source.label) }
                 }
                 if (fact.link.isNotEmpty()) TextButton({ original(fact.link) }) { Text("查看原文") }
+                if (fact.source == CampusSource.EXAMS)
+                    TextButton({ close(); open("复习试排") }) { Text("安排复习") }
                 if (note.plan.isNotEmpty()) TextButton({ close(); plan() }) { Text("核对调整草案") }
             }
         },
@@ -232,6 +242,20 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
     val chat = { open("聊一聊") }
     val manage = { open("管理关注") }
     val schedule = { open("课程表") }
+    val focus by journal.focus.view.collectAsStateWithLifecycle()
+    val scene = when {
+        focus?.let { it.owner == owner && it.canSee && it.timer.running && it.timer.phase == Phase.FOCUS } == true ->
+            CompanionScene.Focus
+        note != null -> CompanionScene.Advice
+        else -> CompanionScene.Idle
+    }
+    @Composable fun ReviewLink() {
+        if (owner != model.reader || model.account?.canUse(owner,Instant.now().epochSecond) != true) return
+        home.review?.let { summary ->
+            Text(summary,Modifier.fillMaxWidth().clickable(onClickLabel = "查看目标与规划") { open("目标与规划") }
+                .padding(vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.primary)
+        }
+    }
     var draft by remember(home) { mutableStateOf<Pair<InsightReport,List<PlanItem>>?>(null) }
     val now = homeClock().atZone(beijing).toInstant()
     val colors = MaterialTheme.colorScheme
@@ -258,11 +282,11 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
             .padding(horizontal = if (compact) 12.dp else 16.dp,vertical = 11.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
                 if (!compact) {
-                    FrogEntry(journal, 44.dp)
+                    FrogEntry(journal, 44.dp, scene = scene)
                     Spacer(Modifier.width(12.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    if (compact) FrogEntry(journal, 40.dp)
+                    if (compact) FrogEntry(journal, 40.dp, scene = scene)
                     Text("问问奶蛙",fontWeight = FontWeight.SemiBold,fontSize = 16.sp,lineHeight = 22.sp)
                     Text("AI 对话  ›",color = colors.primary,fontSize = 13.sp,lineHeight = 18.sp)
                 }
@@ -270,6 +294,7 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
                     IconButton({ options = true }) { Glyph(R.drawable.mint_ellipsis,"管理关注与安排",colors.onSurfaceVariant) }
                     DropdownMenu(options,{ options = false }) {
                         DropdownMenuItem(text = { Text("管理关注") },onClick = { options = false; manage() })
+                        DropdownMenuItem(text = { Text("复习试排") },onClick = { options = false; open("复习试排") })
                         if (!compact) DropdownMenuItem(text = { Text("查看安排") },onClick = { options = false; schedule() })
                         if (retryable) DropdownMenuItem(text = { Text("重新核对") },onClick = { options = false; home.retry++ })
                     }
@@ -278,10 +303,27 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
                     Glyph(R.drawable.mint_sparkles,size = 18)
                 }
             }
+            ReviewLink()
         }
         return
     }
     val fact = note.fact
+    val exams = current.notes.filter { it.fact.source == CampusSource.EXAMS &&
+        it.fact.occupied.firstOrNull()?.first?.let { time -> time > now.toEpochMilli() } == true }
+    @Composable fun StudyLink() {
+        if (exams.isNotEmpty()) TextButton({ open("复习试排") }) {
+            Text("安排复习 · " + exams.size + " 场考试")
+        }
+    }
+    fun ignore() {
+        scope.launch { journal.attempt {
+            insightState(context,owner) { it.dismiss(fact.key) }
+            cancelInsightNotice(context,owner)
+            cancelCompanionCheck(context,owner)
+            home.report = null
+            home.retry++
+        } }
+    }
     var details by remember(current.notes) { mutableStateOf<InsightNote?>(null) }
     val advice = current.adviceFor(note)
     val uri = LocalUriHandler.current
@@ -297,19 +339,24 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
     val suggestion = panel.clickable(onClickLabel = "查看建议详情") { details = note }
     if (compact) {
         Column(suggestion.padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FrogEntry(journal, 40.dp)
+            FrogEntry(journal, 40.dp, scene = scene)
             Text("奶蛙建议",fontWeight = FontWeight.SemiBold)
             Text(note.fact.title,maxLines = 2,overflow = TextOverflow.Ellipsis,color = colors.primary)
             Text(note.reason,maxLines = 3,overflow = TextOverflow.Ellipsis,fontSize = 13.sp)
             Button(chat) { Text("AI 对话") }
-            TextButton(manage) { Text("管理关注") }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                StudyLink()
+                TextButton(manage) { Text("管理关注") }
+                TextButton(::ignore) { Text("忽略此条") }
+            }
+            ReviewLink()
         }
         return
     }
     var expanded by remember(note.fact.key) { mutableStateOf(false) }
     Column(suggestion.padding(16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FrogEntry(journal, 44.dp)
+            FrogEntry(journal, 44.dp, scene = scene)
             Spacer(Modifier.width(8.dp))
             Text("奶蛙建议",Modifier.weight(1f),fontWeight = FontWeight.SemiBold)
             Button(chat) { Text("AI 对话") }
@@ -322,17 +369,14 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
             style = MaterialTheme.typography.bodySmall)
         if (advice.isNotBlank()) Text("模型建议 · $advice")
         Row(Modifier.horizontalScroll(rememberScrollState())) {
+            StudyLink()
             if (note.plan.isNotEmpty()) Button({ draft = current to note.plan }) { Text("核对调整草案") }
             else if (fact.source != CampusSource.TASKS)
                 TextButton({ draft = current to listOf(PlanItem("核对${fact.title}",today)) }) { Text("加入待办") }
             if (fact.link.isNotEmpty()) TextButton({ original(fact.link) }) { Text("查看原文") }
-            TextButton({ scope.launch { journal.attempt {
-                insightState(context,owner) { it.dismiss(fact.key) }
-                cancelInsightNotice(context,owner)
-                home.report = null
-                home.retry++
-            } } }) { Text("忽略此条") }
+            TextButton(::ignore) { Text("忽略此条") }
         }
+        ReviewLink()
         val others = current.notes.filter { it != note && it.fact.expires?.isAfter(now) != false }
         if (others.isNotEmpty()) TextButton({ expanded = !expanded }) {
             Text(if (expanded) "收起" else "还有 ${others.size} 条相关事项")

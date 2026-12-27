@@ -42,7 +42,7 @@ private fun decodeEntry(text: String): Entry = with(JSONObject(text)) {
 
 // 每个身份独立文件和密钥。访客及预览只用内存库。
 internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHelper(
-    context, if (owner == GUEST) null else "journal-$owner.db", null, 4
+    context, if (owner == GUEST) null else "journal-$owner.db", null, 5
 ) {
     private val key by lazy {
         val alias = "youpu.journal.$owner.v1"
@@ -88,11 +88,42 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         db.execSQL("INSERT INTO permission VALUES(1,0,0)")
         createPlans(db)
         createTaskData(db)
+        createPlanning(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createPlans(db)
         if (oldVersion < 3) db.execSQL("ALTER TABLE task ADD COLUMN deadline INTEGER")
         if (oldVersion < 4) createTaskData(db)
+        if (oldVersion < 5) createPlanning(db)
+    }
+
+    private fun createPlanning(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE planning(name TEXT PRIMARY KEY,body BLOB NOT NULL)")
+    }
+
+    // 设置、每日基线与反馈只在当前账号本机库保存，不加入 taskDocs 或待办同步。
+    fun planning(key: String): JSONObject? =
+        sql.rawQuery("SELECT body FROM planning WHERE name=?",arrayOf(key)).use { c ->
+            if (c.moveToFirst()) JSONObject(open("planning:$key",c.getBlob(0))) else null
+        }
+
+    fun putPlanning(key: String, value: JSONObject) {
+        sql.execSQL("INSERT OR REPLACE INTO planning VALUES(?,?)",arrayOf(key,seal("planning:$key",value.toString())))
+    }
+
+    fun planningRecords(prefix: String): Map<String,JSONObject> =
+        sql.rawQuery("SELECT name,body FROM planning WHERE substr(name,1,length(?))=? ORDER BY name",
+            arrayOf(prefix,prefix)).use { c ->
+            buildMap {
+                while (c.moveToNext()) {
+                    val name = c.getString(0)
+                    put(name,JSONObject(open("planning:$name",c.getBlob(1))))
+                }
+            }
+        }
+
+    fun clearPlanning(prefix: String) {
+        sql.delete("planning","substr(name,1,length(?))=?",arrayOf(prefix,prefix))
     }
 
     private fun createPlans(db: SQLiteDatabase) {
@@ -107,6 +138,7 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         val cutoff = System.currentTimeMillis() - 30 * 86400000L
         sql.delete("entry", "removed<=?", arrayOf(cutoff.toString()))
         purgeTasks(cutoff)
+        purgeStudyDrafts()
         sql.delete("goal_task","task NOT IN (SELECT id FROM task)",null)
         sql.delete("plan","applied<=?",arrayOf(cutoff.toString()))
         Unit
@@ -321,51 +353,118 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         arrayOf(seal(task.id,task.title),task.date.toString(),task.id))
 
     // 整批只用一次事务，来源在事务前后都要有效。撤销后保留操作号，旧请求不能重新提交。
-    fun applyPlan(operation: String, items: List<PlanItem>, valid: () -> Boolean) = atomic {
+    fun applyPlan(operation: String, items: List<PlanItem>, valid: () -> Boolean,
+                  stages: List<PlanStage> = emptyList(),
+                  expectedExtras: Map<String,List<StudyWindow>>? = null) = atomic {
         val handled = sql.rawQuery("SELECT 1 FROM plan WHERE id=?",arrayOf(operation)).use { it.moveToFirst() }
         if (handled) return@atomic false
-        if (!valid() || !validPlan(items,LocalDate.now(beijing))) throw JournalConflict()
-        val goals = agentGoals().map { it.id }.toSet()
+        if (!valid()) throw JournalConflict()
+        val docs = taskDocs()
+        val extras = studyExtras(docs)
+        if (expectedExtras != null && items.any {
+            val id = it.existing?.id
+            extras[id].orEmpty() != expectedExtras[id].orEmpty()
+        }) throw JournalConflict()
+        if (planIssue(items,stages,agentGoals(),docs,LocalDate.now(beijing),extras) != null) throw JournalConflict()
+        stages.forEach { saveGoal(it.before,it.after) }
+        val originals = docs.associateBy { it.getString("id") }
+        val timed = mutableListOf<JSONObject>()
         val changes = items.mapIndexed { index, item ->
-            if (!goals.containsAll(item.goals)) throw JournalConflict()
             val old = item.existing
             val title = item.title.trim()
             val task = if (old == null) {
                 addFrom("plan:$operation:$index",title,item.day) ?: throw JournalConflict()
             } else {
-                if (currentTask(old.id) != old) throw JournalConflict()
-                old.copy(title=title,date=item.day).also(::updateTask)
+                old.copy(title=title,date=item.day)
             }
+            val original = originals[task.id]
+            val adjusted = item.adjustedDoc(original ?: JSONObject().put("id",task.id).put("done",false))
+            val slotChanged = if (original == null) item.start != null else original.planSlot() != adjusted.planSlot()
+            if (slotChanged) timed.add(adjusted)
+            else if (old != null && old != task) updateTask(task)
             val before = links(task.id)
-            for (goal in item.goals - before)
-                sql.execSQL("INSERT INTO goal_task VALUES(?,?)",arrayOf(goal,task.id))
-            PlanChange(old,task,before,before + item.goals)
+            val prior = extras[task.id].orEmpty()
+            PlanChange(old,task,before,before + item.goals,original?.planSlot(),adjusted.planSlot(),
+                beforeExtras=prior,afterExtras=item.extraSlots ?: prior)
         }
+        if (timed.isNotEmpty()) saveDocs(timed)
+        for (change in changes) {
+            for (goal in change.links - change.oldLinks)
+                sql.execSQL("INSERT INTO goal_task VALUES(?,?)",arrayOf(goal,change.after.id))
+        }
+        val saved = taskDocs().associateBy { it.getString("id") }
+        val receipt = PlanReceipt(operation,System.currentTimeMillis(),changes.map {
+            val doc = saved.getValue(it.after.id)
+            if (it.beforeExtras.isNotEmpty() || it.afterExtras.isNotEmpty()) saveStudySlots(doc,it.afterExtras)
+            it.copy(version=doc.planVersion())
+        },stages)
         sql.execSQL("INSERT INTO plan VALUES(?,?,?)",
-            arrayOf(operation,System.currentTimeMillis(),seal("plan:$operation",encodeChanges(changes))))
+            arrayOf(operation,receipt.time,seal("plan:$operation",receipt.encode())))
         if (!valid()) throw JournalConflict()
         true
     }
 
-    fun planReceipts() = sql.rawQuery("SELECT id,applied,body FROM plan WHERE body IS NOT NULL ORDER BY applied DESC",null).use { c ->
+    fun planReceipts() = sql.rawQuery("SELECT id,applied,body FROM plan WHERE body IS NOT NULL AND applied>? ORDER BY applied DESC",
+        arrayOf((System.currentTimeMillis() - 30 * 86400000L).toString())).use { c ->
         buildList {
             while (c.moveToNext()) {
                 val id = c.getString(0)
-                add(PlanReceipt(id,c.getLong(1),decodeChanges(open("plan:$id",c.getBlob(2)))))
+                add(decodePlan(id,c.getLong(1),open("plan:$id",c.getBlob(2))))
             }
         }
     }
 
-    fun undoPlan(receipt: PlanReceipt) = atomic {
-        if (receipt !in planReceipts()) throw JournalConflict()
-        for (change in receipt.changes) {
-            val id = change.after.id
-            if (!change.matches(currentTask(id),links(id)) || (change.before == null && hasTaskEdits(id)))
-                throw JournalConflict()
-            if (change.before == null) trashTask(change.after,true) else updateTask(change.before)
-            for (goal in change.links - change.oldLinks)
-                sql.delete("goal_task","goal=? AND task=?",arrayOf(goal,id))
+    fun previewUndo(receipt: PlanReceipt, taskId: String? = null): PlanReceipt? {
+        if (receipt !in planReceipts()) return null
+        if (taskId != null && receipt.stages.isNotEmpty()) return null
+        val selected = if (taskId == null) receipt else receipt.copy(changes=receipt.changes.filter { it.after.id == taskId })
+        val goals = agentGoals()
+        if (selected.stages.any { it.after !in goals }) return null
+        for ((before,after) in selected.stages) {
+            if (before != null) continue
+            val added = selected.changes.filter { after.id in it.links - it.oldLinks }.map { it.after.id }.toSet()
+            sql.rawQuery("SELECT task FROM goal_task WHERE goal=?",arrayOf(after.id)).use { c ->
+                while (c.moveToNext()) if (c.getString(0) !in added) return null
+            }
         }
-        sql.execSQL("UPDATE plan SET body=NULL WHERE id=?",arrayOf(receipt.id))
+        val docs = taskDocs()
+        return selected.restorable(docs,studyExtras(docs)) {
+            links(it.after.id) == it.links && (it.version != null || !hasTaskEdits(it.after.id))
+        }
+    }
+
+    fun undoPlan(receipt: PlanReceipt, approved: PlanReceipt = receipt) = atomic {
+        // 预览与点击确认之间仍可能同步或手改，精确复核本人看到的各项。
+        val taskId = approved.changes.singleOrNull()?.after?.id?.takeIf { approved.stages.isEmpty() }
+        if (previewUndo(receipt,taskId) != approved) throw JournalConflict()
+        val docs = taskDocs().associateBy { it.getString("id") }
+        val restored = mutableListOf<JSONObject>()
+        for (change in approved.changes) {
+            val id = change.after.id
+            val doc = docs[id] ?: throw JournalConflict()
+            if (change.before == null) {
+                trashTask(change.after,true)
+            } else if (change.beforeSlot != null && change.beforeSlot != change.afterSlot) {
+                restored.add(change.beforeSlot.restore(doc.put("date",change.before.date.toString())
+                    .put("title",change.before.title)))
+            } else if (change.before != change.after) updateTask(change.before)
+        }
+        if (restored.isNotEmpty()) saveDocs(restored)
+        for (change in approved.changes) {
+            if (change.beforeExtras.isNotEmpty() || change.afterExtras.isNotEmpty())
+                saveStudySlots(docs.getValue(change.after.id),change.beforeExtras)
+            for (goal in change.links - change.oldLinks)
+                sql.delete("goal_task","goal=? AND task=?",arrayOf(goal,change.after.id))
+        }
+        for ((before,after) in approved.stages) {
+            if (before != null) saveGoal(after,before) else {
+                if (sql.rawQuery("SELECT 1 FROM goal_task WHERE goal=?",arrayOf(after.id)).use { it.moveToFirst() })
+                    throw JournalConflict()
+                sql.delete("goal","id=?",arrayOf(after.id))
+            }
+        }
+        val remaining = receipt.remainingAfter(approved)
+        val body = remaining?.let { seal("plan:${receipt.id}",it.encode()) }
+        sql.execSQL("UPDATE plan SET body=? WHERE id=?",arrayOf(body,receipt.id))
     }
 }

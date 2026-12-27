@@ -8,7 +8,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 private val publicFeeds = mapOf(
@@ -98,9 +100,11 @@ private fun academicFacts(source: CampusSource, rows: JSONArray, now: LocalDateT
             if (data.optBoolean("cancelled") || item.raw?.contains("取消") == true || item.group(now) == "已结束") return@mapNotNull null
             val day = if (item.group(now) == "待考试") item.start?.toLocalDate() else null
             val info = if (day == null) "时间待定" else item.raw.orEmpty()
+            val end = if (day != null) item.end?.atZone(beijing)?.toInstant() else null
+            val start = item.start?.atZone(beijing)?.toInstant()
             InsightFact(source,id,data.getString("课程名称"),
-                "$info · " + (data.valueOfField("考试地点") ?: "地点待定"),day,stamp,
-                expires=if (day != null) item.end?.atZone(beijing)?.toInstant() else null)
+                "$info · " + (data.valueOfField("考试地点") ?: "地点待定"),day,stamp,expires=end,
+                occupied=if (start != null && end != null) listOf(start.toEpochMilli() until end.toEpochMilli()) else emptyList())
         } else {
             val course = data.optJSONObject("course")
             if (source == CampusSource.GRADES && listOf("成绩","最终成绩","总成绩").all { course?.valueOfField(it) == null }) return@mapNotNull null
@@ -110,6 +114,59 @@ private fun academicFacts(source: CampusSource, rows: JSONArray, now: LocalDateT
             InsightFact(source,id,title,"有成绩记录，请在教务页核对。",checked=stamp,revision=row.optString("revision"))
         }
     }
+
+internal fun scheduleFacts(week: Week, monday: LocalDate, bells: (Int) -> Pair<LocalTime,LocalTime>?) =
+    week.lessons.groupBy { it.name }.map { (name,lessons) ->
+        val ordered = lessons.sortedBy { it.day * 10 + it.slot }
+        val times = ordered.mapNotNull { lesson ->
+            val (start,end) = bells(lesson.slot) ?: return@mapNotNull null
+            val date = monday.plusDays(lesson.day - 1L)
+            fun stamp(time: LocalTime) = date.atTime(time).atZone(beijing).toInstant().toEpochMilli()
+            stamp(start) until stamp(end)
+        }
+        InsightFact(CampusSource.SCHEDULE,"${week.term}:${week.number}:$name",name,
+            ordered.joinToString("，") { "周${"一二三四五六日"[it.day-1]} 第${it.slot*2-1}–${it.slot*2}节 ${it.room}" },
+            checked=week.checked,occupied=times)
+    }
+
+// 规划与后台复核共用只读本机快照，既不刷新学校，也不把单项授权扩大为整个学期。
+internal suspend fun companionSchedule(context: Context, owner: String, allWeeks: Boolean = false): List<InsightFact> = withContext(Dispatchers.IO) {
+    val app = context.applicationContext as Application
+    if (!app.currentMessages(owner)) return@withContext emptyList()
+    val state = insightState(app,owner)
+    val sessions = DeviceSession(app)
+    val account = sessions.restore() ?: return@withContext emptyList()
+    val now = LocalDateTime.now(beijing)
+    if (!account.schoolLogin || !account.canUse(owner,Instant.now().epochSecond)) return@withContext emptyList()
+    val facts = mutableListOf<InsightFact>()
+    if (state.include(CampusSource.EXAMS)) {
+        AcademicStore(app,sessions).cached(owner,"exams")?.optJSONArray("items")?.let {
+            facts += academicFacts(CampusSource.EXAMS,it,now).filter { fact -> fact.day != null }
+        }
+    }
+    if (state.include(CampusSource.SCHEDULE)) {
+        val rows = EncryptedFile(app,"weeks-$owner").load()?.takeIf { it.optString("owner") == owner }?.optJSONArray("weeks")
+        if (rows != null && rows.length() > 0) {
+            val weeks = parseWeeks(rows.toString(),rows.getJSONObject(0).getString("scope"))
+            val today = now.toLocalDate()
+            val monday = today.minusDays(today.dayOfWeek.value - 1L)
+            val current = weeks.singleOrNull { it.onDate(today) != null }
+            if (current != null) {
+                val slots = (1..6).associateWith { classTimes(app,owner,it) }
+                val extended = allWeeks && CampusSource.SCHEDULE in state.enabled
+                val end = if (extended) today.plusDays(28) else monday.plusWeeks(1)
+                for (week in weeks) {
+                    val first = monday.plusWeeks((week.number - current.number).toLong())
+                    if (first < monday || first >= end || courseDates(listOf(week),first) == null) continue
+                    val lessons = week.lessons.filter { first.plusDays(it.day-1L) < end }
+                    facts += scheduleFacts(week.copy(lessons=lessons),first,slots::get)
+                }
+            }
+        }
+    }
+    if (!app.currentMessages(owner) || state.revision != insightState(app,owner).revision) emptyList()
+    else facts.filter(state::accepts)
+}
 
 internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession, cache: InsightFeedCache, records: HomeRecords,
                                      local: (InsightReport) -> Unit): InsightReport {
@@ -128,6 +185,7 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
     val goals = mutableListOf<String>()
     val progress = mutableMapOf<String,String>()
     var tasks = emptyList<LocalTask>()
+    var timed = emptyList<TimedPlan>()
     suspend fun read(source: CampusSource, block: suspend () -> List<InsightFact>) {
         if (!state.include(source)) return
         try {
@@ -143,6 +201,7 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
             val open = (today(today) + upcoming(today)).filter { it.finished == null }
             if (CampusSource.TASKS in state.enabled) {
                 tasks = open
+                timed = timedPlans()
                 for (goal in agentGoals().filter { it.status == "进行中" }.sortedBy { it.priority }) {
                     goals += goal.title
                     val linked = goalTasks(goal.id)
@@ -157,15 +216,10 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
         }
     }
     val week = if (state.include(CampusSource.ROOMS) || state.include(CampusSource.SCHEDULE))
-        model.weeks.find { it.number == model.currentWeek } else null
+        model.weeks.singleOrNull { it.onDate(today) != null } else null
     read(CampusSource.SCHEDULE) {
         require(model.academic && week != null && week.onDate(today) != null)
-        week.lessons.groupBy { it.name }.map { (name,lessons) ->
-            InsightFact(CampusSource.SCHEDULE,"${week.term}:${week.number}:$name",name,
-                lessons.sortedBy { it.day * 10 + it.slot }.joinToString("，") {
-                    "周${"一二三四五六日"[it.day-1]} 第${it.slot*2-1}–${it.slot*2}节 ${it.room}"
-                },checked=week.checked)
-        }
+        scheduleFacts(week,today.minusDays(today.dayOfWeek.value - 1L)) { classTimes(context,owner,it) }
     }
     val observed = mutableListOf<CampusSource>()
     for ((source,section) in mapOf(CampusSource.EXAMS to "exams",CampusSource.GRADES to "scores",CampusSource.GPA to "gpa")) read(source) {
@@ -198,7 +252,7 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
     }
     // 本机资料已可计算建议，校园栏目和日报不应阻塞它。预览不写历史、不通知、不触发模型。
     suspend fun summarize(input: InsightState) = withContext(Dispatchers.Default) {
-        input.compare(facts,tasks,goals,today).map { note ->
+        input.compare(facts,tasks,goals,today,timed).map { note ->
             val contextLine = if (note.fact.source == CampusSource.TASKS) progress[note.fact.id] else null
             if (contextLine == null) note else note.copy(reason=contextLine + note.reason)
         }

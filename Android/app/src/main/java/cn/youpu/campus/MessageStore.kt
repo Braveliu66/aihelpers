@@ -90,9 +90,9 @@ internal class MessagePrefs(private val app:Application, private val owner:Strin
         val fallback = when(type) { "exam" -> "10080,1440,120"; "course" -> "15"; else -> "30" }
         return data.getString("minutes-$type",fallback).orEmpty().split(',').mapNotNull { it.trim().toIntOrNull() }
     }
-    fun silent() = (data.getBoolean("night",false) && quietWindow(LocalTime.now().toSecondOfDay()/60,
-        data.getInt("start",1320),data.getInt("end",420))) ||
-        reminderQuiet(app,owner,data.getBoolean("inClass",false),data.getBoolean("focus",true))
+    fun night() = data.getBoolean("night",false) && quietWindow(LocalTime.now().toSecondOfDay()/60,
+        data.getInt("start",1320),data.getInt("end",420))
+    fun silent() = night() || reminderQuiet(app,owner,data.getBoolean("inClass",false),data.getBoolean("focus",true))
     fun defer(m:AppMessage) = !(m.important && data.getBoolean("urgent",false)) && silent()
 }
 
@@ -128,7 +128,11 @@ internal suspend fun editInbox(app:Application,owner:String,
     }
 }
 
-private fun AppMessage.notificationId() = if(type=="daily") 1 else 1000 + (id.hashCode() and 0x3fffffff)
+private fun AppMessage.notificationId() = when {
+    type == "daily" -> 1
+    type == "ai" && id.startsWith("risk-") -> INSIGHT_NOTIFICATION
+    else -> 1000 + (id.hashCode() and 0x3fffffff)
+}
 
 internal fun displayMessages(app:Application,owner:String,items:List<AppMessage>) {
     val manager=app.getSystemService(NotificationManager::class.java)

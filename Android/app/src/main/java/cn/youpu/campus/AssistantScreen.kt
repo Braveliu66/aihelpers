@@ -38,7 +38,7 @@ internal fun AssistantScreen(
     var planRevision by remember { mutableIntStateOf(-1) }
     var previous by remember { mutableStateOf("") }
     fun open(next: String) {
-        if (next == "planner") s.proposal = null
+        if (next == "planner") { s.proposal = null; s.clearChoices() }
         if (next == "library") s.material = ""
         previous = page
         page = next
@@ -73,19 +73,25 @@ internal fun AssistantScreen(
                     open(next)
                 },::openLibrary) { selectedTool = it; page = "" }
                 page == "goals" -> AgentPlanScreen(journal,::close,title)
+                page == "study" -> StudyPlanningScreen(journal,::close)
+                page == "progress" -> ProgressRequest(journal,s,ProgressDraft(),::close)
                 page == "insights" -> AgentInsightSettings(model,journal,::close)
                 page == "planner" -> AgentPlanner(model,journal,s,planText,planRevision,::close)
-                page == "library" -> {
+                page == "library" || page == "memory" -> {
                     var goals by remember { mutableStateOf<Map<String,String>?>(null) }
                     LaunchedEffect(journal,journal.version) {
                         journal.attempt { goals = journal.read { agentGoals().associate { it.id to it.title } } }
                     }
                     goals?.let { names ->
-                        AgentLibraryPage(s.library,s.chats,names,library,::close,{ text ->
+                        if (page == "memory") LongMemoryPage(s,journal,names,::close)
+                        else AgentLibraryPage(s.library,s.chats,names,library,::close,{ text ->
                             s.material = text
                             if (s.input.isBlank()) s.input = "按选中的方法继续"
                             page = ""
-                        },{ selectedTool = it; page = "" },{ s.select(it); page = "" },journal)
+                        },{ selectedTool = it; page = "" },{ s.select(it); page = "" },journal,
+                            limits=s.policy.limits.takeIf { s.config != null && s.config == s.policy.background }) {
+                                page = "memory"
+                            }
                     } ?: TextButton(::close) { Text("返回 · 正在读取目标") }
                 }
                 page == "history" -> ChatHistory(s) { page = "" }
@@ -148,6 +154,16 @@ private fun ConfirmAction(title: String, detail: String, label: String, dismiss:
 }
 
 @Composable
+private fun ProgressRequest(journal: JournalSession, s: AssistantSession, report: ProgressDraft,
+    close: () -> Unit, saved: () -> Unit = {}) {
+    var once by remember { mutableStateOf(false) }
+    if (!once && CampusSource.TASKS !in s.allowed) {
+        ConfirmAction("本次查看待办和进度？","仅在本机选取待办、核对进度。不会发送给模型或写入聊天历史。",
+            "允许一次",close) { once = true }
+    } else StudyProgressDialog(journal,report=report,close=close,saved=saved)
+}
+
+@Composable
 private fun Conversation(model: CampusModel, journal: JournalSession, s: AssistantSession, back: () -> Unit,
     page: (String) -> Unit, library: (LibraryRequest) -> Unit, goal: (String) -> Unit,
     plan: (String,Int) -> Unit, requested: CampusSource?, handled: () -> Unit, advice: AdviceChat?) {
@@ -163,6 +179,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         }
     }
     var export by remember { mutableStateOf<AddTask?>(null) }
+    var report by remember(thread.id) { mutableStateOf<ProgressDraft?>(null) }
     var schedule by remember { mutableStateOf<CampusItem?>(null) }
     var web by remember { mutableStateOf(false) }
     var searchPreview by remember { mutableStateOf("") }
@@ -181,14 +198,29 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
 
     fun send() {
         val question = (advice?.input ?: s.input).trim()
+        if (question.isEmpty() || busy) return
+        parseProgressReport(question)?.let { progress ->
+            if (advice != null || thread.isolated || selected != null || s.material.isNotBlank()) {
+                s.error = "这条进度没有发送或保存。请在普通对话或待办详情中单独记录。"
+            } else {
+                web = false
+                s.error = ""
+                report = progress
+            }
+            return
+        }
         if (advice != null) {
             if (config == null) page("settings") else attachPreview = true
             return
         }
-        if (question.isEmpty() || busy) return
         if (web) { searchPreview = question; return }
         if (selected != null || s.material.isNotBlank()) {
             if (config == null) page("settings") else attachPreview = true
+            return
+        }
+        if (!thread.isolated && requestsStudyPicker(question)) {
+            s.input = ""
+            page("study")
             return
         }
         val request = libraryRequest(question)
@@ -199,12 +231,13 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                 return
             }
             s.input = ""
-            if (request != null) library(request) else goal(target.orEmpty())
+            if (request != null) library(request.copy(goalId=s.goalId)) else goal(target.orEmpty())
             return
         }
         val action = parseCampusCommand(question,LocalDate.now(beijing))
         when {
             action is AddTask -> if (thread.isolated) export = action else s.add(action,operation)
+            config == null && s.learnLocally(question) -> Unit
             config == null && needsPlan(question) && !thread.isolated -> plan(question,-1)
             config == null -> page("settings")
             else -> s.send(model,question,false)
@@ -212,6 +245,20 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     }
     val count = thread.turns.size + turns.size + (if (local != null) 1 else 0) +
         (if (s.pending.isNotEmpty()) 1 else 0)
+    val replies = thread.turns.size + turns.size
+    var seen by remember(thread.id) { mutableIntStateOf(replies) }
+    var reaction by remember(thread.id) { mutableStateOf(CompanionScene.Idle) }
+    LaunchedEffect(thread.id,replies,s.pending) {
+        if (s.pending.isNotEmpty()) reaction = CompanionScene.Thinking
+        else if (replies > seen) {
+            seen = replies
+            val live = turns.lastOrNull()?.takeIf { it.position == thread.turns.size }
+            reaction = if (live?.incomplete == true) CompanionScene.Idle
+                else replyScene(live?.question ?: thread.turns.lastOrNull()?.question.orEmpty())
+            kotlinx.coroutines.delay(2600)
+            reaction = CompanionScene.Idle
+        } else reaction = CompanionScene.Idle
+    }
     LaunchedEffect(s.pending) {
         if (s.pending.isNotEmpty()) follow = true
     }
@@ -238,14 +285,15 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             }
         }
         if (advice == null && count > 0) Box(Modifier.align(Alignment.CenterHorizontally)) {
-            FrogEntry(journal, 36.dp, labelled = true)
+            FrogEntry(journal, 36.dp, labelled = true, scene = reaction)
         }
         if (advice == null && thread.isolated) Text("仅用本对话与单独选择的资料",Modifier.align(Alignment.CenterHorizontally),
             fontSize = 13.sp,color = colors.primary)
         if (count == 0) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
-                FrogEntry(journal, if (advice == null) 124.dp else 64.dp, labelled = true)
+                FrogEntry(journal, if (advice == null) 124.dp else 64.dp, labelled = true,
+                    scene = if (advice != null) CompanionScene.Advice else CompanionScene.Idle)
                 Spacer(Modifier.height(14.dp))
                 Text(if (advice == null) "今天想聊点什么？" else "想了解哪些细节？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
@@ -269,15 +317,18 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                     UserBubble(turn.question)
                     Spacer(Modifier.height(8.dp))
                     AssistantReply(turn.answer.text)
+                    if (!thread.isolated && !turn.forgotten && turn.references.isNotEmpty())
+                        AgentReferences(s,turn,library) { page("memory") }
                     if (turn.search || turn.service != config?.endpoint) Row(Modifier.horizontalScroll(rememberScrollState())) {
                         val info = buildList {
                             if (turn.search) add(if (turn.answer.sources.isEmpty()) "未取得完整来源，请核实" else "联网 · 请核对原文")
-                            if (turn.service != config?.endpoint) add("来自其他配置，不会随下一条发送")
+                            if (turn.service == "本机") add("仅本机 · 未调用模型")
+                            else if (turn.service != config?.endpoint) add("来自其他配置，不会随下一条发送")
                         }
                         Text(info.joinToString("  ·  "),color = colors.onSurfaceVariant,fontSize = 12.sp)
                     }
                     turn.answer.sources.forEachIndexed { i, url -> SourceLink("来源 ${i + 1}",url) }
-                    if (!thread.isolated && !turn.search && position == thread.turns.lastIndex) {
+                    if (!thread.isolated && !turn.search && !turn.forgotten && turn.service != "本机" && position == thread.turns.lastIndex) {
                         ReplyActions(turn,busy,library,plan)
                     }
                 }
@@ -331,8 +382,14 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             .verticalScroll(rememberScrollState()),color = colors.error,fontSize = 14.sp)
         if (selected != null) TextButton({ selected = null }) { Text("一次性资料 · ${selected!!.title.take(16)}   ×") }
         if (advice == null && s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
+        if (advice == null && !thread.isolated && selected == null && !web && s.material.isEmpty() && !busy) {
+            ChatAgentChoices(s,journal,library) { page("memory") }
+        }
         ChatComposer(s,busy,web,advice != null || selected != null || s.material.isNotEmpty(),
             { web = !web },{ page("settings") },::send,advice)
+    }
+    report?.let { draft ->
+        ProgressRequest(journal,s,draft,{ report = null }) { s.progressSaved() }
     }
     schedule?.let { row ->
         ChooseTaskDay(row.title,{ schedule = null }) { action ->
@@ -367,7 +424,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             text = {
                 Text(if (advice != null) "只读取本题所需的资料，发送前会展示具体内容供你确认。" else "仅发送与问题相关的资料。\n${ToolRegistry.describe(source)}\n\n接收模型 · ${config.model}\n${config.endpoint}\n\n" +
                     "同一问题可按需补查本类资料，最多 4 次问答请求，分次计费。本次问答不存入历史。" +
-                    if (thread.isolated || s.guest) "仅允许本次使用。" else "可在「模型与 API」撤销授权。",
+                    if (thread.isolated || s.guest) "仅允许本次使用。" else "选择今后允许，切换模型或服务地址后仍可使用该类资料。可在「模型与 API」撤销。",
                     Modifier.verticalScroll(rememberScrollState()))
             },
             confirmButton = { TextButton({ s.authorize(false) }) { Text("仅允许一次") } },
@@ -406,10 +463,10 @@ private fun ReplyActions(turn: Exchange, busy: Boolean, library: (LibraryRequest
             Modifier.mintPress(),enabled = !busy) {
             Glyph(R.drawable.mint_list_checks,"拟定可编辑计划",tint,19)
         }
-        IconButton({ library(LibraryRequest("memory",turn.answer.text)) },Modifier.mintPress(),enabled = !busy) {
+        IconButton({ library(LibraryRequest("skills",turn.answer.text,turn.goalId,basis="本人从这次学习问答选取，保存前请核对有效步骤")) },Modifier.mintPress(),enabled = !busy) {
             Glyph(R.drawable.mint_bookmark,"保存为学习方法",tint,18)
         }
-        IconButton({ library(LibraryRequest("skills",turn.answer.text)) },Modifier.mintPress(),enabled = !busy) {
+        IconButton({ library(LibraryRequest("skills",turn.answer.text,turn.goalId)) },Modifier.mintPress(),enabled = !busy) {
             Glyph(R.drawable.mint_sparkles,"整理为技能",tint,19)
         }
     }

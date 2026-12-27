@@ -32,12 +32,14 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal fun startAsGuest(student: Boolean, hasAccount: Boolean) = student && !hasAccount
+internal fun startAsGuest(student: Boolean, hasAccount: Boolean, restoring: Boolean = false) =
+    student && !hasAccount && !restoring
 
 @Composable
 fun CampusScreen(model: CampusModel) {
     var guestEntry by rememberSaveable { mutableStateOf(BuildConfig.STUDENT_API) }
-    val guest = startAsGuest(guestEntry, model.account != null)
+    // 先恢复原账号，避免启动时短暂切到访客并停止原账号的专注计时。
+    val guest = startAsGuest(guestEntry, model.account != null, model.restoring)
     if (enteredCampus(model.account != null, model.preview, guest)) {
         CampusTabs(model, guest) { model.closeJournal(); guestEntry = false }
         if (model.academic && model.stage in listOf("choose", "selected", "code")) {
@@ -207,7 +209,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     }
     FilledTonalButton(preview, enabled = !model.busy, shape = shape,
         modifier = Modifier.fillMaxWidth().mintPress().padding(top = 8.dp).heightIn(min = 48.dp)) { Text("先体验一下") }
-    if (!school && !BuildConfig.PAIRED_API) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
+    if (!school && (!BuildConfig.PAIRED_API || BuildConfig.STUDENT_API)) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         Text(if (register) "已有账号？" else "还没有账号？", color = colors.onSurfaceVariant)
         TextButton(onClick = ::changeMode, enabled = !model.busy) { Text(if (register) "去登录" else "注册账号") }

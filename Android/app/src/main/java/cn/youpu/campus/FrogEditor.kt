@@ -25,9 +25,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.WeakHashMap
 
+internal enum class FrogStyle(val label: String) {
+    Solo("单人款"), Duo("双人款"), Classic("经典款")
+}
+
 internal data class FrogLook(
-    val color: Int = 0, val face: Int = 0, val outfit: Int = 0, val accessory: Int = 0
-)
+    val color: Int = 0, val face: Int = 0, val outfit: Int = 0, val accessory: Int = 0,
+    val style: FrogStyle = FrogStyle.Solo, val solo: Int = 0, val duo: Int = 0
+) {
+    val decoration get() = if (style == FrogStyle.Duo) duo else solo
+    fun decorate(index: Int) = if (style == FrogStyle.Duo) copy(duo = index) else copy(solo = index)
+
+    // 前四项沿用原有奶蛙装扮，切换形象不覆盖另一套搭配。
+    fun encode() = listOf(color, face, outfit, accessory, style.name, solo, duo).joinToString(",")
+}
 
 private val colors = listOf("草芽绿", "水漾蓝", "蜜桃粉", "香芋紫", "柠檬黄", "海盐蓝")
 private val swatches = listOf(Color(0xFFBADC68), MintAccent, Color(0xFFFFAFAC),
@@ -36,20 +47,24 @@ private val faces = listOf("微笑", "开心", "眨眼", "专注")
 private val outfits = listOf("经典", "水手服", "连帽衫", "背带裤")
 private val accessories = listOf("无", "小芽", "贝雷帽", "圆眼镜", "星星发卡")
 
-private fun FrogLook.encode() = listOf(color, face, outfit, accessory).joinToString(",")
+private val decorations = listOf("原样", "星光", "爱心")
 
-private fun decodeLook(stored: String?): FrogLook {
+internal fun decodeLook(stored: String?): FrogLook {
     val parts = stored.orEmpty().split(',')
     fun at(index: Int, choices: List<String>) =
         parts.getOrNull(index)?.toIntOrNull()?.takeIf { it in choices.indices } ?: 0
-    return FrogLook(at(0, colors), at(1, faces), at(2, outfits), at(3, accessories))
+    val style = if (parts.size == 4) FrogStyle.Classic
+        else FrogStyle.entries.find { it.name == parts.getOrNull(4) } ?: FrogStyle.Solo
+    return FrogLook(at(0, colors), at(1, faces), at(2, outfits), at(3, accessories),
+        style, at(5, decorations), at(6, decorations))
 }
 
 // 页面之间共享同一份外观。弱键随本次会话释放，访客不会读写设备偏好。
 private val looks = WeakHashMap<JournalSession, MutableState<FrogLook>>()
 
 @Composable
-internal fun FrogEntry(journal: JournalSession, size: Dp, labelled: Boolean = false) {
+internal fun FrogEntry(journal: JournalSession, size: Dp, labelled: Boolean = false,
+                       scene: CompanionScene = CompanionScene.Idle) {
     val context = LocalContext.current
     val prefs = remember(journal) {
         if (journal.owner == GUEST) null else context.getSharedPreferences("frog-appearance", Context.MODE_PRIVATE)
@@ -62,7 +77,7 @@ internal fun FrogEntry(journal: JournalSession, size: Dp, labelled: Boolean = fa
     val action = Modifier.mintPress().clip(RoundedCornerShape(16.dp))
         .clickable(role = Role.Button) { open = true }
     if (labelled && size > 64.dp) {
-        FrogAvatar(saved, Modifier.size(size).semantics { contentDescription = "奶蛙，点一下打招呼" })
+        FrogAvatar(saved, Modifier.size(size).semantics { contentDescription = "奶蛙，点一下打招呼" }, scene = scene)
         FilledTonalButton({ open = true }) {
             Glyph(R.drawable.mint_sparkles, size = 16)
             Spacer(Modifier.width(6.dp))
@@ -72,13 +87,13 @@ internal fun FrogEntry(journal: JournalSession, size: Dp, labelled: Boolean = fa
         Row(action.background(c.primaryContainer.copy(alpha = .68f)).heightIn(min = 44.dp)
             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FrogAvatar(saved, Modifier.size(size))
+            FrogAvatar(saved, Modifier.size(size), scene = scene)
             Text("装扮奶蛙", fontSize = 14.sp, color = c.onPrimaryContainer, fontWeight = FontWeight.Medium)
             Glyph(R.drawable.mint_chevron_right, tint = c.onPrimaryContainer, size = 14)
         }
     } else {
         Box(action.semantics { contentDescription = "装扮奶蛙" }, contentAlignment = Alignment.Center) {
-            FrogAvatar(saved, Modifier.size(size))
+            FrogAvatar(saved, Modifier.size(size), scene = scene)
         }
     }
     if (open) FrogEditor(saved, prefs == null, { open = false }) { look ->
@@ -94,7 +109,8 @@ private fun FrogEditor(initial: FrogLook, guest: Boolean, close: () -> Unit, sav
     val c = MaterialTheme.colorScheme
     val height = LocalConfiguration.current.screenHeightDp
     var draft by remember { mutableStateOf(initial) }
-    val description = listOf(colors[draft.color], faces[draft.face], outfits[draft.outfit],
+    val description = if (draft.style != FrogStyle.Classic) "${draft.style.label} · ${decorations[draft.decoration]}"
+        else listOf(colors[draft.color], faces[draft.face], outfits[draft.outfit],
         accessories[draft.accessory].takeUnless { draft.accessory == 0 }).filterNotNull().joinToString(" · ")
     ModalBottomSheet(onDismissRequest = close, containerColor = c.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -113,26 +129,37 @@ private fun FrogEditor(initial: FrogLook, guest: Boolean, close: () -> Unit, sav
                     .semantics { contentDescription = "奶蛙预览，$description" })
                 if (height >= 480) {
                     Text(description, fontWeight = FontWeight.SemiBold, color = c.onPrimaryContainer, fontSize = 14.sp)
-                    Text("点点奶蛙，和它打个招呼", fontSize = 12.sp, color = c.onSurfaceVariant)
+                    Text("点一点，和奶蛙打个招呼", fontSize = 12.sp, color = c.onSurfaceVariant)
                 }
             }
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                FrogOptions("形象", FrogStyle.entries.map { it.label }, draft.style.ordinal) {
+                    draft = draft.copy(style = FrogStyle.entries[it])
+                }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton({ draft = FrogLook() }) { Text("恢复默认") }
+                    TextButton({
+                        draft = if (draft.style != FrogStyle.Classic) draft.decorate(0)
+                            else draft.copy(color = 0, face = 0, outfit = 0, accessory = 0)
+                    }) { Text("恢复默认") }
                     FilledTonalButton({
-                        draft = FrogLook(colors.indices.random(), faces.indices.random(),
-                            outfits.indices.random(), accessories.indices.random())
+                        draft = if (draft.style != FrogStyle.Classic) draft.decorate((decorations.indices - draft.decoration).random())
+                        else draft.copy(color = colors.indices.random(), face = faces.indices.random(),
+                            outfit = outfits.indices.random(), accessory = accessories.indices.random())
                     }) {
                         Glyph(R.drawable.mint_sparkles, size = 17)
                         Spacer(Modifier.width(6.dp))
                         Text("随机搭配")
                     }
                 }
-                FrogOptions("颜色", colors, draft.color, swatches) { draft = draft.copy(color = it) }
-                FrogOptions("表情", faces, draft.face) { draft = draft.copy(face = it) }
-                FrogOptions("服装", outfits, draft.outfit) { draft = draft.copy(outfit = it) }
-                FrogOptions("配件", accessories, draft.accessory) { draft = draft.copy(accessory = it) }
+                if (draft.style != FrogStyle.Classic) {
+                    FrogOptions("点缀", decorations, draft.decoration) { draft = draft.decorate(it) }
+                } else {
+                    FrogOptions("颜色", colors, draft.color, swatches) { draft = draft.copy(color = it) }
+                    FrogOptions("表情", faces, draft.face) { draft = draft.copy(face = it) }
+                    FrogOptions("服装", outfits, draft.outfit) { draft = draft.copy(outfit = it) }
+                    FrogOptions("配件", accessories, draft.accessory) { draft = draft.copy(accessory = it) }
+                }
                 Text(if (guest) "退出体验后恢复默认装扮。" else "装扮仅保存在本机当前账号。",
                     color = c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }

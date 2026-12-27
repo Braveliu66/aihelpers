@@ -81,6 +81,7 @@ internal fun HomePlacementActions(layout: HomePlacement, save: () -> Unit) {
 
 @Composable
 internal fun EditableHomeGrid(layout: HomePlacement, scroll: ScrollState, visible: List<HomeSlot>,
+                              pairEmpty: Boolean,
                               content: @Composable (HomeSlot,Boolean) -> Unit) {
     val bounds = remember(layout) { mutableStateMapOf<String,Rect>() }
     val haptic = LocalHapticFeedback.current
@@ -93,7 +94,7 @@ internal fun EditableHomeGrid(layout: HomePlacement, scroll: ScrollState, visibl
     fun hit(p: Offset) = ids.firstOrNull { bounds[it]?.contains(p) == true }
     val target = if (drag == null) null else nearestHome(ids,bounds,finger)
     val heights = remember(layout) { mutableStateMapOf<String,Int>() }
-    val rows = remember(visible) { homeRows(alignHome(visible),true) }
+    val rows = remember(visible,pairEmpty) { displayHomeRows(visible,true,pairEmpty) }
     LaunchedEffect(drag) {
         if (drag == null) return@LaunchedEffect
         val edge = with(density) { 92.dp.toPx() }
@@ -141,7 +142,7 @@ internal fun EditableHomeGrid(layout: HomePlacement, scroll: ScrollState, visibl
         }
     }) {
         if (visible.isEmpty()) Text("首页已清空，点下方添加卡片。",Modifier.padding(16.dp))
-        HomeGrid(visible,drag) { slot,wide ->
+        HomeGrid(visible,drag,pairEmpty) { slot,wide ->
             val id = slot.id
             val title = homeLibrary.getValue(id).name
             val colors = MaterialTheme.colorScheme

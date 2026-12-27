@@ -108,7 +108,12 @@ internal fun ChatComposer(s: AssistantSession, busy: Boolean, web: Boolean, atta
                         }
                     }
                 }
-                BasicTextField(input,{ if (advice == null) s.input = it else advice.input = it },Modifier.weight(1f).padding(vertical = 9.dp,horizontal = 3.dp),
+                BasicTextField(input,{
+                    if (advice == null) {
+                        if (it.isBlank()) s.clearChoices() else if (it != s.input) s.chosenSkills = emptySet()
+                        s.input = it
+                    } else advice.input = it
+                },Modifier.weight(1f).padding(vertical = 9.dp,horizontal = 3.dp),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),maxLines = 5,enabled = !busy,
                     decorationBox = { inner ->

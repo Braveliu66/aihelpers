@@ -11,13 +11,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class LibraryRequest(val tab: String = "skills", val text: String = "", val goalId: String = "",
-    val find: String = "", val change: String = "")
+    val find: String = "", val change: String = "", val basis: String = "", val suggestedSteps: String = "")
 
 // 只解析用户自己发出的指令。匹配结果仅打开预览，不会保存或调用工具。
 internal fun libraryRequest(input: String): LibraryRequest? {
     val text = input.trim()
     fun after(prefix: String) = text.removePrefix(prefix).trimStart(' ', '：', ':', '，', ',')
-    for (prefix in listOf("帮我记住","请记住","记住","保存记忆","保存学习方法")) if (text.startsWith(prefix)) {
+    for (prefix in listOf("保存为学习方法","保存学习方法")) if (text.startsWith(prefix))
+        return LibraryRequest(text=after(prefix),basis="本人在普通对话中提出保存")
+    for (prefix in listOf("帮我记住","请记住","记住","保存记忆")) if (text.startsWith(prefix)) {
         val body = after(prefix)
         return if (body.startsWith("了吗") || body.startsWith("了没")) null else LibraryRequest("memory",body)
     }
@@ -41,27 +43,51 @@ internal fun historyMatches(chats: List<ChatThread>, query: String): List<Pair<C
     val key = query.trim().ifBlank { return emptyList() }
     return chats.asSequence().filterNot { it.isolated }.flatMap { chat ->
         chat.turns.asReversed().asSequence().filter {
-            !it.search && (it.question.contains(key,true) || it.answer.text.contains(key,true))
+            !it.search && !it.forgotten && (it.question.contains(key,true) || it.answer.text.contains(key,true))
         }.map { chat to it }
     }.toList()
 }
 
+internal enum class SkillMode(val label: String) {
+    AUTO("自动使用"), RECOMMEND("仅推荐"), MANUAL("手动调用"), PAUSED("暂停使用")
+}
+
+internal data class SkillOrigin(val name: String, val body: String, val version: String, val source: String)
+
 internal data class LibraryStep(
     val title: String, val body: String, val source: String, val goalId: String = "",
-    val tools: List<CampusSource> = emptyList(), val pendingTools: String = ""
-)
+    val tools: List<CampusSource> = emptyList(), val pendingTools: String = "",
+    val mode: SkillMode = SkillMode.AUTO, val origin: SkillOrigin? = null, val basis: String = ""
+) {
+    val imported get() = origin != null || source == "导入 SKILL.md" || pendingTools.isNotBlank()
+    private val preview by lazy { skillPreview(this) }
+    val draft get() = imported && (preview.unsupported.isNotEmpty() || preview.available.isEmpty())
+    fun practiceSteps() = if (imported) preview.available else body.lines().map { it.trim() }.filter(String::isNotBlank)
+}
 
 internal data class LibraryItem(
-    val id: String, val memory: Boolean, val steps: List<LibraryStep>, val enabled: Boolean = true, val used: Long = 0
+    val id: String, val memory: Boolean, val steps: List<LibraryStep>,
+    val enabled: Boolean = steps.last().mode != SkillMode.PAUSED, val used: Long = 0, val locked: Boolean = false
 ) {
     val current get() = steps.last()
-    fun edit(next: LibraryStep) = copy(steps=if (memory) listOf(next) else steps + next, used=0)
-    fun usable(goal: String) = enabled && (current.goalId.isEmpty() || current.goalId == goal)
+    val mode get() = if (enabled) current.mode else SkillMode.PAUSED
+    fun usable(goal: String) = mode != SkillMode.PAUSED && (current.goalId.isEmpty() || current.goalId == goal) &&
+        (memory || !current.draft)
+    fun withMode(mode: SkillMode) = copy(steps=steps.dropLast(1)+current.copy(mode=mode),enabled=mode!=SkillMode.PAUSED)
+    fun detach() = copy(steps=steps.dropLast(1)+current.copy(origin=null))
+    fun restoreDraft(old: LibraryStep) = old.copy(mode=mode,goalId=current.goalId,
+        tools=old.tools.filter { it in current.tools },origin=old.origin.takeIf { current.origin!=null })
+    fun edit(next: LibraryStep): LibraryItem {
+        check(!locked)
+        if (memory) return copy(steps=listOf(next),used=0)
+        val step = if (next in steps) restoreDraft(next) else next
+        return copy(steps=steps+step,used=0,enabled=step.mode!=SkillMode.PAUSED)
+    }
 }
 
 private fun builtInLibrary(): List<LibraryItem> {
     fun skill(name: String, method: String, vararg tools: CampusSource) =
-        LibraryItem(name,false,listOf(LibraryStep(name,method,"内置",tools=tools.toList())))
+        LibraryItem(name,false,listOf(LibraryStep(name,method,"内置",tools=tools.toList(),mode=SkillMode.RECOMMEND)))
     return listOf(
         skill("备考规划","核对考试日期及范围\n标出最薄弱的两章\n避开固定课程，把复习和模拟题分开安排",
             CampusSource.EXAMS,CampusSource.SCHEDULE,CampusSource.TASKS),
@@ -75,40 +101,15 @@ private fun builtInLibrary(): List<LibraryItem> {
     )
 }
 
-// 仅提取文本技能所需的 frontmatter 子集。拒绝重复键、引用、嵌套执行配置，不解析或下载关联文件。
-internal fun importSkill(raw: String): LibraryStep {
-    require(raw.toByteArray().size <= 65536 && '\u0000' !in raw)
-    val lines = raw.removePrefix("\uFEFF").lines()
-    require(lines.first().trimEnd() == "---")
-    val fields = mutableMapOf<String,String>()
-    var i = 1
-    while (i < lines.size && lines[i].trimEnd() != "---") {
-        val line = lines[i++]
-        if (line.isBlank() || line.startsWith("#")) continue
-        val key = line.substringBefore(':')
-        require(':' in line && key in setOf("name","description","license","compatibility","metadata","allowed-tools") && key !in fields)
-        var value = line.substringAfter(':').trim()
-        if (value in listOf(">","|",">-","|-","") ) {
-            val start = i
-            while (i < lines.size && (lines[i].startsWith(" ") || lines[i].isBlank())) i++
-            value = lines.subList(start,i).joinToString(if (value.startsWith(">")) " " else "\n") { it.trim() }
-        }
-        fields[key] = value.removeSurrounding("\"").removeSurrounding("'").trim()
-    }
-    require(i < lines.size)
-    val name = fields["name"].orEmpty()
-    val description = fields["description"].orEmpty()
-    val body = lines.drop(i+1).joinToString("\n").trim()
-    require(name.length in 1..64 && name.matches(Regex("[a-z0-9]+(-[a-z0-9]+)*")))
-    require(description.length in 1..1024 && body.isNotEmpty())
-    return LibraryStep(name,"$description\n\n$body","导入 SKILL.md",pendingTools=fields["allowed-tools"].orEmpty())
-}
-
 internal fun encodeLibrary(items: List<LibraryItem>) = JSONObject().put("items",JSONArray(items.map { item ->
     JSONObject().put("id",item.id).put("memory",item.memory).put("enabled",item.enabled).put("used",item.used)
+        .put("locked",item.locked)
         .put("versions",JSONArray(item.steps.map { step ->
             JSONObject().put("title",step.title).put("body",step.body).put("source",step.source)
                 .put("goal",step.goalId).put("tools",JSONArray(step.tools.map { it.name })).put("requested",step.pendingTools)
+                .put("mode",step.mode.name).put("basis",step.basis)
+                .put("origin",step.origin?.let { o -> JSONObject().put("name",o.name).put("body",o.body)
+                    .put("version",o.version).put("source",o.source) })
         }))
 }))
 
@@ -116,24 +117,68 @@ internal fun decodeLibrary(data: JSONObject) = data.items().map { row ->
     val steps = row.getJSONArray("versions").objects().map { version ->
         val tools = version.getJSONArray("tools")
         LibraryStep(version.getString("title"),version.getString("body"),version.getString("source"),
-            version.getString("goal"),List(tools.length()) { CampusSource.valueOf(tools.getString(it)) },version.optString("requested"))
+            version.getString("goal"),List(tools.length()) { CampusSource.valueOf(tools.getString(it)) },version.optString("requested"),
+            SkillMode.entries.firstOrNull { it.name == version.optString("mode") } ?: SkillMode.MANUAL,
+            version.optJSONObject("origin")?.let { o ->
+                SkillOrigin(o.getString("name"),o.getString("body"),o.optString("version"),o.optString("source"))
+            },version.optString("basis"))
     }
     require(steps.isNotEmpty())
-    LibraryItem(row.getString("id"),row.getBoolean("memory"),steps,row.getBoolean("enabled"),row.getLong("used"))
+    LibraryItem(row.getString("id"),row.getBoolean("memory"),steps,row.getBoolean("enabled"),row.getLong("used"),row.optBoolean("locked"))
 }
 
 internal class AgentLibrary(context: Context, owner: String) {
-    val temporary = owner == GUEST
+    val temporary = owner == GUEST || owner == previewOwner
     private val file = if (temporary) null else EncryptedFile(context,"agent-library-$owner")
     private val lock = Mutex()
     var items by mutableStateOf<List<LibraryItem>?>(null)
+        private set
+    var memory by mutableStateOf(MemoryBook())
         private set
     var error by mutableStateOf("")
         private set
     var busy by mutableStateOf(false)
         private set
 
-    suspend fun load() = update { items ?: file?.load()?.let(::decodeLibrary) ?: builtInLibrary() }
+    suspend fun load() = update {
+        items ?: run {
+            val data = file?.load()
+            val list = data?.let(::decodeLibrary) ?: builtInLibrary()
+            memory = data?.optJSONObject("memoryBook")?.let(::decodeMemory) ?: MemoryBook()
+            list
+        }
+    }
+
+    private suspend fun save(list: List<LibraryItem>, book: MemoryBook) {
+        file?.save(withContext(Dispatchers.Default) {
+            encodeLibrary(list).put("memoryBook",encodeMemory(book))
+        })
+    }
+
+    suspend fun changeMemory(transform: (MemoryBook) -> MemoryBook) = update {
+        val list = requireNotNull(items)
+        val next = AgentWork.run { withContext(Dispatchers.Default) { transform(memory) } }
+        if (next != memory) {
+            save(list,next)
+            memory = next
+        }
+        list
+    }
+
+    suspend fun replaceBatch(changes: List<Pair<LibraryItem?,LibraryItem>>) = update {
+        val list = requireNotNull(items).toMutableList()
+        for ((old,next) in changes) {
+            if (old == null) list.add(0,next)
+            else {
+                val index = list.indexOf(old)
+                check(index >= 0 && old.id == next.id)
+                list[index] = next
+            }
+        }
+        require(list.distinctBy { it.id }.size == list.size)
+        save(list,memory)
+        list
+    }
 
     suspend fun replace(previous: LibraryItem?, next: LibraryItem?) = update {
         val list = requireNotNull(items).toMutableList()
@@ -142,7 +187,7 @@ internal class AgentLibrary(context: Context, owner: String) {
             check(index >= 0)
             if (next == null) list.removeAt(index) else list[index] = next
         }
-        file?.save(withContext(Dispatchers.Default) { encodeLibrary(list) })
+        save(list,memory)
         list
     }
 

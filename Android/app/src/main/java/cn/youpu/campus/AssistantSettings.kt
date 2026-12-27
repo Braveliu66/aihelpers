@@ -118,7 +118,7 @@ internal fun AssistantSettings(s: AssistantSession, costs: () -> Unit, back: () 
         }
         Text("发给聊天模型的资料",fontSize = 18.sp,fontWeight = FontWeight.SemiBold)
         Text(if (s.guest) "体验模式下，每次发送资料前都会询问。"
-            else "首次在聊天中按类别授权，只发送与问题相关的资料。独立对话每次询问。更换聊天模型或地址并保存后，长期授权会清除。",
+            else "按类别授权给当前选用的聊天模型。新授权在更换模型或地址后仍有效，旧版仅限原服务的许可除外。独立对话每次询问。",
             fontSize = 14.sp)
         if (s.shared.isEmpty()) Text("暂无长期授权",fontSize = 14.sp,color = colors.onSurfaceVariant)
         else if (saved != null) AgentGroup {

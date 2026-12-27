@@ -2,7 +2,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { Check, ChevronRight, Send } from 'lucide-react'
 import { day, isLive, useLocal, type Host } from './shared'
 import { request, useQuery } from './client'
-import { countdown, obj, parseExams, parseWeeks, text, today, type SchoolRecord, type Snapshot } from './academicData'
+import { countdown, obj, parseExams, parseWeeks, periods, text, today, type SchoolRecord, type Slot, type Snapshot } from './academicData'
+import { lessonTimes, overlap, planTimes, type Hours } from './adviceRules'
 import { HomeTile } from './HomePlacement'
 import { Sheet } from './Discussion'
 import { FrogAvatar } from './FrogAvatar'
@@ -14,6 +15,7 @@ type Article = { id:string; title:string; channel:string; revision:number; publi
 type Event = {
   id:string; title:string; summary:string; page:string; sub:string; link?:string
   source:string; content?:string; due?:number; changed:number; watched?:boolean; advice:string
+  examEnd?:number; lessonDate?:string
 }
 
 // UI fingerprints only. Keep titles, grades, course details and article bodies out of browser storage.
@@ -73,9 +75,11 @@ function useEvents(h: Host, active: boolean) {
     }
     refresh()
     document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
     return () => {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
     }
   },[])
   const next = {...history}
@@ -94,9 +98,10 @@ function useEvents(h: Host, active: boolean) {
     const change = observe('exam:'+row.scope+':'+row.key,[x.title,x.startAt,x.endAt,x.room,x.seat,cancel],!!history.exams)
     if (cancel ? !change.changed : !x.startAt || x.endAt <= clock) continue
     events.push({...change, title:x.title+' · 考试',page:'教务',sub:'考试安排',link:x.id,source:'考试',
-      due:cancel ? undefined : x.startAt,summary:cancel ? '考试已取消' :
+      due:cancel ? undefined : x.startAt,examEnd:cancel ? undefined : x.endAt,summary:cancel ? '考试已取消' :
         [countdown(x,clock)+(x.startAt>clock?'后开考':''),x.raw,x.room,x.seat && '座位 '+x.seat].filter(Boolean).join(' · '),
-      advice:cancel ? '请核对新的考试安排，再调整复习计划。' : '先确认考场和时间，再按剩余天数分配复习与模拟练习。'})
+      advice:cancel ? '请核对新的考试安排，再调整复习计划。' : x.startAt <= clock ? '考试正在进行，结束后再复盘。' :
+        x.startAt-clock <= 7200000 ? '临近开考，请核对考场、座位和证件，留足路上时间。' : '先确认考场和时间，再按剩余天数分配复习与模拟练习。'})
   }
   if (exams.data) next.exams = {version:'1',changed:0}
   for (const row of scores.data || []) {
@@ -107,12 +112,13 @@ function useEvents(h: Host, active: boolean) {
       page:'教务',sub:'成绩',source:'成绩',advice:'核对成绩后，可以把薄弱章节记入下一阶段计划。'})
   }
   if (scores.data) next.scores = {version:'1',changed:0}
-  for (const week of parseWeeks(schedule.data)) for (const date of week.dates) {
+  const weeks = parseWeeks(schedule.data)
+  for (const week of weeks) for (const date of week.dates) {
     if (date < today()) continue
     const items = week.lessons.filter(l => l.date===date).map(l => [l.title,l.period,l.room].filter(Boolean).join(' · ')).sort()
     const change = observe('course:'+week.term+date,items)
     if (change.changed) events.push({...change,title:date+' 课表调整',summary:items.join('，') || '当天没有课程',
-      page:'教务',sub:'课程表',source:'课表',due:Date.parse(date+'T00:00:00+08:00'),advice:'请核对最新节次和教室，留意与已有安排的冲突。'})
+      page:'教务',sub:'课程表',source:'课表',lessonDate:date,due:Date.parse(date+'T00:00:00+08:00'),advice:'请核对最新节次和教室，留意与已有安排的冲突。'})
   }
   const seen = new Set<string>()
   for (const x of live && notices.data ? [...notices.data.items,...followed] : []) {
@@ -138,10 +144,12 @@ function useEvents(h: Host, active: boolean) {
   const urgent = (e:Event,hours:number) => Number(e.due !== undefined && e.due-clock <= hours*3600000)
   events.sort((a,b) => urgent(b,24)-urgent(a,24) || Number(!!b.watched)-Number(!!a.watched)
     || urgent(b,48)-urgent(a,48) || b.changed-a.changed || (a.due??Infinity)-(b.due??Infinity) || a.id.localeCompare(b.id))
-  return {items:events,preview}
+  const examsReady = live && !exams.checking && !!exams.data
+  const scheduleReady = live && !schedule.checking && !!schedule.data
+  return {items:events,preview,clock,weeks,examsReady,scheduleReady}
 }
 
-const Events = createContext<{items:Event[];preview:boolean}>({items:[],preview:false})
+const Events = createContext<ReturnType<typeof useEvents> | null>(null)
 
 // 网页在侧栏与正文之间切换时继续使用同一组已授权的查询。
 export function HomeEventProvider({host,active,children}: {host:Host; active:boolean; children:ReactNode}) {
@@ -149,14 +157,43 @@ export function HomeEventProvider({host,active,children}: {host:Host; active:boo
   return <Events.Provider value={items}>{children}</Events.Provider>
 }
 
+function LocalCalendar({render}: {render:(slots:Slot[]) => ReactNode}) {
+  const [slots] = useLocal<Slot[]>('events',[])
+  return render(slots)
+}
+
+function RiskReminder({id,expires,now,toast}: {id:string; expires:number; now:number; toast:Host['toast']}) {
+  const [focus] = useLocal('focus-session',{end:0})
+  const [,save] = useLocal<string[]>('advice-warnings',[])
+  useEffect(() => {
+    if (document.hidden || !document.hasFocus() || document.querySelector('dialog[open],.home-edit-bar')
+      || focus.end > now || expires <= Date.now()) return
+    let fresh = false
+    try {
+      save(previous => {
+        if (previous.includes(id)) return previous
+        fresh = true
+        return [...previous,id].slice(-128)
+      })
+    } catch {
+      // useLocal reports storage-full. Stay quiet if this warning cannot be deduplicated.
+      return
+    }
+    if (fresh) toast('已有安排发生时间冲突，请查看奶蛙建议')
+  },[id,expires,now,focus.end,toast,save])
+  return null
+}
+
 export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
-  const {items,preview} = useContext(Events)
+  const {items,preview,clock,weeks,examsReady,scheduleReady} = useContext(Events)!
   const [look, saveLook] = useFrogLook()
   const [reading, read] = useState('')
-  const detail = items.find(x => x.id === reading)
   const [hidden, hide] = useLocal<string[]>('event-hidden',[])
   const [ignored, ignore] = useLocal<string[]>('event-advice-hidden',[])
   const [sources, permit] = useLocal<string[]>('home-advice',isLive ? [] : ['考试'])
+  const [strong, setStrong] = useLocal('advice-strong',false)
+  const [quiet, setQuiet] = useLocal('advice-quiet',false)
+  const [hours, setHours] = useLocal<Hours>('advice-hours',{})
   const [archive, toggle] = useState(false)
   const [all, list] = useState(false)
   const [settings, manage] = useState(false)
@@ -164,7 +201,7 @@ export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
   const [undo, remember] = useState<string[]>([])
   const active = items.filter(x => !hidden.includes(x.id))
   const current = items.find(x => x.id === selected)
-  const advice = items.find(x => sources.includes(x.source) && !ignored.includes(x.id))
+  const allowed = items.filter(x => sources.includes(x.source) && !ignored.includes(x.id))
   useEffect(() => {
     if (!undo.length) return
     const timer = setTimeout(() => remember([]),5000)
@@ -192,15 +229,29 @@ export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
     </div>
   }
   const clear = <button className="ghost" disabled={preview} onClick={() => dismiss(active.map(x => x.id))}>一键清空</button>
-  return <>
-    {show && !!active.length && <HomeTile name="重要事情"><section className="wx-events">
-      <button className="side-title" onClick={() => list(true)}>重要事情 <small>全部 {active.length}</small><ChevronRight/></button>
-      {active.slice(0,2).map(x => row(x,false))}
-      {clear}
-    </section></HomeTile>}
-    <HomeTile name="奶蛙助手"><div className="wx-assistant">
+  function card(personal: Slot[]) {
+    const tasks = sources.includes('待办时段') && h.board.ready
+      ? h.tasks.filter(t => !h.board.status.conflicts[t.id]) : []
+    const plans = planTimes(tasks,personal)
+    const suggestions = allowed.map(x => {
+      const times = examsReady && x.due && x.examEnd ? [{start:x.due,end:x.examEnd}] :
+        scheduleReady && x.lessonDate ? lessonTimes(weeks,x.lessonDate,hours) : []
+      const clash = overlap(times,plans,clock)
+      return {...x,clash,advice:clash ? x.source+'与已安排的'+clash.plan.type+'时段重叠。请核对时间，再决定是否调整。' : x.advice}
+    })
+    const advice = suggestions.find(x => x.clash) ?? suggestions[0]
+    const detail = suggestions.find(x => x.id === reading)
+    const conflict = detail?.clash?.plan
+    const clash = advice?.clash
+    const alert = strong && clash && examsReady && scheduleReady && !preview && !settings && !all && !detail &&
+      !quiet && !hidden.includes(advice.id) && sources.includes('课表') && sources.includes('考试') &&
+      !items.some(x => x.examEnd && x.due! <= clock) &&
+      !lessonTimes(weeks,today(),hours).some(t => !t || (t.start <= clock && clock < t.end))
+    return <>
+      {alert && <RiskReminder id={fingerprint([advice.source,clash.item,clash.plan])}
+        expires={clash.item.start} now={clock} toast={h.toast}/>}
       <button className="ask-tile" onClick={() => advice ? read(advice.id) : h.panel('奶蛙')}>
-        <FrogAvatar look={look} size={40} animate={false} />{advice ? '奶蛙建议' : '问问奶蛙'}{advice ? <ChevronRight size={16}/> : <Send size={16}/>}
+        <FrogAvatar look={look} size={40} animate={false} scene={advice ? 'advice' : 'idle'} />{advice ? '奶蛙建议' : '问问奶蛙'}{advice ? <ChevronRight size={16}/> : <Send size={16}/>}
       </button>
       <FrogEditor compact look={look} save={saveLook} />
       <button className="ghost" aria-label="管理奶蛙建议" onClick={() => manage(true)}>···</button>
@@ -211,26 +262,55 @@ export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
         <button className="ghost" onClick={() => read(advice.id)}>查看详情</button>
         <button className="ghost" disabled={preview} onClick={() => ignore([...ignored,advice.id])}>忽略</button>
       </div>}
+      {detail && <Sheet title="奶蛙建议" close={() => read('')}>
+        <div className="wx-list">
+          <h3>{detail.title}</h3>
+          <p>{detail.content || detail.summary}</p>
+          <p>{detail.advice}</p>
+          <button className="btn primary" onClick={() => {
+            read(''); h.go(detail.page,detail.sub,detail.link)
+          }}>查看{detail.sub}</button>
+          {conflict && <button className="btn" onClick={() => {
+            read(''); h.go('学习规划',conflict.type==='待办'?'待办清单':'日历',conflict.id)
+          }}>查看冲突{conflict.type}</button>}
+        </div>
+      </Sheet>}
+    </>
+  }
+  return <>
+    {show && !!active.length && <HomeTile name="重要事情"><section className="wx-events">
+      <button className="side-title" onClick={() => list(true)}>重要事情 <small>全部 {active.length}</small><ChevronRight/></button>
+      {active.slice(0,2).map(x => row(x,false))}
+      {clear}
+    </section></HomeTile>}
+    <HomeTile name="奶蛙助手"><div className="wx-assistant">
+      {sources.includes('个人日程') ? <LocalCalendar render={card}/> : card([])}
     </div></HomeTile>
     {(!show || !active.length || !!undo.length) && <div className="wx-history">
       {(!show || !active.length) && <button className="ghost" onClick={() => list(true)}>全部重要事情</button>}
       {!!undo.length && <button className="ghost" onClick={() => { hide(old => old.filter(x => !undo.includes(x))); remember([]) }}>撤销收起</button>}
     </div>}
-    {detail && <Sheet title="奶蛙建议" close={() => read('')}>
+    {settings && <Sheet title="奶蛙主动建议" full close={() => manage(false)}>
       <div className="wx-list">
-        <h3>{detail.title}</h3>
-        <p>{detail.content || detail.summary}</p>
-        <p>{detail.advice}</p>
-        <button className="btn primary" onClick={() => {
-          read(''); h.go(detail.page,detail.sub,detail.link)
-        }}>查看{detail.sub}</button>
-      </div>
-    </Sheet>}
-    {settings && <Sheet title="奶蛙主动建议" close={() => manage(false)}>
-      <div className="wx-list"><p>选择允许奶蛙在本机分析的更新。不会发送给外部模型。</p>
-      {['考试','成绩','课表','学校通知','关注更新'].map(source =>
+      <h3>陪伴模式</h3>
+      <label className="setting-row">弱陪伴<input type="radio" name="mode" checked={!strong} onChange={() => setStrong(false)}/></label>
+      <label className="setting-row">强提醒<input type="radio" name="mode" checked={strong} onChange={() => setStrong(true)}/></label>
+      <p>{strong ? '考试或调课与已有安排冲突时，网页前台提示一次。专注、上课和考试期间保持安静，结束后再核对。' : '建议只在卡片里显示，不弹出提示。'}</p>
+      {strong && <label className="setting-row">免打扰<input type="checkbox" checked={quiet} onChange={() => setQuiet(!quiet)}/></label>}
+      <h3>允许本机分析</h3>
+      <p>仅在本机比对，不发给外部模型。强提醒需开启考试、课表和至少一种个人安排。无法确定上课时间时只显示卡片。</p>
+      {['考试','课表','待办时段','个人日程','成绩','学校通知','关注更新'].map(source =>
         <label className="setting-row" key={source}>{source}<input type="checkbox" checked={sources.includes(source)}
           onChange={() => permit(sources.includes(source) ? sources.filter(x => x!==source) : [...sources,source])}/></label>)}
+      {sources.includes('课表') && <details>
+        <summary>课程作息</summary>
+        <p>按北京时间填写每节课的开始和结束时间。未填或结束不晚于开始时，该节作息待核实。</p>
+        {periods.map(period => <div className="setting-row" key={period}>
+          {period} 节
+          {(['start','end'] as const).map(k => <input key={k} type="time" aria-label={period+' 节'+(k==='start'?'开始':'结束')}
+            value={hours[period]?.[k] ?? ''} onChange={e => setHours({...hours,[period]:{...hours[period],[k]:e.target.value}})}/>)}
+        </div>)}
+      </details>}
       </div>
     </Sheet>}
     {all && <Sheet title="重要事情" full close={() => { list(false); select(''); toggle(false) }}>

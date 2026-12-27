@@ -114,17 +114,28 @@ internal fun homeRows(cards: List<HomeSlot>, split: Boolean): List<List<HomeSlot
     }
 }
 
+internal fun pairEmptyHome(tasks: Int?, activeGoals: Int?) = tasks == 0 && activeGoals == 0
+
+// 先留出一整行给两张空卡，避免被前面的半宽卡拆散。渲染仍传原卡片，拖动和保存不改变用户选的宽度。
+internal fun displayHomeRows(cards: List<HomeSlot>, split: Boolean, pairEmpty: Boolean): List<List<HomeSlot>> {
+    if (!split) return homeRows(cards,false)
+    val pair = if (pairEmpty) cards.filter { it.id == "tasks" || it.id == "goals" } else emptyList()
+    if (pair.size != 2) return homeRows(alignHome(cards),true)
+    val reserved = (cards - pair.last()).map { if (it == pair.first()) it.copy(wide=true) else it }
+    return homeRows(alignHome(reserved),true).map { if (it.first().id == pair.first().id) pair else it }
+}
+
 @Composable
-internal fun HomeGrid(cards: List<HomeSlot>, raised: String? = null, content: @Composable (HomeSlot, Boolean) -> Unit) {
+internal fun HomeGrid(cards: List<HomeSlot>, raised: String? = null, pairEmpty: Boolean = false,
+                      content: @Composable (HomeSlot, Boolean) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val split = maxWidth >= 300.dp && LocalDensity.current.fontScale < 1.35f
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (row in homeRows(if (split) alignHome(cards) else cards, split)) {
+            for (row in displayHomeRows(cards,split,pairEmpty)) {
                 Row(Modifier.fillMaxWidth().zIndex(if (row.any { it.id == raised }) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { card ->
-                        key(card.id) { Box(Modifier.weight(1f).zIndex(if (card.id == raised) 1f else 0f)) { content(card, card.wide || !split) } }
+                        key(card.id) { Box(Modifier.weight(1f).zIndex(if (card.id == raised) 1f else 0f)) { content(card, row.size == 1) } }
                     }
-                    if (split && row.size == 1 && !row[0].wide) Spacer(Modifier.weight(1f))
                 }
             }
         }
