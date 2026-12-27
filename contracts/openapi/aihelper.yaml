@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: 问小懂账号、教务、校园信息、AI 日报、好物分享、闲置集市、经验分享与同频交友
+  title: 问小懂账号、教务、校园信息、AI 日报、好物分享、闲置集市、经验分享、个人待办与同频交友
   version: 0.15.0
   description: HTTPS，禁止 HTTP 缓存。私人教务查询要求已绑定身份或已核验的本人教务直登平台会话。短期课表票据只读课表。公开校园信息允许普通账号和已核验的教务直登会话查询。
 externalDocs:
@@ -21,6 +21,91 @@ servers:
       host: {default: student.example.org}
       port: {default: "443"}
 paths:
+  /api/v1/tasks/sync/preview:
+    post:
+      summary: 预览本机将合并的账号待办和原件用量
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskDevice'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskPreview'}
+        default:
+          description: 400 输入错误，401 登录失效，403 未获授权，409 版本冲突，413 过大，422 循环依赖，503 存储不可用，507 容量不足
+  /api/v1/tasks/sync/settings:
+    post:
+      summary: 当前设备启停授权，原件须另开
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskGrant'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskPreview'}
+        default:
+          description: 400 输入错误，401 登录失效，403 未获授权，409 版本冲突，413 过大，422 循环依赖，503 存储不可用，507 容量不足
+  /api/v1/tasks/changes:
+    post:
+      summary: 按账号返回当前记录的最新版本及永久删除标记，按版本升序逐页读取
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskDevice'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskChanges'}
+        default:
+          description: 400 输入错误，401 登录失效，403 未获授权，409 版本冲突，413 过大，422 循环依赖，503 存储不可用，507 容量不足
+  /api/v1/tasks/mutations:
+    post:
+      summary: 按基线版本写入单个事项或文件夹，重试沿用原操作 ID
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskMutation'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskRevision'}
+        default:
+          description: 400 输入错误，401 登录失效，403 未获授权，409 版本冲突，413 过大，422 循环依赖，503 存储不可用，507 容量不足
+  /api/v1/tasks/attachments:
+    post:
+      summary: 分块传输本人已登记的附件。提供 data 写入，不提供则读取。每块 512 KiB，尾块可短于该长度
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskPart'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskContent'}
+        default:
+          description: 400 输入错误，401 登录失效，403 未获授权，409 版本冲突，413 过大，422 循环依赖，503 存储不可用，507 容量不足
   /api/v1/library/pair:
     post:
       summary: 手机签发 5 分钟一次性配对码，新码替换旧码
@@ -693,7 +778,7 @@ paths:
       security: [{session: []}]
       description: |
         SSE 的 data 为单个主题名。握手及监听恢复时发送 ready，客户端按需核对当前版本和交友游标。
-        friendship、market、market_message（非静默新消息）、academic、experience、notices、message-states 仅唤醒相关账号，daily、campus 为公共数据更新提示。
+        friendship、market、market_message（非静默新消息）、academic、experience、notices、message-states、tasks 仅唤醒相关账号，daily、campus 为公共数据更新提示。
         不含正文、账号、消息标识或凭据。提示可合并，不作为送达或已读回执。空闲每 45 秒发注释心跳。
       responses:
         '200':
@@ -1820,6 +1905,119 @@ components:
       required: true
       schema: {type: string, format: uuid}
   schemas:
+    TaskDevice:
+      type: object
+      required: [device]
+      properties:
+        device: {type: string, format: uuid}
+        after: {type: integer, format: int64, minimum: 0, default: 0}
+    TaskGrant:
+      allOf:
+        - {$ref: '#/components/schemas/TaskDevice'}
+        - type: object
+          required: [enabled]
+          properties:
+            enabled: {type: boolean}
+            files: {type: boolean, default: false}
+    TaskPreview:
+      type: object
+      required: [tasks, attachments, used, limit, enabled, files]
+      properties:
+        tasks: {type: integer}
+        attachments: {type: integer}
+        used: {type: integer, description: 同账号去重后的原件字节数，包含回收站}
+        limit: {type: integer, example: 268435456}
+        enabled: {type: boolean}
+        files: {type: boolean}
+    TaskRevision:
+      type: object
+      required: [rev]
+      properties:
+        rev: {type: integer, format: int64}
+    TaskDocument:
+      type: object
+      required: [id]
+      description: 永久删除仅传 id 和 purged。其他记录必有 title，事项另需 date 和 done。日期时间采用本地日历 ISO 格式，完成和删除记录为 Unix 毫秒。
+      properties:
+        id: {type: string, maxLength: 128}
+        title: {type: string}
+        kind: {type: string, enum: [folder]}
+        folder: {type: string}
+        date: {type: string, format: date}
+        done: {type: boolean}
+        paused: {type: boolean}
+        abandoned: {type: boolean}
+        purged: {type: boolean}
+        removed: {type: integer, format: int64}
+        finished: {type: integer, format: int64}
+        parents: {type: array, items: {type: string}}
+        notes: {type: string}
+        tags: {type: array, items: {type: string}}
+        star: {type: boolean}
+        priority: {type: integer, minimum: 0, maximum: 2}
+        minutes: {type: integer}
+        course: {type: string}
+        goal: {type: string}
+        available: {type: string}
+        deadline: {type: string}
+        start: {type: string}
+        end: {type: string}
+        alerts: {type: array, items: {type: integer}, description: 截止前分钟数，省略默认 30，空数组关闭}
+        repeat: {type: string}
+        interval: {type: integer}
+        until: {type: string, format: date}
+        history: {type: array, items: {type: object}}
+        attachments:
+          type: array
+          items:
+            type: object
+            required: [hash, name, size]
+            properties:
+              hash: {type: string, pattern: '^[a-f0-9]{64}$'}
+              name: {type: string}
+              size: {type: integer, minimum: 0, maximum: 33554432}
+              type: {type: string}
+    TaskMutation:
+      allOf:
+        - {$ref: '#/components/schemas/TaskDevice'}
+        - type: object
+          required: [operation, base, doc]
+          properties:
+            operation: {type: string, format: uuid}
+            base: {type: integer, format: int64, minimum: 0}
+            doc: {$ref: '#/components/schemas/TaskDocument'}
+    TaskChanges:
+      type: object
+      required: [next, more, items, reset]
+      properties:
+        reset: {type: boolean, description: 请求游标超过当前版本，本页为全量核对首批，末页再处理缺失项}
+        next: {type: integer, format: int64}
+        more: {type: boolean}
+        items:
+          type: array
+          items:
+            type: object
+            required: [rev, doc]
+            properties:
+              rev: {type: integer, format: int64}
+              doc: {$ref: '#/components/schemas/TaskDocument'}
+    TaskPart:
+      allOf:
+        - {$ref: '#/components/schemas/TaskDevice'}
+        - type: object
+          required: [hash, part]
+          properties:
+            hash: {type: string, pattern: '^[a-f0-9]{64}$'}
+            part: {type: integer, minimum: 0, maximum: 63}
+            data: {type: string, format: byte}
+            last: {type: boolean}
+    TaskContent:
+      type: object
+      required: [ready]
+      properties:
+        ready: {type: boolean}
+        data: {type: string, format: byte}
+        last: {type: boolean}
     LibraryCode:
       type: object
       required: [code]

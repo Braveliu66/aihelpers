@@ -17,7 +17,7 @@ internal data class HomeInfo(val name: String, val icon: Int, val hint: String)
 internal val homeLibrary = linkedMapOf(
     "course" to HomeInfo("今日课表", Art.ic_calendar_days, "下一堂课和今天的安排"),
     "important" to HomeInfo("重要事情", Art.ic_bell, "考试、成绩、调课与关注更新"),
-    "tasks" to HomeInfo("今日待办", Art.ic_list_checks, "未完成事项与快速添加"),
+    "tasks" to HomeInfo("接下来", Art.ic_list_checks, "当前可做事项与快速添加"),
     "exam" to HomeInfo("考试倒计时", Art.ic_book_marked, "最近考试时间和考场"),
     "goals" to HomeInfo("目标与规划", Art.ic_book_marked, "正在进行的学习目标"),
     "focus" to HomeInfo("番茄专注", Art.ic_timer, "今日进度与七天趋势"),

@@ -15,7 +15,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -224,12 +223,15 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     }
     Column(Modifier.fillMaxSize().mintEnter(thread.id),verticalArrangement = Arrangement.Bottom) {
         ChatHeader(s,busy,back,page)
+        if (count > 0) Box(Modifier.align(Alignment.CenterHorizontally)) {
+            FrogEntry(journal, 36.dp, labelled = true)
+        }
         if (thread.isolated) Text("仅用本对话与单独选择的资料",Modifier.align(Alignment.CenterHorizontally),
             fontSize = 13.sp,color = colors.primary)
         if (count == 0) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
-                Image(painterResource(R.drawable.frog),null,Modifier.size(80.dp))
+                FrogEntry(journal, 124.dp, labelled = true)
                 Spacer(Modifier.height(14.dp))
                 Text("今天想聊点什么？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))

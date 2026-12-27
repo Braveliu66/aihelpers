@@ -269,13 +269,14 @@ function Switch({ checked, label, change }: { checked: boolean; label: string; c
     </label>
   )
 }
-export function exportCopy() {
+export function exportCopy(h: Host) {
+  if (!h.board.ready) return h.toast('请等待本机待办加载完成后再导出')
   const pairs = Object.keys(localStorage)
     .filter((k) => k.startsWith(storageKey('')))
     .map((k) => [k.slice(storageKey('').length), JSON.parse(localStorage.getItem(k)!)])
   const link = document.createElement('a')
   link.href = URL.createObjectURL(
-    new Blob([JSON.stringify(Object.fromEntries(pairs), null, 2)], { type: 'application/json' })
+    new Blob([JSON.stringify({...Object.fromEntries(pairs),tasks:h.tasks,'planner-trash':h.board.all.filter(t=>t.removed),'folders':h.board.all.filter(t=>t.kind&&!t.removed)}, null, 2)], { type: 'application/json' })
   )
   link.download = (isLive ? '问小懂-本机记录-' : '问小懂-演示记录-') + day() + '.json'
   link.click()
@@ -550,7 +551,7 @@ export function Settings({ h, durable, store }: { h: Host; durable: boolean; sto
         {tab === '导出' && (
           <>
             <p>导出此演示账号的本机文字记录及设置，包括笔记和对话。文件为明文，不含导入的 PDF 原件。</p>
-            <button className="btn" onClick={exportCopy}>
+            <button className="btn" onClick={()=>exportCopy(h)}>
               <Download size={16} />
               导出 JSON
             </button>

@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-async fn account(db: &PgPool) -> (i64, String) {
+pub(crate) async fn account(db: &PgPool) -> (i64, String) {
     let t = token();
     let id =
         sqlx::query_scalar::<_, i64>("INSERT INTO app_account(username) VALUES($1) RETURNING id")
@@ -28,7 +28,7 @@ async fn account(db: &PgPool) -> (i64, String) {
     (id, t)
 }
 
-async fn request(
+pub(crate) async fn request(
     db: &PgPool,
     token: &str,
     method: &str,
@@ -73,7 +73,7 @@ async fn library_requires_login() {
     }
 }
 
-async fn database() -> PgPool {
+pub(crate) async fn database() -> PgPool {
     let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();

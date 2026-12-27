@@ -16,13 +16,13 @@ fun Coast(modifier: Modifier = Modifier.fillMaxWidth().aspectRatio(2.5f)) {
     Canvas(modifier.clip(RoundedCornerShape(24.dp))) {
         val w = size.width
         val h = size.height
-        drawRect(Color(0xFFDFEFE8))
+        drawRect(Color(0xFFE2F5F6))
         drawCircle(Color(0xFFFFBA7A), h * .16f, Offset(w * .72f, h * .32f))
         drawPath(Path().apply {
             moveTo(0f, .32f*h)
             cubicTo(.23f*w, .07f*h, .35f*w, .79f*h, w, .36f*h)
             lineTo(w, h); lineTo(0f, h); close()
-        }, Color(0xFF92C3B2))
+        }, Color(0xFF85CED1))
         drawRect(Color(0xFF57A09B), Offset(0f, h * .59f))
         for (i in 0..6) {
             val x = w * (.72f + .016f * (i % 3 - 1))
@@ -34,7 +34,7 @@ fun Coast(modifier: Modifier = Modifier.fillMaxWidth().aspectRatio(2.5f)) {
             moveTo(0f, .44f*h)
             cubicTo(.28f*w, .46f*h, .25f*w, .85f*h, .59f*w, h)
             lineTo(0f, h); close()
-        }, Color(0xFF236454))
+        }, Color(0xFF195C68))
         drawPath(Path().apply {
             moveTo(.46f*w, .65f*h); lineTo(.52f*w, .4f*h); lineTo(.52f*w, .65f*h); close()
             moveTo(.53f*w, .65f*h); lineTo(.53f*w, .49f*h); lineTo(.57f*w, .65f*h); close()

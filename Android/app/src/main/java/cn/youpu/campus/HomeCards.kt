@@ -43,13 +43,16 @@ internal fun rememberHomeJournal(journal: JournalSession, cards: List<HomeSlot>)
     val home = remember(journal,day) { HomeJournal() }
     val tasks = cards.any { it.id == "tasks" }
     val goals = cards.any { it.id == "goals" }
-    LaunchedEffect(home,journal.version,tasks,goals) {
+    val minute = if (tasks) homeClock().withSecond(0).withNano(0) else null
+    LaunchedEffect(home, journal.version, minute) {
         if (tasks) journal.attempt {
             home.tasks = journal.read {
-                val pending = pendingCount(day)
-                pending to if (pending == 0) emptyList() else today(day,minOf(3,pending))
+                val pending = nextTasks()
+                pending.size to pending.take(3)
             }
         }
+    }
+    LaunchedEffect(home, journal.version, goals) {
         if (goals) journal.attempt { home.goals = journal.read { agentGoals() } }
     }
     return home
@@ -91,15 +94,10 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
                 }
                 "course" -> CourseHero(week?.onDate(date), journal.owner, wide,
                     if (week == null) status else "日期待核实") { open("课程表") }
-                "tasks" -> if (wide) {
+                "tasks" -> {
                     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, homeRound)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        TaskPanel(journal, localToday(), local.tasks) { open("待办清单") }
-                    }
-                } else HomePanel(slot, { open("待办清单") }) {
-                    local.tasks?.let {
-                        Text("剩余 ${it.first} 项", fontWeight = FontWeight.Bold)
-                        Detail(it.second.firstOrNull()?.title ?: "今天没有未完成事项")
+                        .padding(horizontal = if (wide) 16.dp else 10.dp, vertical = 8.dp)) {
+                        TaskPanel(journal, model, localToday(), wide, local.tasks) { open("待办清单") }
                     }
                 }
                 "goals" -> HomePanel(slot, { open("目标与规划") }) {
@@ -158,9 +156,9 @@ private fun CourseHero(lessons: List<Lesson>?, owner: String, wide: Boolean, sta
     val clock = lesson?.let { times[it.slot] }
     val timed = times.values.all { it != null }
     val dark = isSystemInDarkTheme()
-    val shade = if (dark) Color(0xFF113B35) else Color(0xFFD4F6EB)
-    val ink = if (dark) Color(0xFFF3FFF9) else Color(0xFF103C36)
-    val accent = if (dark) Color(0xFF85E6C9) else Color(0xFF08634F)
+    val shade = if (dark) Color(0xFF164650) else Color(0xFFD9F4F5)
+    val ink = if (dark) Color(0xFFE6F4F5) else Color(0xFF0E2731)
+    val accent = if (dark) Color(0xFF85CED1) else Color(0xFF005E70)
     val title = when {
         lessons == null -> if (status.startsWith("登录")) "连接教务账号" else "查看课程表"
         lessons.isEmpty() -> "今天没有课"

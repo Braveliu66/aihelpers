@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 import cn.youpu.campus.R.drawable as Art
 
 private enum class Tone(val color: Color) {
-    Jade(Color(0xFF099976)), Blue(Color(0xFF3D85E8)), Orange(Color(0xFFE48429)),
+    Jade(Color(0xFF147B88)), Blue(Color(0xFF3D85E8)), Orange(Color(0xFFE48429)),
     Coral(Color(0xFFE05C60)), Violet(Color(0xFF8963DC))
 }
 

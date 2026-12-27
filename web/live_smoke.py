@@ -8,10 +8,10 @@ import subprocess
 from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
-assert os.environ['STUDENT_TEST']=='1' and os.environ['STUDENT_PORT']=='18778'
+assert os.environ['STUDENT_TEST']=='1' and os.environ['STUDENT_PORT'] in ('18778', '30778')
 db=os.environ['TEST_DB_CONTAINER']
 assert re.fullmatch('[a-f0-9]{64}',db)
-base='http://127.0.0.1:18778'
+base='http://127.0.0.1:'+os.environ['STUDENT_PORT']
 def sql(statement):
     result=subprocess.run(['docker','exec','-i',db,'psql','-qAtX','-v','ON_ERROR_STOP=1','-U','postgres','-d','aihelper_test'],input=statement.encode(),capture_output=True)
     if result.returncode:
@@ -280,7 +280,7 @@ def run(browser):
         expect(page.locator('.status')).to_contain_text('隔离测试')
         go('首页')
         expect(page.locator('.feed-grid')).to_contain_text('期末考试')
-        assert all(r.hostname=='127.0.0.1' and r.port==18778 for r in requests if r.scheme.startswith('http'))
+        assert all(r.hostname=='127.0.0.1' and r.port==urlsplit(base).port for r in requests if r.scheme.startswith('http'))
         assert not any(r.path.endswith(('/refresh','/school/login')) for r in requests)
         go('资料库')
         page.locator('main .tabs').get_by_text('笔记',exact=True).click()

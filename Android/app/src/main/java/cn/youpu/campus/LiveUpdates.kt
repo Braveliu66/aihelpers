@@ -20,7 +20,7 @@ internal fun liveRetry(attempt: Int, status: Int?): Long? = when (status) {
 
 // 每个账号只有一个事件流。按主题合并唤醒，消息正文和已读状态由各自模块处理。
 internal class LiveUpdates(val owner: String) {
-    private val topics = listOf("market", "market_message", "friendship", "academic", "experience", "daily", "campus", "notices", "message-states")
+    private val topics = listOf("market", "market_message", "friendship", "academic", "experience", "daily", "campus", "notices", "message-states", "tasks")
         .associateWith { mutableIntStateOf(0) }
     private var ready by mutableIntStateOf(0)
     private val active = MutableStateFlow(false)

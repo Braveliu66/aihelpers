@@ -1,3 +1,5 @@
+import { nextTasks } from './taskRules'
+import { completeTasks } from './TaskBoard'
 import { isLive } from './shared'
 import { type LiveHost } from './client'
 import { LiveAgenda } from './Planner'
@@ -74,7 +76,12 @@ export function Home({ host: h, customize, inlineEvents }: { host: Host; customi
           哈尔滨工业大学（威海）
         </div>
       </div>
-      {inlineEvents && h.page === '首页' && <div className="home-personal"><HomeEvents host={h} show={!off.includes('重要事情')}/></div>}
+      {inlineEvents && h.page === '首页' && (
+        <div className="home-personal">
+          <HomeEvents host={h} show={!off.includes('重要事情')}/>
+          <TaskTile host={h} inline />
+        </div>
+      )}
       <div className="home-title">
         <h2>校园速览</h2>
         <button className="ghost" onClick={customize}>
@@ -243,12 +250,53 @@ export function Customize({ close }: { close: () => void }) {
     </>
   )
 }
+function TaskTile({ host: h, inline = false }: { host: Host; inline?: boolean }) {
+  const { resized } = useHomePlan()
+  const limit = resized.includes('今日待办') ? 1 : 3
+  const today = nextTasks(h.tasks)
+  return (
+    <HomeTile name="今日待办"><section className={inline ? 'card' : undefined}>
+      <div className="side-title">
+        <button onClick={() => h.go('学习规划', '待办清单')}>接下来</button>
+        <small>
+          {today.length} 项
+        </small>
+        <button title="添加待办" onClick={() => h.task('')}>
+          <Plus />
+        </button>
+      </div>
+      {today.slice(0, limit).map((t) => (
+        <div
+          className={'side-task' + (t.done ? ' completed' : '')}
+          draggable={!t.done}
+          onDragStart={(e) => e.dataTransfer.setData('text/plain', t.id)}
+          key={t.id}
+        >
+          <button
+            role="checkbox"
+            aria-label={'完成' + t.title}
+            aria-checked={t.done}
+            onClick={() => completeTasks(h, [t])}
+          >
+            {t.done && <Check size={13} />}
+          </button>
+          <button onClick={() => h.go('学习规划', '待办清单', t.id)}>{t.title}</button>
+          {t.deadline && <time>{t.deadline.slice(-5)}</time>}
+        </div>
+      ))}
+      {(!today.length || today.length > limit) && (
+        <button className="ghost" onClick={() => h.go('学习规划', '待办清单')}>
+          {today.length ? '查看全部待办' : '暂无可做事项'}
+        </button>
+      )}
+    </section></HomeTile>
+  )
+}
+
 export function Agenda({ host: h }: { host: Host }) {
   const {hidden} = useHomePlan()
   const [events] = useLocal<{ id: string; date: string; title: string; time: string }[]>('events', [])
   const personal = events.filter((x) => x.date === day()).sort((a, b) => a.time.localeCompare(b.time))
-  const today = h.tasks.filter((t) => t.date === day() || (!t.done && t.date < day()))
-  const done = today.filter((x) => x.done).length
   const show = (s: string) => !hidden.includes(s)
   return (
     <div className="agenda">
@@ -304,46 +352,7 @@ export function Agenda({ host: h }: { host: Host }) {
         </section></HomeTile>
       )}
       <HomeEvents host={h} show={show('重要事情')}/>
-      {show('今日待办') && (
-        <HomeTile name="今日待办"><section>
-          <div className="side-title">
-            <button onClick={() => h.go('学习规划', '待办清单')}>今日待办</button>
-            <small>
-              {done}/{today.length}
-            </small>
-            <button title="添加待办" onClick={() => h.task('')}>
-              <Plus />
-            </button>
-          </div>
-          {today.slice(0, 5).map((t) => (
-            <div
-              className={'side-task' + (t.done ? ' completed' : '')}
-              draggable={!t.done}
-              onDragStart={(e) => e.dataTransfer.setData('text/plain', t.id)}
-              key={t.id}
-            >
-              <button
-                role="checkbox"
-                aria-label={'完成' + t.title}
-                aria-checked={t.done}
-                onClick={() => {
-                  h.setTasks((prev) => prev.map((x) => (x.id === t.id ? { ...x, done: !t.done } : x)))
-                  h.dirty('待办')
-                }}
-              >
-                {t.done && <Check size={13} />}
-              </button>
-              <button onClick={() => h.go('学习规划', '待办清单', t.id)}>{t.title}</button>
-              {t.deadline && <time>{t.deadline.slice(-5)}</time>}
-            </div>
-          ))}
-          {(!today.length || today.length > 5) && (
-            <button className="ghost" onClick={() => h.go('学习规划', '待办清单')}>
-              {today.length ? '查看全部待办' : '今天没有待办'}
-            </button>
-          )}
-        </section></HomeTile>
-      )}
+      <TaskTile host={h} />
       {!isLive && show('考试倒计时') && h.verified && (
         <HomeTile name="考试倒计时"><section>
           <button className="side-title" onClick={() => h.go('教务', '考试安排')}>

@@ -1,4 +1,5 @@
 mod auth;
+mod tasks;
 mod browse;
 mod campus;
 mod daily;
@@ -183,6 +184,10 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *tx)
             .await?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('planner.space') IS NOT NULL")
+        .fetch_one(&mut *tx).await? {
+        sqlx::raw_sql(include_str!("../../../migrations/031_tasks.sql")).execute(&mut *tx).await?;
+    }
     tx.commit().await
 }
 
@@ -246,6 +251,7 @@ fn shared_api(
         .route("/api/v1/school/{section}/refresh", post(school::refresh))
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
+        .merge(tasks::routes())
         .merge(notices::routes())
         .merge(shares::routes())
         .merge(experience::routes())

@@ -122,8 +122,15 @@ async function send(path: string, init: RequestInit, photo = false) {
     return previous.data
   }
   if (!res.ok) {
-    if (res.status === 403 || res.status === 404) invalidate(path)
-    if (res.status === 403) cache.clear()
+    // A denied read (e.g. scores) must not cancel a concurrent, independently
+    // authorized schedule response. Only writes invalidate in-flight module reads.
+    if (res.status === 404) cache.purge(path)
+    if (res.status === 403) {
+      cache.clear()
+      // Retained home cards hold their own query state even after the cache is cleared.
+      if (module === 'campus' && sid && sid === sessionStorage.getItem(sessionKey))
+        window.dispatchEvent(new Event('campus-access-denied'))
+    }
     if (res.status === 401 && sid) {
       clearResponses()
       window.dispatchEvent(new Event('expired'))
@@ -215,10 +222,12 @@ export function useQuery<T>(path: string | null, keepCard = false) {
         }
       }
     )
+    if (path === '/school/profile/verification') window.addEventListener('campus-access-denied', reload)
     if (school) window.addEventListener('refresh-school', reload)
     window.addEventListener('refresh-web', reload)
     return () => {
       active = false
+      if (path === '/school/profile/verification') window.removeEventListener('campus-access-denied', reload)
       if (school) window.removeEventListener('refresh-school', reload)
       window.removeEventListener('refresh-web', reload)
     }

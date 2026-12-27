@@ -32,7 +32,10 @@ private suspend fun JournalSession.choices(context: Context, kind: ExportKind): 
         check(canExport)
         when (kind) {
             ExportKind.REVIEW -> read { exportReviews() }
-            ExportKind.TASK -> read { exportTasks().map(ExportItem::Task) }
+            ExportKind.TASK -> read {
+                val docs = taskDocs().associateBy { it.getString("id") }
+                exportTasks().map { ExportItem.Task(it, taskExportDetails(docs.getValue(it.id))) }
+            }
             ExportKind.GOAL -> read { agentGoals().map(ExportItem::Goal) }
             ExportKind.MEMORY -> EncryptedFile(context,"agent-library-$owner").load()?.let(::decodeLibrary)
                 .orEmpty().filter { it.memory }.map(ExportItem::Memory)

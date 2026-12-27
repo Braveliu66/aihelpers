@@ -18,10 +18,13 @@ import {
   X,
 } from 'lucide-react'
 import { day, useLocal, type Host } from './shared'
+import { active as activeTask } from './taskRules'
 import { isLive } from './shared'
 import { request } from './client'
 import { parseWeeks, today, type Snapshot } from './academicData'
 import './assistant.css'
+import { FrogAvatar } from './FrogAvatar'
+import { FrogEditor, useFrogLook } from './FrogEditor'
 
 type Turn = { question: string; answer: string; quote: string }
 type Thread = { id: string; private: boolean; turns: Turn[] }
@@ -33,31 +36,6 @@ const chat = '新对话',
   plans = '计划草案'
 const sections = [chat, history, isolated, '记忆', '技能', '关注', plans, '模型与费用']
 const fresh = (solo = false): Thread => ({ id: crypto.randomUUID(), private: solo, turns: [] })
-
-function Frog() {
-  return (
-    <svg viewBox="0 0 92 78" className="na-frog" aria-hidden="true">
-      <ellipse cx="46" cy="69" rx="32" ry="4" fill="#719886" opacity=".14" />
-      <path
-        d="M22 60Q6 56 12 36Q7 11 26 11Q34 11 39 17Q46 15 53 17Q61 6 74 14Q84 20 80 36Q90 61 58 64L45 72L45 65Z"
-        fill="#a1dfbd"
-        stroke="#347965"
-        strokeWidth="2.5"
-        strokeLinejoin="round"
-      />
-      <ellipse cx="46" cy="47" rx="28" ry="14" fill="#fdf9e4" />
-      {[26, 66].map((x) => (
-        <g key={x}>
-          <circle cx={x} cy="26" r="10" fill="#fffcf2" />
-          <circle cx={x} cy="26" r="5" fill="#244c40" />
-          <circle cx={x - 1} cy="24" r="1.7" fill="white" />
-          <ellipse cx={x} cy="42" rx="5.5" ry="3.6" fill="#f6ad9b" />
-        </g>
-      ))}
-      <path d="M38 43Q46 52 54 43" stroke="#244c40" fill="none" strokeWidth="2.5" strokeLinecap="round" />
-    </svg>
-  )
-}
 
 function localAnswer(text: string, quote: string, tasks: string[], plan: boolean) {
   if (plan) return '已整理为计划草案。请核对日期和每一步，确认前不会更改你的安排。'
@@ -193,24 +171,32 @@ function Plan({ draft, host, remove }: { draft: Draft; host: Host; remove: () =>
   const [date, change] = useState(draft.date)
   const [steps, update] = useState(draft.steps)
   const [picked, pick] = useState(steps.map(() => true))
-  const selected = steps.filter((s, i) => picked[i] && s.trim())
+  const [saving, setSaving] = useState(false)
+  const selected = steps.flatMap((step, index) => {
+    const title = step.trim()
+    if (!picked[index] || !title) return []
+    // Stable across retries and two windows opening the same draft.
+    return [{ id: draft.id + '-' + index, title, date, done: false, source: '奶蛙学习计划 · ' + draft.id }]
+  })
   return (
     <section className="card na-box">
       <h3>确认学习计划</h3>
       <label>
         计划日期
-        <input type="date" value={date} onChange={(e) => change(e.target.value)} />
+        <input type="date" value={date} disabled={saving} onChange={(e) => change(e.target.value)} />
       </label>
       {steps.map((step, i) => (
         <div className="na-row" key={i}>
           <input
             aria-label={'选中步骤' + (i + 1)}
             type="checkbox"
+            disabled={saving}
             checked={picked[i]}
             onChange={() => pick(picked.map((v, j) => (i === j ? !v : v)))}
           />
           <input
             aria-label={'第' + (i + 1) + '步'}
+            disabled={saving}
             value={step}
             onChange={(e) => update(steps.map((s, j) => (i === j ? e.target.value : s)))}
           />
@@ -219,32 +205,29 @@ function Plan({ draft, host, remove }: { draft: Draft; host: Host; remove: () =>
       <div className="na-actions">
         <button
           className="btn primary"
-          disabled={!selected.length || !date}
-          onClick={() => {
-            const source = '奶蛙学习计划 · ' + draft.id
-            host.setTasks((prev) =>
-              prev.some((t) => t.source === source)
-                ? prev
-                : [
-                    ...prev,
-                    ...selected.map((title) => ({
-                      id: crypto.randomUUID(),
-                      title: title.trim(),
-                      date,
-                      done: false,
-                      source,
-                    })),
-                  ]
-            )
-            host.dirty('待办')
-            remove()
-            host.toast('已添加到待办清单')
+          disabled={saving || !host.board.ready || !selected.length || !date}
+          onClick={async () => {
+            if (saving) return
+            setSaving(true)
+            try {
+              const added = host.board.all.some((t) => t.source === selected[0].source)
+              if (!added) {
+                await host.board.save(selected)
+                host.dirty('待办')
+              }
+              remove()
+              host.toast(added ? '此计划已添加过，未重复创建' : '已添加到待办清单')
+            } catch (error) {
+              host.toast(error instanceof Error ? error.message : '保存失败，已保留草案')
+            } finally {
+              setSaving(false)
+            }
           }}
         >
           <Check size={16} />
           确认添加 {selected.length} 项
         </button>
-        <button className="btn" onClick={remove}>
+        <button className="btn" disabled={saving} onClick={remove}>
           丢弃草案
         </button>
       </div>
@@ -253,6 +236,7 @@ function Plan({ draft, host, remove }: { draft: Draft; host: Host; remove: () =>
 }
 
 export function Assistant({ host, compact = false }: { host: Host; compact?: boolean }) {
+  const [look, saveLook] = useFrogLook()
   const [quote, setQuote] = useLocal('assistant-quote', '')
   const [threads, write] = useLocal<Thread[]>('na-threads', [])
   const [active, activate] = useLocal('na-active', '')
@@ -321,7 +305,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
       approve(question)
       return
     }
-    const tasks = needsTasks ? host.tasks.filter((t) => !t.done && t.date === day()).map((t) => t.title) : []
+    const tasks = needsTasks ? host.tasks.filter((t) => activeTask(t) && t.date === day()).map((t) => t.title) : []
     let liveSchedule = ''
     if (isLive && needsCourse && host.verified) {
       try {
@@ -376,6 +360,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
         <>
           <div className="na-head">
             <h1 className="page-title">奶蛙助手</h1>
+            <FrogEditor look={look} save={saveLook} />
             {!host.popup && (
               <button className="btn" onClick={() => host.pop('奶蛙助手', section)}>
                 <ExternalLink size={15} />
@@ -403,6 +388,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
             <MessageSquarePlus size={16} />
             新对话
           </button>
+          <FrogEditor compact look={look} save={saveLook} />
           <button onClick={() => navigate(history)}>历史</button>
           <button title="展开对话" onClick={() => navigate(solo ? isolated : chat)}>
             <ArrowUpRight size={15} />
@@ -422,7 +408,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
             )}
             {!thread?.turns.length ? (
               <div className="na-intro">
-                <Frog />
+                <FrogAvatar look={look} size={compact ? 82 : 112} />
                 <h2>{quote ? '一起看看这份资料' : '你好，我是奶蛙'}</h2>
                 <p>{quote ? '引用内容只在本机处理。' : '从一件小事开始，安排好今天。'}</p>
                 <div className="na-options">
@@ -446,7 +432,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
                     {t.question}
                   </div>
                   <div className="na-reply">
-                    <Frog />
+                    <FrogAvatar look={look} size={compact ? 28 : 38} animate={false} />
                     <div>
                       {t.answer}
                       <div className="na-actions">
@@ -579,7 +565,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
               key={d.id}
               host={host}
               draft={d}
-              remove={() => save(drafts.filter((it) => it.id !== d.id))}
+              remove={() => save((current) => current.filter((it) => it.id !== d.id))}
             />
           ))
         ) : (

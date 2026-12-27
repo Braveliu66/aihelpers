@@ -1,14 +1,8 @@
 import { useCallback, useSyncExternalStore, useMemo, type Dispatch, type SetStateAction } from 'react'
 
-export type Task = {
-  id: string
-  title: string
-  date: string
-  done: boolean
-  source?: string
-  time?: string
-  deadline?: string
-}
+import type { Task } from './taskRules'
+import type { TaskBoardStore } from './taskStore'
+export type { Task } from './taskRules'
 export type LinkItem = { title: string; page: string; sub?: string; id?: string; detail?: string }
 export type Category = '日程' | '待办' | '文字笔记' | '阅读位置'
 export type Panel = '安排' | '笔记' | '奶蛙' | ''
@@ -28,6 +22,7 @@ export interface Host {
   panel(p: Panel): void
   ask(text: string): void
   task(title: string, source?: string, date?: string): void
+  board: TaskBoardStore
   tasks: Task[]
   setTasks: Dispatch<SetStateAction<Task[]>>
   star(item: LinkItem): void

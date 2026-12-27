@@ -61,6 +61,9 @@ class StatisticsTest {
         assertEquals(0,tasks.getValue(day).done)
         assertEquals(1,tasks.getValue(day.plusDays(1)).done)
         assertEquals(0, taskDays(plan.map { it.mark(false,0) },zone).getValue(day).finished)
+        val legacy = taskDays(plan.map { it.copy(finished = 0L) }, zone)
+        assertEquals(plan.size, legacy.getValue(day).finished)
+        assertEquals(0, legacy.values.sumOf { it.done })
     }
 
     @Test fun calendarBoundsAndStreaks() {

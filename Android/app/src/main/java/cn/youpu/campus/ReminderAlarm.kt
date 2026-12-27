@@ -115,7 +115,13 @@ internal fun dueChecks(at: Long, last: Long, now: Long, minutes: List<Int>) =
         time > last && time <= now && (now < at || lead == 0)
     }.minOrNull()?.let { listOf(it) }.orEmpty()
 
-private data class AlarmItem(val type:String,val id:String,val title:String,val at:Long,val target:String)
+internal fun taskLeads(doc: JSONObject, defaults: List<Int>): List<Int> {
+    val alerts = doc.optJSONArray("alerts") ?: return (defaults + 0).distinct()
+    return (0 until alerts.length()).map { alerts.optInt(it, -1) }.filter { it >= 0 }.distinct()
+}
+
+private data class AlarmItem(val type:String,val id:String,val title:String,val at:Long,val target:String,
+                             val leads: List<Int>? = null)
 
 internal suspend fun refreshAlarms(app: Application, owner: String) = localLock.withLock {
     if (owner == GUEST || owner == previewOwner) return@withLock
@@ -145,8 +151,15 @@ internal suspend fun refreshAlarms(app: Application, owner: String) = localLock.
             exam.getLong("at"),"考试安排")
     }
     JournalStore(app,owner).use { db ->
-        db.deadlines().forEach { task ->
-            items += AlarmItem("task",task.id,task.title,requireNotNull(task.deadline),"待办清单")
+        val defaults = prefs.minutes("task")
+        db.taskDocs().forEach { task ->
+            if (task.optLong("removed") > 0L || task.optBoolean("done") || task.optBoolean("paused") ||
+                task.optBoolean("abandoned") || task.optString("kind") == "folder") return@forEach
+            val deadline = task.optString("deadline").takeIf { it.isNotBlank() } ?: return@forEach
+            val leads = taskLeads(task, defaults)
+            if (leads.isEmpty()) return@forEach
+            val at = runCatching { deadline.taskEpoch() }.getOrNull() ?: return@forEach
+            items += AlarmItem("task",task.getString("id"),task.getString("title"),at,"待办清单",leads)
         }
     }
     val file = EncryptedFile(app,"alarm-state-$owner")
@@ -163,7 +176,7 @@ internal suspend fun refreshAlarms(app: Application, owner: String) = localLock.
     var nextWake: Long? = null
     var nextQuiet: Long? = null
     for (item in items) {
-        val leads = minutes.getValue(item.type) + if (item.type == "task") listOf(0) else emptyList()
+        val leads = item.leads ?: minutes.getValue(item.type)
         val key = readOwner(item.type,"${item.id}:${item.at}")
         val last = if (known.has(key)) previous else now
         val conflict = "conflict:$key"
@@ -177,6 +190,7 @@ internal suspend fun refreshAlarms(app: Application, owner: String) = localLock.
         } else if (conflict in known.strings(key)) resolved += conflict
         for (lead in dueChecks(item.at,last,now,leads)) {
             val id = "due:$key:$lead"
+            if (id in known.strings(key)) continue
             val title = when (item.type) {
                 "course" -> "即将上课"
                 "exam" -> "考试提醒"

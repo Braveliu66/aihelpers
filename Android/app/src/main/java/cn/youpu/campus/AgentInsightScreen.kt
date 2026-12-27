@@ -20,7 +20,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -257,11 +256,12 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
         Column(Modifier.mintPress().then(panel).clickable(onClickLabel = "和奶蛙聊天",onClick = chat)
             .padding(horizontal = if (compact) 12.dp else 16.dp,vertical = 11.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
-                if (!compact || guest) {
-                    Image(painterResource(R.drawable.frog),null,Modifier.size(if (compact) 32.dp else 40.dp))
-                    Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
+                if (!compact) {
+                    FrogEntry(journal, 44.dp)
+                    Spacer(Modifier.width(12.dp))
                 }
                 Column(Modifier.weight(1f)) {
+                    if (compact) FrogEntry(journal, 40.dp)
                     Text("问问奶蛙",fontWeight = FontWeight.SemiBold,fontSize = 16.sp,lineHeight = 22.sp)
                 }
                 if (!guest) Box {
@@ -295,6 +295,7 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
     val suggestion = panel.clickable(onClickLabel = "查看建议详情") { details = note }
     if (compact) {
         Column(suggestion.padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FrogEntry(journal, 40.dp)
             Text("奶蛙建议",fontWeight = FontWeight.SemiBold)
             Text(note.fact.title,maxLines = 2,overflow = TextOverflow.Ellipsis,color = colors.primary)
             Text(note.reason,maxLines = 3,overflow = TextOverflow.Ellipsis,fontSize = 13.sp)
@@ -305,7 +306,7 @@ internal fun AgentInsightHome(model: CampusModel, journal: JournalSession, home:
     var expanded by remember(note.fact.key) { mutableStateOf(false) }
     Column(suggestion.padding(16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.frog),null,Modifier.size(40.dp))
+            FrogEntry(journal, 44.dp)
             Spacer(Modifier.width(8.dp))
             Text("奶蛙建议",Modifier.weight(1f),fontWeight = FontWeight.SemiBold)
             if (!guest) TextButton(manage) { Text("管理关注") }

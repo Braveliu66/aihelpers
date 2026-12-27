@@ -1,6 +1,5 @@
 package cn.youpu.campus
 
-import androidx.activity.compose.BackHandler
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.compose.animation.*
@@ -11,10 +10,8 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -35,6 +32,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import java.time.ZoneId
+import org.json.JSONObject
 
 @Composable
 internal fun localToday(zone: ZoneId = ZoneId.systemDefault()): LocalDate {
@@ -60,10 +58,13 @@ private fun AddTaskButton(add: () -> Unit) {
 }
 
 @Composable
-internal fun TaskPanel(session: JournalSession, day: LocalDate, preview: Pair<Int,List<LocalTask>>?, more: () -> Unit): Unit = key(session) {
+internal fun TaskPanel(session: JournalSession, model: CampusModel, day: LocalDate, wide: Boolean, preview: Pair<Int, List<LocalTask>>?,
+                       more: () -> Unit): Unit = key(session) {
     var rows by remember { mutableStateOf(preview?.second) }
     val count = preview?.first ?: 0
-    var editing by remember { mutableStateOf<LocalTask?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var docs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var completed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(preview) {
         // 写入成功后再播放勾选和收拢，离开页面不会取消存储操作。
@@ -76,33 +77,50 @@ internal fun TaskPanel(session: JournalSession, day: LocalDate, preview: Pair<In
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).mintPress().clickable(onClick = more).heightIn(min = 42.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("今日待办", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("接下来", fontSize = if (wide) 18.sp else 15.sp, fontWeight = FontWeight.Bold)
                 if (rows != null) Box(Modifier.background(c.primaryContainer, CircleShape)
                     .sizeIn(minWidth = 20.dp, minHeight = 20.dp).padding(horizontal = 5.dp),
                     contentAlignment = Alignment.Center) {
                     Text("$count", color = c.primary, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Glyph(R.drawable.mint_chevron_right, tint = c.onSurfaceVariant, size = 14)
+                if (wide) Glyph(R.drawable.mint_chevron_right, tint = c.onSurfaceVariant, size = 14)
             }
-            AddTaskButton { editing = LocalTask("", "", day) }
+            AddTaskButton { creating = true }
         }
-        if (rows?.isEmpty() == true) Text("今天没有未完成的待办", Modifier.fillMaxWidth()
+        if (rows?.isEmpty() == true) Text("暂时没有可做事项", Modifier.fillMaxWidth()
             .clickable(onClick = more).padding(vertical = 13.dp), color = c.onSurfaceVariant, fontSize = 14.sp)
-        rows.orEmpty().forEachIndexed { i, task ->
+        rows.orEmpty().take(if (wide) 3 else 1).forEachIndexed { i, task ->
             key(task.id) {
                 val done = completed == task.id
                 AnimatedVisibility(!done, enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically(tween(210, 210)) + fadeOut(tween(180, 210))) {
                     Column {
                         if (i > 0) TaskDivider()
-                        TaskRow(session, task, day, preview = true, done = done, enabled = completed == null,
-                            checked = { completed = task.id }) { editing = task }
+                        TaskRow(session, task, day, wide, done, enabled = completed == null,
+                            checked = { completed = task.id }) { editing = task.id }
                     }
                 }
             }
         }
     }
-    editing?.let { TaskEditor(session, it, day) { editing = null } }
+    if (creating) TaskEditor(session, day) { creating = false }
+    LaunchedEffect(editing) {
+        if (editing == null) docs = emptyList() else session.attempt { docs = session.read { taskDocs() } }
+    }
+    docs.find { it.itemId == editing }?.let { original ->
+        val academic = model.takeIf {
+            session.owner != GUEST && it.reader == session.owner && it.academic && !it.preview
+        }
+        TaskDetailView(session, academic, original, docs, { editing = null }) { changes ->
+            session.write({
+                val current = taskDocs().associateBy { it.itemId }
+                if (changes.any { change ->
+                    !taskSame(current[change.itemId],docs.find { it.itemId == change.itemId })
+                }) throw JournalConflict()
+                saveDocs(changes)
+            }) { editing = null }
+        }
+    }
 }
 
 @Composable
@@ -112,13 +130,14 @@ private fun TaskDivider() {
 }
 
 @Composable
-private fun TaskCheck(title: String, done: Boolean, enabled: Boolean, toggle: (Boolean) -> Unit) {
+internal fun TaskCheck(title: String, done: Boolean, enabled: Boolean,
+                       action: String = if (done) "恢复" else "完成", toggle: (Boolean) -> Unit) {
     val c = MaterialTheme.colorScheme
     val fill by animateFloatAsState(if (done) 1f else 0f, tween(175))
     val stroke = if (isSystemInDarkTheme()) Color(0xFFB3BEC0) else Color(0xFFAFBBBE)
     Box(Modifier.width(33.dp).heightIn(min = 46.dp).mintPress()
         .toggleable(done, enabled = enabled, role = Role.Checkbox, onValueChange = toggle)
-        .semantics { contentDescription = (if (done) "恢复" else "完成") + title }, contentAlignment = Alignment.CenterStart) {
+        .semantics { contentDescription = action + title }, contentAlignment = Alignment.CenterStart) {
         Canvas(Modifier.size(21.dp)) {
             val radius = size.minDimension / 2
             drawCircle(lerp(stroke, c.primary, fill), radius - .8.dp.toPx(), style = Stroke(1.6.dp.toPx()))
@@ -145,21 +164,21 @@ internal fun taskDeadlineLabel(time: LocalDateTime, today: LocalDate): String {
 }
 
 @Composable
-private fun TaskRow(session: JournalSession, task: LocalTask, today: LocalDate, archived: Boolean = false,
-                    preview: Boolean = false, done: Boolean = task.finished != null, enabled: Boolean = true,
+private fun TaskRow(session: JournalSession, task: LocalTask, today: LocalDate, wide: Boolean,
+                    done: Boolean, enabled: Boolean,
                     checked: () -> Unit = {}, edit: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (!archived) TaskCheck(task.title, done, enabled && !session.writing) { value ->
+        TaskCheck(task.title, done, enabled && !session.writing) { value ->
             session.write({ checkTask(task, value) }) { checked() }
         }
-        Row(Modifier.weight(1f).heightIn(min = 46.dp).clickable(enabled = enabled && !archived, onClick = edit)
+        Row(Modifier.weight(1f).heightIn(min = 46.dp).clickable(enabled = enabled, onClick = edit)
             .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(task.title, Modifier.weight(1f), fontSize = 15.sp, lineHeight = 21.sp,
-                maxLines = if (preview) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                maxLines = if (wide) 1 else 2, overflow = TextOverflow.Ellipsis,
                 color = if (done) c.onSurfaceVariant else c.onSurface,
                 textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None)
-            task.deadline?.let { due ->
+            if (wide) task.deadline?.let { due ->
                 val time = Instant.ofEpochMilli(due).atZone(ZoneId.systemDefault()).toLocalDateTime()
                 val label = taskDeadlineLabel(time, today)
                 val threshold = due - 3 * 3_600_000L
@@ -172,34 +191,34 @@ private fun TaskRow(session: JournalSession, task: LocalTask, today: LocalDate, 
                 }
                 val orange = if (isSystemInDarkTheme()) Color(0xFFFFA44C) else Color(0xFFC44A00)
                 Text(label, Modifier.padding(start = 8.dp).clearAndSetSemantics { contentDescription = "截止 $label" },
-                    fontSize = 12.sp, color = if (soon && !done && !archived) orange else c.onSurfaceVariant)
+                    fontSize = 12.sp, color = if (soon && !done) orange else c.onSurfaceVariant)
             }
         }
-        if (archived) TextButton({ session.write({ trashTask(task, false) }) }, enabled = !session.writing) { Text("恢复") }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TaskEditor(session: JournalSession, task: LocalTask, today: LocalDate,
-                       created: (LocalDate) -> Unit = {}, close: () -> Unit) {
-    var title by remember { mutableStateOf(task.title) }
-    var date by remember { mutableStateOf(task.date) }
-    val create = task.id.isEmpty()
+private fun TaskEditor(session: JournalSession, today: LocalDate, close: () -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf(today) }
     val context = LocalContext.current
-    val zone = ZoneId.systemDefault()
-    var deadline by remember { mutableStateOf(task.deadline?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDateTime() }) }
+    var deadline by remember { mutableStateOf<LocalDateTime?>(null) }
     val focus = remember { FocusRequester() }
     val valid = title.isNotBlank() && !session.writing
     fun save() {
         if (!valid) return
-        val due = deadline?.atZone(zone)?.toInstant()?.toEpochMilli()
+        val due = deadline
         val plan = date
         val text = title
-        session.write({ if (create) add(text, plan, deadline = due) else rename(task, text, due) }) {
-            if (create) created(plan)
-            close()
-        }
+        session.write({
+            val folders = taskDocs().filter { it.isFolder && !it.inBin }
+            val item = quickTask(text, folders, today=today)
+            if (item.itemTitle.isBlank()) item.put("title",text.trim())
+            if (plan != today) item.put("date",plan.toString())
+            if (due != null) item.put("deadline",due.toString())
+            saveDocs(listOf(item))
+        }) { close() }
     }
     fun chooseDay(initial: LocalDate, pick: (LocalDate) -> Unit) {
         DatePickerDialog(context, { _, year, month, day -> pick(LocalDate.of(year, month + 1, day)) },
@@ -210,8 +229,8 @@ private fun TaskEditor(session: JournalSession, task: LocalTask, today: LocalDat
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (create) "新增待办" else "编辑待办", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text(if (session.owner == GUEST) "仅本次体验保留" else "仅存本机", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                Text("新增待办", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                if (session.owner == GUEST) Text("仅本次体验保留", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
             TextField(title, { title = it.take(100) }, Modifier.fillMaxWidth().focusRequester(focus)
                 .semantics { contentDescription = "待办内容" },
@@ -224,8 +243,7 @@ private fun TaskEditor(session: JournalSession, task: LocalTask, today: LocalDat
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("计划日期", Modifier.weight(1f))
                 val label = if (date == today) "今天" else date.toString()
-                if (create) TextButton({ chooseDay(date) { date = it } }) { Text(label) }
-                else Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton({ chooseDay(date) { date = it } }) { Text(label) }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {
@@ -244,78 +262,13 @@ private fun TaskEditor(session: JournalSession, task: LocalTask, today: LocalDat
                 }
             }
             Button(::save, Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(), enabled = valid) {
-                Text(if (!create) "保存" else if (date == today) "添加到今天" else "添加待办")
-            }
-            if (!create) TextButton({ session.write({ trashTask(task, true) }) { close() } },
-                Modifier.align(Alignment.CenterHorizontally), enabled = !session.writing) {
-                Text("移入回收站", color = MaterialTheme.colorScheme.error)
+                Text("添加待办")
             }
         }
     }
 }
 
 @Composable
-internal fun TaskScreen(session: JournalSession, close: () -> Unit) {
-    BackHandler { close() }
-    val day = localToday()
-    val tabs = listOf("今天", "未来", "已完成", "回收站")
-    var tab by rememberSaveable { mutableStateOf(tabs.first()) }
-    var editing by remember { mutableStateOf<LocalTask?>(null) }
-    var rows by remember(tab, day) { mutableStateOf<List<LocalTask>?>(null) }
-    LaunchedEffect(tab, day, session.version) {
-        session.attempt { rows = session.read {
-            when (tab) {
-                "今天" -> today(day)
-                "未来" -> upcoming(day)
-                "已完成" -> finishedTasks()
-                else -> { purge(); removedTasks() }
-            }
-        } }
-    }
-    val c = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxSize(), color = c.background) {
-        Column(Modifier.safeDrawingPadding()) {
-            MintTopBar("待办清单", close) {
-                AddTaskButton { editing = LocalTask("", "", if (tab == "未来") day.plusDays(1) else day) }
-            }
-            Box(Modifier.padding(horizontal = 16.dp)) { StudySegments(tabs, tab) { tab = it } }
-            key(tab) {
-                LazyColumn(Modifier.fillMaxSize().mintEnter(tab), contentPadding = PaddingValues(16.dp)) {
-                    if (tab == "回收站") item { Text("删除后保留 30 天", color = c.onSurfaceVariant, fontSize = 13.sp) }
-                    if (rows?.isEmpty() == true) item {
-                        Text("暂无待办", Modifier.padding(vertical = 24.dp), color = c.onSurfaceVariant)
-                    }
-                    rows.orEmpty().groupBy { task ->
-                        when (tab) {
-                            "已完成" -> Instant.ofEpochMilli(task.finished!!).atZone(ZoneId.systemDefault()).toLocalDate()
-                            else -> task.date
-                        }
-                    }.forEach { (date, tasks) ->
-                        item(key = "day-$date") {
-                            val label = when {
-                                date == day -> "今天"
-                                date == day.plusDays(1) -> "明天"
-                                date.year == day.year -> "${date.monthValue} 月 ${date.dayOfMonth} 日"
-                                else -> date.toString()
-                            }
-                            Text(label + if (date < day && tab == "今天") " · 未完成" else "",
-                                Modifier.padding(start = 4.dp, top = 12.dp, bottom = 8.dp), fontWeight = FontWeight.Bold)
-                        }
-                        itemsIndexed(tasks, key = { _, task -> task.id }) { i, task ->
-                            val top = if (i == 0) 19.dp else 0.dp
-                            val bottom = if (i == tasks.lastIndex) 19.dp else 0.dp
-                            Column(Modifier.animateItem().background(c.surface, RoundedCornerShape(top, top, bottom, bottom))
-                                .padding(horizontal = 16.dp, vertical = 3.dp)) {
-                                if (i > 0) TaskDivider()
-                                TaskRow(session, task, day, archived = tab == "回收站") { editing = task }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    editing?.let { task ->
-        TaskEditor(session, task, day, created = { tab = if (it > day) "未来" else "今天" }) { editing = null }
-    }
+internal fun TaskScreen(session: JournalSession, model: CampusModel?, close: () -> Unit) {
+    key(session) { TaskWorkspace(session, model, close) }
 }

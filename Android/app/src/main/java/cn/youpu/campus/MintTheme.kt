@@ -30,38 +30,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.youpu.campus.R.drawable as Art
 
-internal val MintAccent = Color(0xFF20B894)
+internal val MintAccent = Color(0xFF85CED1)
 
 private val mintLight = lightColorScheme(
-    primary = Color(0xFF08765F), onPrimary = Color.White,
-    primaryContainer = Color(0xFFDEF6EF), onPrimaryContainer = Color(0xFF075641),
-    secondary = Color(0xFF33675C), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE2F1ED), onSecondaryContainer = Color(0xFF15483C),
+    primary = Color(0xFF005E70), onPrimary = Color.White,
+    primaryContainer = Color(0xFFD9F4F5), onPrimaryContainer = Color(0xFF06485B),
+    secondary = Color(0xFF34656C), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE1F2F4), onSecondaryContainer = Color(0xFF153E47),
     tertiary = Color(0xFF994310), tertiaryContainer = Color(0xFFFFE9D7), onTertiaryContainer = Color(0xFF773600),
-    background = Color(0xFFF5F5F7), onBackground = Color(0xFF1D1D1F),
-    surface = Color.White, onSurface = Color(0xFF1D1D1F),
-    surfaceVariant = Color(0xFFECECF0), onSurfaceVariant = Color(0xFF68686D),
+    background = Color(0xFFF2FAFB), onBackground = Color(0xFF0E2731),
+    surface = Color.White, onSurface = Color(0xFF0E2731),
+    surfaceVariant = Color(0xFFE5F3F5), onSurfaceVariant = Color(0xFF506D75),
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
-    surfaceContainer = Color(0xFFF5F5F7), surfaceContainerHigh = Color.White,
-    surfaceContainerHighest = Color(0xFFECECF0), surfaceTint = Color.Transparent,
-    outline = Color(0xFF77797D), outlineVariant = Color(0xFFE1E3E5),
-    inverseSurface = Color(0xFF242426), inverseOnSurface = Color.White, inversePrimary = Color(0xFF75E1C6)
+    surfaceContainer = Color(0xFFF2FAFB), surfaceContainerHigh = Color.White,
+    surfaceContainerHighest = Color(0xFFE5F3F5), surfaceTint = Color.Transparent,
+    outline = Color(0xFF708991), outlineVariant = Color(0xFFD7E8EA),
+    inverseSurface = Color(0xFF19333C), inverseOnSurface = Color.White, inversePrimary = Color(0xFF85CED1)
 )
 
 private val mintDark = darkColorScheme(
-    primary = Color(0xFF68E2C4), onPrimary = Color(0xFF00382A),
-    primaryContainer = Color(0xFF173E36), onPrimaryContainer = Color(0xFFA4F1DC),
-    secondary = Color(0xFF91D8C7), onSecondary = Color(0xFF03392F),
-    secondaryContainer = Color(0xFF233D37), onSecondaryContainer = Color(0xFFBAECDD),
+    primary = Color(0xFF85CED1), onPrimary = Color(0xFF002F38),
+    primaryContainer = Color(0xFF164650), onPrimaryContainer = Color(0xFFB7F3F5),
+    secondary = Color(0xFF92D5DA), onSecondary = Color(0xFF07373D),
+    secondaryContainer = Color(0xFF23434B), onSecondaryContainer = Color(0xFFBAE9ED),
     tertiary = Color(0xFFFFAB6B), tertiaryContainer = Color(0xFF4D2E1B), onTertiaryContainer = Color(0xFFFFD9BA),
-    background = Color(0xFF101113), onBackground = Color(0xFFF7F7FA),
-    surface = Color(0xFF1C1C1E), onSurface = Color(0xFFF7F7FA),
-    surfaceVariant = Color(0xFF2B2B2F), onSurfaceVariant = Color(0xFFB1B1B9),
-    surfaceContainerLowest = Color(0xFF101113), surfaceContainerLow = Color(0xFF1C1C1E),
-    surfaceContainer = Color(0xFF202124), surfaceContainerHigh = Color(0xFF27282B),
-    surfaceContainerHighest = Color(0xFF343539), surfaceTint = Color.Transparent,
-    outline = Color(0xFF919399), outlineVariant = Color(0xFF38393B),
-    inverseSurface = Color(0xFFF7F7FA), inverseOnSurface = Color(0xFF101113), inversePrimary = Color(0xFF08765F)
+    background = Color(0xFF12262E), onBackground = Color(0xFFE6F4F5),
+    surface = Color(0xFF19333C), onSurface = Color(0xFFE6F4F5),
+    surfaceVariant = Color(0xFF27434C), onSurfaceVariant = Color(0xFFACC7CC),
+    surfaceContainerLowest = Color(0xFF12262E), surfaceContainerLow = Color(0xFF19333C),
+    surfaceContainer = Color(0xFF203A42), surfaceContainerHigh = Color(0xFF244049),
+    surfaceContainerHighest = Color(0xFF32515A), surfaceTint = Color.Transparent,
+    outline = Color(0xFF91AEB4), outlineVariant = Color(0xFF38545B),
+    inverseSurface = Color(0xFFE6F4F5), inverseOnSurface = Color(0xFF12262E), inversePrimary = Color(0xFF005E70)
 )
 
 @Composable

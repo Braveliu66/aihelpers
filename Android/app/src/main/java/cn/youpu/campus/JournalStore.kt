@@ -42,7 +42,7 @@ private fun decodeEntry(text: String): Entry = with(JSONObject(text)) {
 
 // 每个身份独立文件和密钥。访客及预览只用内存库。
 internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHelper(
-    context, if (owner == GUEST) null else "journal-$owner.db", null, 3
+    context, if (owner == GUEST) null else "journal-$owner.db", null, 4
 ) {
     private val key by lazy {
         val alias = "youpu.journal.$owner.v1"
@@ -55,21 +55,25 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         }
     }
 
-    private fun seal(id: String, value: String): ByteArray {
-        if (owner == GUEST) return value.toByteArray()
+    private fun seal(id: String, value: String) = sealBytes(id,value.toByteArray())
+
+    internal fun sealBytes(id: String, value: ByteArray): ByteArray {
+        if (owner == GUEST) return value
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         check(cipher.iv.size == 12)
         cipher.updateAAD(id.toByteArray())
-        return cipher.iv + cipher.doFinal(value.toByteArray())
+        return cipher.iv + cipher.doFinal(value)
     }
 
-    private fun open(id: String, bytes: ByteArray): String {
-        if (owner == GUEST) return bytes.decodeToString()
+    private fun open(id: String, bytes: ByteArray) = openBytes(id,bytes).decodeToString()
+
+    internal fun openBytes(id: String, bytes: ByteArray): ByteArray {
+        if (owner == GUEST) return bytes
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
         cipher.updateAAD(id.toByteArray())
-        return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
+        return cipher.doFinal(bytes, 12, bytes.size - 12)
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -83,10 +87,12 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         db.execSQL("CREATE TABLE permission(id INTEGER PRIMARY KEY,focus INTEGER,tasks INTEGER)")
         db.execSQL("INSERT INTO permission VALUES(1,0,0)")
         createPlans(db)
+        createTaskData(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createPlans(db)
         if (oldVersion < 3) db.execSQL("ALTER TABLE task ADD COLUMN deadline INTEGER")
+        if (oldVersion < 4) createTaskData(db)
     }
 
     private fun createPlans(db: SQLiteDatabase) {
@@ -97,11 +103,13 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
     }
     private val sql get() = writableDatabase
 
-    fun purge() {
+    fun purge() = atomic {
         val cutoff = System.currentTimeMillis() - 30 * 86400000L
-        for (table in listOf("entry","task")) sql.delete(table, "removed<=?", arrayOf(cutoff.toString()))
+        sql.delete("entry", "removed<=?", arrayOf(cutoff.toString()))
+        purgeTasks(cutoff)
         sql.delete("goal_task","task NOT IN (SELECT id FROM task)",null)
         sql.delete("plan","applied<=?",arrayOf(cutoff.toString()))
+        Unit
     }
 
     fun permissions() = sql.rawQuery("SELECT focus,tasks FROM permission", null).use {
@@ -181,23 +189,18 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         }
 
     fun today(day: LocalDate, limit: Int = -1) = tasks(
-        "removed IS NULL AND (day=? OR (day<? AND finished IS NULL)) ORDER BY finished IS NOT NULL,day,rowid LIMIT ?",
+        "removed IS NULL AND inactive=0 AND (day=? OR (day<? AND finished IS NULL)) ORDER BY finished IS NOT NULL,day,rowid LIMIT ?",
         day.toString(),day.toString(),limit.toString())
 
-    fun pendingCount(day: LocalDate) = sql.rawQuery(
-        "SELECT COUNT(*) FROM task WHERE removed IS NULL AND finished IS NULL AND day<=?",
-        arrayOf(day.toString())).use { it.moveToFirst(); it.getInt(0) }
-
     fun pendingOn(days: List<LocalDate>) = tasks(
-        "removed IS NULL AND finished IS NULL AND day IN (${days.joinToString { "?" }}) ORDER BY day,rowid",
+        "removed IS NULL AND inactive=0 AND finished IS NULL AND day IN (${days.joinToString { "?" }}) ORDER BY day,rowid",
         *days.map(LocalDate::toString).toTypedArray())
 
-    fun deadlines() = tasks("removed IS NULL AND finished IS NULL AND deadline IS NOT NULL")
+    fun deadlines() = tasks("removed IS NULL AND inactive=0 AND finished IS NULL AND deadline IS NOT NULL")
 
     fun finishedTasks() = tasks("removed IS NULL AND finished IS NOT NULL ORDER BY finished DESC")
 
-    fun upcoming(day: LocalDate) = tasks("removed IS NULL AND day>? ORDER BY day,rowid",day.toString())
-    fun removedTasks() = tasks("removed IS NOT NULL ORDER BY removed DESC")
+    fun upcoming(day: LocalDate) = tasks("removed IS NULL AND inactive=0 AND day>? ORDER BY day,rowid",day.toString())
     // 关联状态不读取待办正文，即使之后改名也不把新标题带回复盘。
     fun linked(day: LocalDate) = sql.rawQuery(
         "SELECT removed IS NULL FROM task WHERE origin=?",arrayOf(day.toString())).use {
@@ -205,9 +208,21 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
     }
 
     private fun midnight(day: LocalDate) = day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli().toString()
-    private val byFinish = "removed IS NULL AND finished>=? AND finished<?"
-    fun completed(day: LocalDate) = tasks("$byFinish ORDER BY finished",midnight(day),midnight(day.plusDays(1)))
-    fun count(day: LocalDate) = sql.rawQuery("SELECT COUNT(*) FROM task WHERE $byFinish",
+    private val byFinish = "w.finished>=? AND w.finished<?"
+    fun completed(day: LocalDate) = sql.rawQuery(
+        """SELECT w.id,t.title,w.day,w.finished,w.deadline,t.finished FROM task_work w
+           JOIN task t ON w.id=t.id WHERE $byFinish ORDER BY w.finished""",
+        arrayOf(midnight(day),midnight(day.plusDays(1)))).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val at = c.getLong(3)
+                add(LocalTask(if (at == c.getLong(5)) id else "$id:$at",open(id,c.getBlob(1)),
+                    LocalDate.parse(c.getString(2)),at,if (c.isNull(4)) null else c.getLong(4)))
+            }
+        }
+    }
+    fun count(day: LocalDate) = sql.rawQuery("SELECT COUNT(*) FROM task_work w WHERE $byFinish",
         arrayOf(midnight(day),midnight(day.plusDays(1)))).use { it.moveToFirst(); it.getInt(0) }
 
     fun add(title: String, date: LocalDate, origin: LocalDate? = null, deadline: Long? = null) {
@@ -234,20 +249,23 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         }
     }
 
-    fun undoAssistant(task: LocalTask) {
+    // 两种创建入口仅写入 task 和目标关联。其后通过详情、附件或同步保存的扩展内容
+    // 不在原始回执中，不能凭标题和日期相同就连同新内容一起移入回收站。
+    private fun hasTaskEdits(id: String) = sql.rawQuery(
+        "SELECT 1 FROM task_extra WHERE id=?",arrayOf(id)).use { it.moveToFirst() }
+
+    fun undoAssistant(task: LocalTask) = atomic {
         val current = tasks("id=? AND removed IS NULL AND origin LIKE 'assistant:%'", task.id).singleOrNull()
-        if (current != task) throw JournalConflict()
+        if (current != task || hasTaskEdits(task.id) || links(task.id).isNotEmpty()) throw JournalConflict()
         trashTask(task, true)
     }
 
-    fun rename(task: LocalTask, title: String, deadline: Long? = task.deadline) {
-        require(title.isNotBlank())
-        sql.execSQL("UPDATE task SET title=?,deadline=? WHERE id=? AND removed IS NULL",arrayOf(seal(task.id,title.trim()),deadline,task.id))
-    }
-
-    fun checkTask(task: LocalTask, done: Boolean) {
-        val finished = task.mark(done,System.currentTimeMillis()).finished
-        sql.execSQL("UPDATE task SET finished=? WHERE id=? AND removed IS NULL",arrayOf<Any?>(finished,task.id))
+    fun checkTask(task: LocalTask, done: Boolean) = atomic {
+        val all = taskDocs()
+        val doc = all.firstOrNull { it.getString("id") == task.id } ?: throw JournalConflict()
+        if (doc.optBoolean("done") == done) return@atomic
+        if (task != currentTask(task.id) || done && taskWait(doc,all).isNotEmpty()) throw JournalConflict()
+        saveDocs(listOf(if (done) taskFinish(doc) else taskUndo(doc)))
     }
 
     fun trashTask(task: LocalTask, removed: Boolean) {
@@ -259,7 +277,7 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         }
     }
 
-    private fun <T> atomic(block: () -> T): T {
+    internal fun <T> atomic(block: () -> T): T {
         val db = sql
         db.beginTransaction()
         try {
@@ -286,7 +304,7 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
     }
 
     fun goalTasks(goalId: String) = tasks(
-        "removed IS NULL AND id IN (SELECT task FROM goal_task WHERE goal=?) ORDER BY day,rowid",goalId)
+        "removed IS NULL AND inactive=0 AND id IN (SELECT task FROM goal_task WHERE goal=?) ORDER BY day,rowid",goalId)
 
     fun linkTask(goal: AgentGoal, item: LocalTask, linked: Boolean) = atomic {
         if (goal !in agentGoals() || currentTask(item.id) != item) throw JournalConflict()
@@ -342,7 +360,8 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
         if (receipt !in planReceipts()) throw JournalConflict()
         for (change in receipt.changes) {
             val id = change.after.id
-            if (!change.matches(currentTask(id),links(id))) throw JournalConflict()
+            if (!change.matches(currentTask(id),links(id)) || (change.before == null && hasTaskEdits(id)))
+                throw JournalConflict()
             if (change.before == null) trashTask(change.after,true) else updateTask(change.before)
             for (goal in change.links - change.oldLinks)
                 sql.delete("goal_task","goal=? AND task=?",arrayOf(goal,id))
