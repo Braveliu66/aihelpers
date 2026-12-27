@@ -175,6 +175,7 @@ internal suspend fun chatWithTools(
     request: suspend (JSONObject) -> ModelReply,
     prepare: suspend (List<CampusQuery>) -> Unit = {},
     fastSources: Set<CampusSource> = emptySet(),
+    review: (suspend (String) -> Unit)? = null,
     lookup: suspend (CampusQuery) -> CampusAnswer
 ): ChatResult {
     val messages = body.getJSONArray("messages")
@@ -193,6 +194,9 @@ internal suspend fun chatWithTools(
         if (fresh.isNotEmpty()) {
             prepare(fresh)
             val answers = coroutineScope { fresh.map { q -> async { lookup(q) } }.awaitAll() }
+            review?.invoke(fresh.zip(answers).joinToString("\n\n") { (q,answer) ->
+                q.source.label + " · " + answer.heading + answer.rows.joinToString("") { "\n${it.title}\n${it.details}" }
+            })
             fresh.zip(answers).forEach { (q,answer) ->
                 facts[q] = answer
                 details.add(q.source.label + " · " + answer.heading)

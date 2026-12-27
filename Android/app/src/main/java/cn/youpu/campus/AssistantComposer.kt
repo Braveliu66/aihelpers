@@ -73,7 +73,8 @@ private fun ContextMeter(s: AssistantSession, config: AssistantConfig, settings:
 
 @Composable
 internal fun ChatComposer(s: AssistantSession, busy: Boolean, web: Boolean, attached: Boolean,
-    toggleWeb: () -> Unit, settings: () -> Unit, send: () -> Unit) {
+    toggleWeb: () -> Unit, settings: () -> Unit, send: () -> Unit, advice: AdviceChat? = null) {
+    val input = advice?.input ?: s.input
     val colors = MaterialTheme.colorScheme
     val config = s.config
     var menu by remember { mutableStateOf(false) }
@@ -93,9 +94,9 @@ internal fun ChatComposer(s: AssistantSession, busy: Boolean, web: Boolean, atta
                         Glyph(R.drawable.mint_settings,"模型与对话选项",colors.onSurfaceVariant,21)
                     }
                     DropdownMenu(menu,{ menu = false }) {
-                        if (narrow && config != null) ContextMeter(s,config,settings)
+                        if (advice == null && narrow && config != null) ContextMeter(s,config,settings)
                         DropdownMenuItem(text = { Text("模型与 API") },onClick = { menu = false; settings() })
-                        DropdownMenuItem(text = { Text("新建独立对话") },onClick = { menu = false; s.select(ChatThread(true)) })
+                        if (advice == null) DropdownMenuItem(text = { Text("新建独立对话") },onClick = { menu = false; s.select(ChatThread(true)) })
                         if (config?.deepSeek == true) {
                             HorizontalDivider()
                             Thinking.entries.forEach { value ->
@@ -107,23 +108,23 @@ internal fun ChatComposer(s: AssistantSession, busy: Boolean, web: Boolean, atta
                         }
                     }
                 }
-                BasicTextField(s.input,{ s.input = it },Modifier.weight(1f).padding(vertical = 9.dp,horizontal = 3.dp),
+                BasicTextField(input,{ if (advice == null) s.input = it else advice.input = it },Modifier.weight(1f).padding(vertical = 9.dp,horizontal = 3.dp),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),maxLines = 5,enabled = !busy,
                     decorationBox = { inner ->
                         Box {
-                            if (s.input.isEmpty()) Text(if (web) "输入公开查询条件" else "发消息给奶蛙",
+                            if (input.isEmpty()) Text(if (advice != null) "继续追问…" else if (web) "输入公开查询条件" else "发消息给奶蛙",
                                 color = colors.onSurfaceVariant,maxLines = 1)
                             inner()
                         }
                     })
-                if (!narrow && config != null && s.pending.isEmpty()) ContextMeter(s,config,settings)
+                if (advice == null && !narrow && config != null && s.pending.isEmpty()) ContextMeter(s,config,settings)
                 if (s.pending.isNotEmpty()) {
                     FilledIconButton(s::stop,Modifier.mintPress().semantics { contentDescription = "停止生成" },
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.onSurface)) {
                         Box(Modifier.size(14.dp).background(colors.surface,RoundedCornerShape(3.dp)))
                     }
-                } else FilledIconButton(send,Modifier.mintPress(),enabled = !busy && s.input.isNotBlank(),
+                } else FilledIconButton(send,Modifier.mintPress(),enabled = !busy && input.isNotBlank(),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary)) {
                     Glyph(R.drawable.mint_send,"发送",LocalContentColor.current,20)
                 }

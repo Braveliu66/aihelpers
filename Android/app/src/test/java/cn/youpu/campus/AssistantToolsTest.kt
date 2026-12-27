@@ -14,6 +14,33 @@ class AssistantToolsTest {
     private val grade = ModelCall("id1","get_grades","""{"course":"数学"}""")
     private val result = ModelReply(Answer("高等数学（一）86 分"),emptyList())
 
+    @Test fun reviewFreshDataBeforeAnyToolResultIsSent() = runBlocking {
+        var calls = 0
+        val seen = mutableListOf<String>()
+        chatWithTools(body(question),question,day,null,{
+            if (++calls == 1) ModelReply(Answer(""),listOf(grade))
+            else {
+                assertTrue(seen.single().contains("数学 86"))
+                assertFalse(seen.single().contains("private-id"))
+                result
+            }
+        },review = { seen.add(it) }) {
+            CampusAnswer("本学期",listOf(CampusItem("数学 86",watchId = "private-id")))
+        }
+        assertEquals(2,calls)
+    }
+
+    @Test fun refusingPreloadedFactsStopsBeforeRequest() = runBlocking {
+        var sent = false
+        try {
+            chatWithTools(body(question),question,day,null,{ sent = true; result },
+                fastSources = setOf(CampusSource.GRADES),review = { throw ModelError("取消") }) {
+                CampusAnswer("成绩")
+            }
+            fail()
+        } catch (_: ModelError) { assertFalse(sent) }
+    }
+
     @Test fun legacyLocalGrantsNeverEnableExternalSharing() {
         val prefs = JSONObject("""{"allowed":["GRADES","TASKS"]}""")
         assertTrue(CampusSource.GRADES in savedSources(prefs,"allowed"))

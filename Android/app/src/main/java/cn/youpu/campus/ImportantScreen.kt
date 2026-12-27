@@ -89,12 +89,12 @@ internal fun ImportantUndo(view: ImportantView) {
 }
 
 @Composable
-internal fun ImportantPanel(view: ImportantView, all: Boolean, open: (String)->Unit, compact: Boolean = false) {
+internal fun ImportantPanel(view: ImportantView, all: Boolean, open: (String)->Unit, compact: Boolean = false, hero: Boolean = false) {
     val c = MaterialTheme.colorScheme
     var archive by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<String?>(null) }
     val rows = if (archive) view.items.filter { it.key in view.hidden } else view.active
-    Column(Modifier.fillMaxWidth().background(c.surface,RoundedCornerShape(20.dp)).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().then(if (hero) Modifier else Modifier.background(c.surface,RoundedCornerShape(20.dp))).padding(12.dp)) {
         if (all) Row {
             FilterChip(!archive,{ archive = false },{ Text("待查看 ${view.active.size}") })
             Spacer(Modifier.width(8.dp))
