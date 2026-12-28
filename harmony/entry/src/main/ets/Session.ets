@@ -52,6 +52,7 @@ export class Session implements LocalStore {
   nav: NavPathStack = new NavPathStack()
   layout: string[] = cards.slice()
   small: string[] = []
+  manualHome:boolean = false
   links: string[] = []
   weekNumber: number = 0
   homeRevision: number = 0
@@ -143,6 +144,7 @@ export class Session implements LocalStore {
     if (!this.demo && !this.saveLocal('home.layout',JSON.stringify(plan))) return false
     const added = plan.order.some((k:string) => !this.layout.includes(k) &&
       ['今日课程','重要事情','奶蛙','AI 日报','考试倒计时'].includes(k))
+    this.manualHome = true
     this.layout = plan.order
     this.small = plan.small
     this.links = plan.links
@@ -157,6 +159,7 @@ export class Session implements LocalStore {
       const raw = this.readLocal('home.layout')
       if (raw) {
         const plan = decodeLayout(raw,this.homeLinks())
+        this.manualHome = true
         this.layout = plan.order
         this.small = plan.small
         this.links = plan.links
@@ -170,6 +173,7 @@ export class Session implements LocalStore {
         // 0.0.7 的全机偏好只含卡片名称。首次保存后按当前账号独立读取。
         this.layout = (this.prefs.getSync('layout', this.layout) as string[]).filter((v: string) => cards.includes(v))
         this.small = this.prefs.getSync('small', []) as string[]
+        this.manualHome = this.small.length > 0
       }
       this.motion = this.prefs.getSync('motion',true) === true
       this.switches = this.prefs.getSync('feedback', true) ? ['触觉反馈'] : []
@@ -364,6 +368,7 @@ export class Session implements LocalStore {
     this.taskEpoch++
     this.failedReads.clear()
     this.layout = cards.slice()
+    this.manualHome = false
     this.small = []
     this.links = []
     this.identityRevision++

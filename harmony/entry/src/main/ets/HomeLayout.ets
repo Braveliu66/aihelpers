@@ -135,3 +135,43 @@ export function hiddenKeys(keys:string[],id:string,hide:boolean):string[] {
   const rest = keys.filter((k:string) => k !== id)
   return hide ? rest.concat([id]) : rest
 }
+export function homeRowsForDay(order:string[],small:string[],split:boolean,empty:boolean,count:number,advice:boolean,manual:boolean):string[][] {
+  const plan = dayOff(order,small,count,advice)
+  // 无课日可以换首卡，但用户指定过的宽度始终跟随原卡。
+  return displayRows(plan.order,manual ? small : plan.small,split,empty && !manual)
+}
+
+export type DropZone = 'move' | 'left' | 'right' | 'before' | 'after'
+
+export function homeDropZone(box:CardRect,x:number,y:number,split:boolean):DropZone {
+  if (y < box.y+box.h*0.22) return 'before'
+  if (y > box.y+box.h*0.78) return 'after'
+  if (split && x < box.x+box.w/3) return 'left'
+  if (split && x > box.x+box.w*2/3) return 'right'
+  return 'move'
+}
+
+export interface Placement { order:string[]; small:string[] }
+
+export function placeHome(order:string[],small:string[],from:string,to:string,zone:DropZone):Placement {
+  const detach = zone === 'before' || zone === 'after'
+  if (!order.includes(from) || !order.includes(to) || (from === to && (!detach || !small.includes(from)))) {
+    return {order:order,small:small}
+  }
+  if (zone === 'move') return {order:dropHome(order,small,from,to),small:small}
+  const pair = zone === 'left' || zone === 'right'
+  const rows = displayRows(order,small,true,false)
+  const next:string[][] = []
+  for (const row of rows) {
+    const rest = row.filter((k:string) => k !== from && (!pair || k !== to))
+    if (row.includes(to)) {
+      if (pair) {
+        next.push(zone === 'left' ? [from,to] : [to,from])
+      } else if (zone === 'before') next.push([from])
+    }
+    if (rest.length) next.push(rest)
+    if (row.includes(to) && zone === 'after') next.push([from])
+  }
+  // 直接放置时锁定新组合。被拆开的旧搭档回到整行，避免抢走刚放下的卡片。
+  return {order:flattenHome(next),small:flattenHome(next.filter((r:string[]) => r.length === 2))}
+}

@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "cn.youpu.wenxiaodong",
     "vendor": "youpu",
-    "versionCode": 11,
-    "versionName": "0.0.8",
+    "versionCode": 12,
+    "versionName": "0.0.9",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

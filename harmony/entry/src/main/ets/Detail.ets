@@ -216,14 +216,14 @@ export struct Detail {
 
   @Builder
   editor() {
-    Text(this.page === '首页卡片' ? '拖动调整顺序，或点箭头移动。半宽卡片会自动配对，也可以在首页长按编辑。' : '最多置顶 4 个常用功能，可全部移除。').hint()
+    Text(this.page === '首页卡片' ? '点击半幅可并排显示两张卡片。落单时自动铺满整行，也可以在首页长按拖动配对。' : '最多置顶 4 个常用功能，可全部移除。').hint()
     List({ space: 6 }) {
       ForEach(this.ordered, (name: string) => {
         ListItem() {
           Row({ space: 5 }) {
             Text(this.page === '首页卡片' ? homeName(name) : name).fontColor($r('app.color.ink')).fontSize(15).layoutWeight(1)
             if (this.page === '首页卡片') {
-              this.chip(() => this.compact.includes(name) ? '放大' : '缩小', () => this.compact = toggle(this.compact, name))
+              this.chip(() => this.compact.includes(name) ? '改横幅' : '改半幅', () => this.compact = toggle(this.compact, name))
             }
             if (this.ordered.indexOf(name) > 0) {
               this.chip('↑', () => this.reorder(this.ordered.indexOf(name), this.ordered.indexOf(name) - 1))
