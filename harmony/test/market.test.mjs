@@ -5,7 +5,7 @@ import { stripTypeScriptTypes } from 'node:module'
 
 const source = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/MarketData.ets', import.meta.url), 'utf8'))
 const { MarketFilter, cents, marketPrice, marketTime, marketGroups, marketHeading, readMarket, marketScope, readGoods,
-  marketFavorite, pendingPage } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+  marketFavorite, pendingPage, TradeActions, tradeHistory, contactThread } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const id = n => '00000000-0000-0000-0000-' + String(n).padStart(12, '0')
 const now = Date.parse('2026-12-31T16:02:03Z')
 const me = { id: id(1), name: '测试', school: '甲校', label: '本校学生', student: true }
@@ -18,7 +18,7 @@ function session() {
   return {
     account: {}, calls: [], local: {},
     readLocal(k) { return this.local[k] || '' },
-    saveLocal(k, value) { this.local[k] = value; return true },
+    saveLocal(k, value, k2, value2) { this.local[k] = value; if (k2) this.local[k2] = value2; return true },
     async api(path, method = 'GET', body = '') {
       this.calls.push([path, method, body])
       if (path === 'market/inbox') return JSON.stringify({ me, threads: [thread], schoolsReady: true, relations: [] })
@@ -122,11 +122,11 @@ test('a late first-visit response cannot consent for a newly active account', as
   assert.deepEqual(s.calls, [['market/inbox', 'GET', '']])
 })
 
-test('the only market action in this client is the explicit favorite or unfavorite request', async () => {
+test('market writes including favorite share one transport outside the UI', async () => {
   const s = session()
   await marketFavorite(s, book.id, false)
   assert.deepEqual(JSON.parse(s.calls[0][2]), { op: 'favorite', item: book.id, favorite: false })
-  for (const file of ['Market', 'MarketInbox']) {
+  for (const file of ['Market', 'MarketInbox', 'MarketComposer']) {
     const ui = readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
     assert.doesNotMatch(ui, /\.api\(|market\/action|\.saveLocal\(/)
   }
@@ -164,4 +164,146 @@ test('closing a preview or switching users during revalidation stops the message
   }
   await assert.rejects(pendingPage(s, thread, ''))
   assert.deepEqual(s.calls.map(call => call[0]), ['market/inbox', 'market/inbox'])
+})
+
+function channel(row = thread) {
+  const s = session()
+  s.post = []
+  s.row = row
+  s.reply = { ok: true, thread: thread.id, id: id(66), at: now }
+  s.api = async (path, method, body) => {
+    if (path === 'market/inbox') return JSON.stringify({ me, threads: [s.row], relations: [] })
+    assert.equal(path, 'market/action')
+    assert.equal(method, 'POST')
+    s.post.push(JSON.parse(body))
+    if (s.fail) throw new Error('network')
+    return JSON.stringify(s.reply)
+  }
+  return s
+}
+
+test('seller contact checks reservations and identity, handles existing thread without inventing a sent message', async () => {
+  const s = channel()
+  const a = new TradeActions(s, me.id)
+  assert.equal(contactThread([thread], book), undefined)
+  const buying = { ...thread, selling: false }
+  assert.equal(contactThread([buying], book), buying)
+  await assert.rejects(a.send('hi', id(10), undefined, { ...book, reserved: true }))
+  await assert.rejects(a.send('hi', id(10), undefined, { ...book, seller: me }))
+  s.reply = { ok: true, thread: thread.id }
+  const result = await a.send(' hi ', id(10), undefined, book)
+  assert.equal(result.id, undefined)
+  assert.deepEqual(s.post, [{ op: 'ask', item: book.id, text: 'hi', clientId: id(10) }])
+  assert.deepEqual(tradeHistory(s, me.id, thread.id), [])
+})
+
+test('a confirmed message is saved once, retry survives reopening and uses original id and body', async () => {
+  const s = channel()
+  const a = new TradeActions(s, me.id)
+  s.fail = true
+  await assert.rejects(a.send(' hello ', id(10), thread))
+  assert.deepEqual(s.post, [{ op: 'send', thread: thread.id, text: 'hello', clientId: id(10) }])
+  const b = new TradeActions(s, me.id)
+  assert.equal(b.draft(thread.id), 'hello')
+  await assert.rejects(b.send('changed', id(11), thread))
+  s.fail = false
+  await b.send('hello', id(12), thread)
+  assert.deepEqual(s.post, [s.post[0], s.post[0]])
+  assert.equal(b.draft(thread.id), '')
+  assert.equal(tradeHistory(s, me.id, thread.id)[0].text, 'hello')
+  assert.deepEqual(tradeHistory(s, id(22), thread.id), [])
+})
+
+test('prevent concurrent sends, malformed replies, failed storage, permission and account changes', async () => {
+  const s = channel()
+  const a = new TradeActions(s, me.id)
+  for (const text of ['   ', 'x'.repeat(1001), '\0hi']) await assert.rejects(a.send(text, id(10), thread))
+  for (const patch of [{ mode: 'mute' }, { blocked: true }, { state: 'pending' }, { peer: me }]) {
+    s.row = { ...thread, ...patch }
+    await assert.rejects(a.send('hi', id(10), thread))
+  }
+  s.row = thread
+  const save = s.saveLocal
+  s.saveLocal = () => false
+  await assert.rejects(a.send('hi', id(10), thread))
+  s.saveLocal = save
+  assert.equal(s.post.length, 0)
+  s.reply.thread = id(88)
+  const first = a.send('hi', id(10), thread)
+  await assert.rejects(a.send('hi', id(11), thread))
+  await assert.rejects(first)
+  assert.deepEqual(tradeHistory(s, me.id, thread.id), [])
+  s.account = {}
+  await assert.rejects(a.send('hi', id(10), thread))
+  assert.equal(s.post.length, 1)
+})
+
+test('respond only to visible seller requests, read and finish are explicit with a current cursor', async () => {
+  const pending = { ...thread, state: 'pending' }
+  const s = channel(pending)
+  const a = new TradeActions(s, me.id)
+  await assert.rejects(a.act('accept', { ...pending, selling: false }))
+  await assert.rejects(a.act('ack', pending))
+  await a.act('accept', pending)
+  await a.act('ignore', pending)
+  s.row = thread
+  await assert.rejects(a.act('read', { ...thread, lastId: id(6) }))
+  await a.act('read', thread)
+  await a.act('finish', thread)
+  assert.deepEqual(s.post, [{ op: 'accept', thread: thread.id }, { op: 'ignore', thread: thread.id },
+    { op: 'read', thread: thread.id, lastId: thread.lastId }, { op: 'finish', item: book.id, lastId: thread.lastId }])
+})
+
+test('a photo can only be sent alone to an accepted contact and is recovered from this account', async () => {
+  const s = channel()
+  const a = new TradeActions(s, me.id)
+  const photo = '/9j/AA=='
+  await assert.rejects(a.send('', id(1), undefined, book, photo))
+  await assert.rejects(a.send('caption', id(1), thread, undefined, photo))
+  await a.send('', id(1), thread, undefined, photo)
+  assert.deepEqual(s.post, [{ op: 'send', thread: thread.id, clientId: id(1), photo }])
+  assert.equal(tradeHistory(s, me.id, thread.id)[0].photo, photo)
+})
+
+test('only an explicit receipt archives the displayed page before acknowledgement, even after failed writes', async () => {
+  const s = channel()
+  const a = new TradeActions(s, me.id)
+  const page = [{ id: id(1), thread: thread.id, text: 'hi', at: now },
+    { id: id(2), thread: thread.id, text: '[图片]', photo: '/9j/AA==', at: now + 1 }]
+  await assert.rejects(a.receive(thread, [{ ...page[0], thread: id(22) }]))
+  const save = s.saveLocal
+  s.saveLocal = () => false
+  await assert.rejects(a.receive(thread, page))
+  s.saveLocal = save
+  assert.deepEqual(s.post, [])
+  await a.receive(thread, page)
+  assert.deepEqual(s.post, [{ op: 'ack', ids: [id(1), id(2)] }])
+  assert.equal(tradeHistory(s, me.id, thread.id)[1].photo, page[1].photo)
+})
+
+test('changing account during validation or POST does not write into the new account', async () => {
+  for (const at of ['market/inbox', 'market/action']) {
+    const s = channel()
+    const a = new TradeActions(s, me.id)
+    const api = s.api
+    s.api = async (...args) => {
+      const reply = await api(...args)
+      if (args[0] === at) { s.account = {}; s.local = {} }
+      return reply
+    }
+    await assert.rejects(a.send('original', id(10), thread))
+    assert.equal(s.post.length, at === 'market/inbox' ? 0 : 1)
+    assert.deepEqual(s.local, {})
+  }
+})
+
+test('an old item page cannot contact a seller muted elsewhere or a different account profile', async () => {
+  for (const box of [{ me, relations: [{ peer: seller, mode: 'mute' }], threads: [] },
+    { me: seller, relations: [], threads: [] }, { me, relations: [], threads: [{ ...thread, blocked: true }] }]) {
+    const s = channel()
+    const api = s.api
+    s.api = async (...args) => args[0] === 'market/inbox' ? JSON.stringify(box) : api(...args)
+    await assert.rejects(new TradeActions(s, me.id).send('hi', id(1), undefined, book))
+    assert.equal(s.post.length, 0)
+  }
 })

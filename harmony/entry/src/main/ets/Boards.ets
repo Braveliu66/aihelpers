@@ -1,6 +1,17 @@
 import { Session } from './Session'
 import { RemotePhoto } from './RemotePhoto'
-import { BoardFilter, BoardPost, Comment, boardPage, detailPost, postPath } from './BoardData'
+import { Account } from './Account'
+import { pickJpeg } from './BoardPhoto'
+import { BoardCall, BoardDraft, BoardFilter, BoardPost, Comment, boardPage, detailPost, postPath } from './BoardData'
+
+interface BoardCollege {
+  id: string
+  name: string
+}
+
+interface BoardProfile {
+  colleges: BoardCollege[]
+}
 
 @Extend(Text)
 function boardHint() {
@@ -23,6 +34,13 @@ export struct Boards {
   @State loading: boolean = false
   @State issue: string = ''
   @State expanded: boolean = false
+  @State draft: BoardDraft = new BoardDraft('好物')
+  @State colleges: BoardCollege[] = []
+  @State writing: boolean = false
+  @State mode: string = ''
+  @State target: string = ''
+  @State note: string = ''
+  private owner: Account | undefined = undefined
   private detail: boolean = false
   private experience: boolean = false
   private generation: number = 0
@@ -30,6 +48,7 @@ export struct Boards {
   private applied: string = ''
 
   aboutToAppear(): void {
+    this.owner = this.s.account
     this.detail = this.page === '好物详情' || this.page === '经验详情'
     this.experience = this.page === '经验分享' || this.page === '经验详情'
     this.form = new BoardFilter(this.experience ? '看经验' : '好物')
@@ -37,6 +56,7 @@ export struct Boards {
   }
 
   aboutToDisappear(): void {
+    this.owner = undefined
     this.generation++
   }
 
@@ -57,18 +77,26 @@ export struct Boards {
         this.expanded = false
       }
       const path = append ? this.applied.replace('offset=0', 'offset=' + this.pageOffset) : this.applied
+      const saved = !append ? this.s.cache.preview(path) : ''
+      if (saved) {
+        try {
+          this.items = this.detail ? [detailPost(saved, this.experience, this.param)] :
+            boardPage(saved, this.experience, [], 0).items
+        } catch { this.items = [] }
+      }
       const raw = await this.s.api(path)
       if (owner !== this.s.account || this.generation !== seq || this.s.demo) return
       if (this.detail) {
         this.items = [detailPost(raw, this.experience, this.param)]
       } else {
-        const result = boardPage(raw, this.experience, this.items, this.pageOffset)
+        const result = boardPage(raw, this.experience, append ? this.items : [], this.pageOffset)
         this.items = result.items
         this.more = result.more
         this.pageOffset = result.offset
       }
     } catch (error) {
       if (owner !== this.s.account || this.generation !== seq) return
+      if (!append) this.items = []
       this.issue = (error as Error).message || 'Unavailable'
       if (this.issue === 'HTTP 401' || this.issue === 'HTTP 403' || this.issue === 'HTTP 404') {
         this.items = []
@@ -79,8 +107,99 @@ export struct Boards {
     }
   }
 
+  current(): boolean {
+    return !!this.owner && this.owner === this.s.account && this.s.signedIn && !this.s.demo
+  }
+
+  begin(mode: string, target: string = ''): void {
+    if (!this.current() || this.writing || this.loading) return
+    this.mode = mode
+    this.target = target
+    this.note = ''
+    this.draft = new BoardDraft(this.form.tab, mode === 'edit' ? this.items[0] : undefined)
+    if (mode === 'new' && this.experience) this.loadColleges()
+    if (mode === 'like' || mode === 'favorite' || mode === 'solve') this.commit()
+  }
+
+  async loadColleges(): Promise<void> {
+    const seq = this.generation
+    try {
+      const data = JSON.parse(await this.s.api('experiences/me')) as BoardProfile
+      if (this.current() && seq === this.generation) this.colleges = data.colleges ?? []
+    } catch {
+      if (this.current() && seq === this.generation) this.s.notify('学院列表暂不可用，新帖仅可选择全校')
+    }
+  }
+
+  async addPhoto(): Promise<void> {
+    if (!this.current() || this.writing || this.draft.photos.length >= 9) return
+    this.writing = true
+    try {
+      const jpeg = await pickJpeg()
+      if (this.current() && jpeg) this.draft.photos = this.draft.photos.concat([jpeg])
+    } catch {
+      if (this.current()) this.s.notify('无法处理图片，请重新选择')
+    } finally {
+      this.writing = false
+    }
+  }
+
+  async commit(): Promise<void> {
+    if (!this.current() || this.writing || this.loading || !this.mode) return
+    const mode = this.mode
+    const publish = mode === 'new' || mode === 'edit'
+    if (mode === 'like' || mode === 'favorite' || mode === 'solve') this.mode = ''
+    let call: BoardCall
+    try {
+      call = publish ? this.draft.publish() : this.items[0].action(mode, this.note, this.target)
+    } catch (e) {
+      const msg = (e as Error).message
+      this.s.notify(msg === 'Price' ? '价格最多 7 位整数、2 位小数' : msg)
+      return
+    }
+    this.writing = true
+    const seq = this.generation
+    try {
+      await this.s.api(call.path, call.method, call.body)
+      if (!this.current() || seq !== this.generation) return
+      this.mode = ''
+      this.note = ''
+      this.draft = new BoardDraft(this.form.tab)
+      if (mode === 'withdraw') {
+        this.s.notify(this.experience ? '帖子已撤下' : '分享已删除')
+        this.items = []
+        this.s.nav.pop()
+        return
+      }
+      if (publish) {
+        this.s.notify(this.experience ? '已送审，可在我的发帖与审核查看' : '分享已保存')
+        if (!this.detail) this.form.mine = this.experience ? '我的发帖与审核' : '我的分享'
+      } else if (mode === 'report') {
+        this.s.notify('已提交举报')
+        return
+      } else if (mode === 'reply') this.s.notify('已发送')
+      await this.load()
+    } catch (e) {
+      if (!this.current() || seq !== this.generation) return
+      const error = (e as Error).message
+      if (error === 'HTTP 401' || error === 'HTTP 403' || error === 'HTTP 404') {
+        this.issue = error
+        this.items = []
+        this.mode = ''
+        this.note = ''
+        this.draft = new BoardDraft(this.form.tab)
+      }
+      this.s.notify(error === 'HTTP 409' ? '审核或版本已变化，请刷新后重试' :
+        error === 'HTTP 400' ? '内容无效，请检查后重试' : error.startsWith('HTTP 4') ? '内容或权限已变化' :
+          '提交结果未确认，请刷新核对后再试')
+    } finally {
+      this.writing = false
+    }
+  }
+
   selected(group: string, name: string): boolean {
     switch (group) {
+      case 'draft': return this.draft.categories.includes(name)
       case 'tabs': return name === (this.form.mine ? '我的' : this.form.tab)
       case 'mine': return this.form.mine === name
       case 'scope': return this.form.scope === name
@@ -94,6 +213,10 @@ export struct Boards {
 
   pick(group: string, name: string): void {
     switch (group) {
+      case 'draft':
+        this.draft.categories = this.draft.categories.includes(name) ?
+          this.draft.categories.filter((v: string) => v !== name) : this.experience ? this.draft.categories.concat([name]) : [name]
+        break
       case 'tabs':
         this.form = new BoardFilter(name === '我的' ? this.form.tab : name)
         if (name === '我的') this.form.mine = this.experience ? '我的发帖与审核' : '我的分享'
@@ -213,6 +336,103 @@ export struct Boards {
   }
 
   @Builder
+  editor() {
+    Column({ space: 10 }) {
+      Text((this.mode === 'edit' ? '编辑' : '发布') + (this.draft.tab === '看经验' ? '经验' : this.draft.tab)).boardTitle()
+      TextInput({ text: this.draft.title, placeholder: this.experience ? '标题' : '名称' })
+        .maxLength(this.experience ? 120 : 80).onChange((v: string) => this.draft.title = v)
+      Text(this.experience ? '分类 · 可多选' : '分类').boardHint()
+      this.choices('draft', new BoardFilter(this.draft.tab).options())
+      if (this.experience) {
+        Text((this.draft.colleges.length ? '指定学院可见 · ' + this.draft.colleges.length + ' 个学院' : '全校可见') +
+          ' · 提交后范围固定').boardHint()
+        if (this.mode === 'new') {
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.colleges, (c: BoardCollege) => {
+                Button(c.name).height(34).fontSize(14)
+                  .backgroundColor(this.draft.colleges.includes(c.id) ? '#005E70' : $r('app.color.foam'))
+                  .fontColor(this.draft.colleges.includes(c.id) ? Color.White : $r('app.color.teal'))
+                  .onClick(() => {
+                    this.draft.colleges = this.draft.colleges.includes(c.id) ?
+                      this.draft.colleges.filter((id: string) => id !== c.id) : this.draft.colleges.concat([c.id])
+                  })
+              }, (c: BoardCollege) => c.id)
+            }
+          }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal)
+        }
+      } else {
+        Row() {
+          TextInput({ text: this.draft.price, placeholder: '价格（元）' }).type(InputType.NUMBER_DECIMAL)
+            .layoutWeight(1).onChange((v: string) => this.draft.price = v)
+          if (this.draft.tab === '美食') {
+            Checkbox().select(this.draft.person).onChange((v: boolean) => this.draft.person = v)
+            Text('人均价').boardHint()
+          }
+          Checkbox().select(this.draft.tried).onChange((v: boolean) => this.draft.tried = v)
+          Text('亲测').boardHint()
+        }.width('100%')
+        if (this.draft.tab === '美食') {
+          TextInput({ text: this.draft.place, placeholder: '位置（与链接至少填一项）' }).maxLength(160)
+            .onChange((v: string) => this.draft.place = v)
+        }
+        TextInput({ text: this.draft.link, placeholder: '商品链接 · http 或 https' }).maxLength(2048)
+          .onChange((v: string) => this.draft.link = v)
+      }
+      TextArea({ text: this.draft.body, placeholder: this.experience ? '正文' : '推荐理由（亲测必填）' })
+        .height(145).maxLength(this.experience ? 20000 : 2000).onChange((v: string) => this.draft.body = v)
+      Text(this.experience ? '配图可选' : '至少一张，首张作为封面').boardHint()
+      ForEach(this.draft.photos, (photo: string, index: number) => {
+        Row({ space: 10 }) {
+          Column() {
+            if (photo.length === 36) {
+              RemotePhoto({ s: this.s, path: (this.experience ? 'experiences' : 'shares') + '/photos/' + photo, photoHeight: 90 })
+            } else {
+              Image('data:image/jpeg;base64,' + photo).width('100%').height(90).objectFit(ImageFit.Contain)
+            }
+          }.layoutWeight(1)
+          Button('移除').fontSize(14).backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+            .onClick(() => this.draft.photos = this.draft.photos.filter((v: string, i: number) => i !== index))
+        }.width('100%')
+      }, (photo: string, index: number) => index + '-' + photo.length + '-' + photo.slice(-40))
+      if (this.draft.photos.length < 9) {
+        Button('添加配图 · ' + this.draft.photos.length + '/9').onClick(() => this.addPhoto())
+          .backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+      }
+      this.confirm(this.experience ? '提交审核' : this.mode === 'edit' ? '保存修改' : '发布分享')
+    }.panel().alignItems(HorizontalAlign.Start).enabled(!this.writing)
+  }
+
+  @Builder
+  confirm(label: string) {
+    Row({ space: 10 }) {
+      Button('取消').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+        .onClick(() => this.begin(''))
+      Button(this.writing ? '处理中…' : label).backgroundColor('#005E70').fontColor(Color.White)
+        .onClick(() => this.commit())
+    }.width('100%').enabled(!this.writing)
+  }
+
+  @Builder
+  actionButton(label: string, op: string, id: string = '') {
+    Button(label).fontSize(14).height(34).margin(3).backgroundColor($r('app.color.foam'))
+      .fontColor($r('app.color.teal')).enabled(!this.writing && !this.loading && !this.mode).onClick(() => this.begin(op, id))
+  }
+
+  @Builder
+  promptForAction(id: string) {
+    if (this.target === id && (this.mode === 'report' || this.mode === 'reply')) {
+      TextArea({ text: this.note, placeholder: this.mode === 'report' ? '举报原因' : '写下你的回复' })
+        .height(96).maxLength(this.experience && this.mode === 'reply' ? 5000 : 500)
+        .enabled(!this.writing).onChange((v: string) => this.note = v)
+      this.confirm(this.mode === 'report' ? '提交举报' : '发送')
+    } else if (this.target === id && (this.mode === 'withdraw' || this.mode === 'remove')) {
+      Text(this.mode === 'remove' ? '确定删除这条发言？' : '确定删除整篇帖子及所有讨论？此操作无法撤销。').boardHint()
+      this.confirm('确认删除')
+    }
+  }
+
+  @Builder
   article(post: BoardPost) {
     Column({ space: 12 }) {
       this.author(post)
@@ -241,6 +461,27 @@ export struct Boards {
           .onClick(() => this.s.open('经验详情', post.id))
       }
       Text(post.stats).boardHint()
+      Flex({ wrap: FlexWrap.Wrap }) {
+        if (!post.draft) {
+          if (!post.help) {
+            this.actionButton(post.row.liked ? '取消赞' : '点赞', 'like')
+          }
+          this.actionButton(post.row.favorited ? '取消收藏' : '收藏', 'favorite')
+          this.actionButton(post.help ? '写回答' : '写评论', 'reply')
+          if (!post.row.owned) {
+            this.actionButton('举报', 'report')
+          } else if (post.help) {
+            this.actionButton(post.row.solved ? '重新打开问题' : '标记已解决', 'solve')
+          }
+        }
+        if (post.editable) {
+          this.actionButton('编辑', 'edit')
+        }
+        if (post.row.owned) {
+          this.actionButton(this.experience ? '撤下' : '删除', 'withdraw')
+        }
+      }.width('100%')
+      this.promptForAction('')
     }.panel().alignItems(HorizontalAlign.Start)
     if (!post.draft) {
       Column({ space: 11 }) {
@@ -251,6 +492,19 @@ export struct Boards {
             .fontSize(15).fontColor($r('app.color.teal')).fontWeight(FontWeight.Bold)
           Text(reply.body).fontColor($r('app.color.ink')).fontSize(15).lineHeight(23)
           Text(reply.date).boardHint().fontSize(12)
+          Flex({ wrap: FlexWrap.Wrap }) {
+            this.actionButton('回复', 'reply', reply.id)
+            if (post.help && !reply.replyTo) {
+              this.actionButton((reply.liked ? '已赞 ' : '赞 ') + reply.likes, 'like', reply.id)
+              if (post.row.owned) {
+                this.actionButton(reply.accepted ? '取消采纳' : post.row.accepted ? '改采纳' : '采纳', 'solve', reply.id)
+              }
+            }
+            if (this.experience) {
+              this.actionButton(reply.owned ? '删除' : '举报', reply.owned ? 'remove' : 'report', reply.id)
+            }
+          }.width('100%')
+          this.promptForAction(reply.id)
         })
         if (!post.comments.length) {
           Text('暂无讨论').boardHint()
@@ -261,30 +515,38 @@ export struct Boards {
 
   build() {
     Column({ space: 12 }) {
-      if (!this.s.signedIn || this.s.demo || this.issue === 'HTTP 401' || this.issue === 'HTTP 403') {
+      if (!this.current() || this.issue === 'HTTP 401' || this.issue === 'HTTP 403') {
         Text(this.issue === 'HTTP 403' ? '当前账号没有该板块的访问权限' : '登录后可查看本校分享').boardHint()
         Button('教务处登录').backgroundColor('#005E70').fontColor(Color.White).onClick(() => this.s.open('教务处登录'))
         Button('账号登录').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
           .onClick(() => this.s.open('账号登录'))
+      } else if (this.mode === 'new' || this.mode === 'edit') {
+        this.editor()
       } else {
         if (!this.detail) {
           this.filters()
           Row() {
             Text(this.form.mine || this.form.tab).boardTitle().layoutWeight(1)
+            if (!this.form.mine) {
+              this.actionButton(this.form.tab === '看经验' ? '写经验' : this.form.tab === '求助' ? '发求助' :
+                '分享' + this.form.tab, 'new')
+            }
             Button('刷新').height(34).fontSize(14).fontColor($r('app.color.teal')).backgroundColor($r('app.color.foam'))
               .enabled(!this.loading).onClick(() => this.load())
           }.width('100%')
         }
         if (this.detail && this.items.length) {
-          this.article(this.items[0])
+          Column() {
+            this.article(this.items[0])
+          }.width('100%').enabled(!this.loading)
         } else if (this.items.length) {
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
             ForEach(this.items, (post: BoardPost) => {
               this.listCard(post)
-            }, (post: BoardPost) => post.id)
-          }.width('100%')
+            }, (post: BoardPost) => JSON.stringify(post))
+          }.width('100%').enabled(!this.loading)
         }
-        if (this.loading) {
+        if (this.loading && !this.items.length) {
           LoadingProgress().width(32).height(32).color($r('app.color.teal'))
         } else if (this.issue) {
           Text(this.issue === 'Price' ? '价格最多 7 位整数、2 位小数，最低价不得超过最高价' :
@@ -295,7 +557,7 @@ export struct Boards {
           }
         } else if (this.more) {
           Button('加载更多').fontColor($r('app.color.teal')).backgroundColor($r('app.color.foam')).onClick(() => this.load(true))
-        } else if (!this.items.length) {
+        } else if (!this.items.length && !this.loading) {
           Text('暂无匹配的帖子').boardHint().padding(16)
         }
       }

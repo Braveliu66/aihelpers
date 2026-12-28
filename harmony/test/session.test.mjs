@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
-const code = readFileSync(new URL('../entry/src/main/ets/Session.ets',import.meta.url),'utf8')
+const model = ['Timetable','ContentCache','ProfileData'].map(name=>readFileSync(new URL('../entry/src/main/ets/'+name+'.ets',import.meta.url),'utf8')
+  .replace(/^import .*$/gm,'').replaceAll('export ','')).join('\n')
+const code = model + '\n' + readFileSync(new URL('../entry/src/main/ets/Session.ets',import.meta.url),'utf8')
   .split('@Observed')[1].replace('export class','class').replace('export function','function')
 const fixture = (request, refresh) => {
   const db = new DatabaseSync(':memory:')
@@ -13,7 +15,7 @@ const fixture = (request, refresh) => {
     querySqlSync: (sql, values=[]) => {
       const rows = db.prepare(sql).all(...values)
       let i = -1
-      return {goToNextRow:()=> ++i < rows.length, getString:j=>Object.values(rows[i])[j], getLong:j=>Object.values(rows[i])[j], close:()=>{}}
+      return {goToNextRow:()=> ++i < rows.length, getString:j=>Object.values(rows[i])[j], getBlob:j=>Object.values(rows[i])[j], getLong:j=>Object.values(rows[i])[j], close:()=>{}}
     }
   }
   const Session = Function('cards','groups','PreviewSource','NavPathStack','endpoint','request','refreshAccount',
@@ -146,4 +148,157 @@ test('a rejected delayed request never starts renewal for a different account',a
   await assert.rejects(old,/401/)
   assert.equal(rotations,0)
   assert.equal(s.account.token,'new')
+})
+test('school snapshot survives offline, checks version and is invalidated by denial',async()=>{
+  const version='a'.repeat(64)
+  const saved=JSON.stringify({version,weeks:[{scope:'2026秋',key:'第1周',checkedAt:'2026-08-23T08:00:00Z',
+    data:{term:'2026秋',week:'第1周',entries:[]}}]})
+  let respond=()=>saved
+  const s=fixture(path=>respond(path))
+  s.accept({username:'school',schoolLogin:true})
+  const route='school/schedule/snapshot'
+  assert.equal(await s.api(route),saved)
+  assert.equal(s.schoolCopy(route),saved)
+  respond=path=>{assert.equal(path,route+'?version='+version); return JSON.stringify({version,weeks:null})}
+  assert.equal(await s.api(route),saved)
+  respond=()=>{throw Error('Network unavailable')}
+  await assert.rejects(s.api(route))
+  assert.equal(s.schoolCopy(route),saved)
+  respond=()=>{throw Error('HTTP 403')}
+  await assert.rejects(s.api(route))
+  assert.equal(s.schoolCopy(route),'')
+  assert.equal(s.school,false)
+})
+test('clearing and logout cancel late data, preserving unrelated owner records',async()=>{
+  let release
+  const s=fixture(()=>new Promise(resolve=>release=resolve))
+  s.accept({username:'a',schoolLogin:true})
+  s.saveLocal('draft','ok')
+  const pending=s.api('school/exams')
+  s.clearCache('school')
+  release('[{"data":{"pending":true}}]')
+  await assert.rejects(pending)
+  assert.equal(s.schoolCopy('school/exams'),'')
+  assert.equal(s.readLocal('draft'),'ok')
+})
+test('browse content is conditional, scoped, and limited to allowed modules',async()=>{
+  const calls=[]
+  const s=fixture((path,method,body,token,check)=>{
+    calls.push(check?.tag)
+    if(check)check.received='"v1"'
+    return '{"items":[]}'
+  })
+  s.accept({username:'a'})
+  for(const path of ['shares','shares','notices','market/inbox','campus/events','friendship/profile'])await s.api(path)
+  assert.equal(calls[1],'"v1"')
+  assert.deepEqual(s.cache.stats().map(v=>v.module),['shares'])
+  s.accept({username:'b'})
+  assert.deepEqual(s.cache.stats(),[])
+  await s.api('shares')
+  assert.ok(!calls.at(-1))
+  s.clearCache()
+  assert.deepEqual(s.cache.stats(),[])
+})
+test('seen posts render directly, cached JPEG needs its own live page, denial invalidates both',async()=>{
+  const photo='shares/photos/11111111-1111-4111-a111-111111111111'
+  const post=JSON.stringify({items:[{photos:[photo.split('/').pop()]}]})
+  let denied=false
+  const s=fixture((path,method,body,token,check)=>{
+    if(denied)throw Error('HTTP 403')
+    check.received='"p"'
+    return post
+  })
+  s.accept({username:'a'})
+  assert.equal(s.cache.preview('shares'),'')
+  await s.api('shares')
+  assert.ok(s.cache.write(photo,'','',new Uint8Array([255,216,255,217])))
+  assert.equal(s.cache.preview('shares'),post)
+  assert.deepEqual(Array.from(new Uint8Array(await s.photo(photo))),[255,216,255,217])
+  assert.equal(s.cache.stats()[0].images,4)
+  assert.equal(s.cache.preview('shares?other'),'')
+  denied=true
+  await assert.rejects(s.api('shares'))
+  assert.equal(s.cache.preview('shares'),'')
+  assert.equal(s.cache.allows(photo),false)
+  assert.equal(s.cache.stats().length,0)
+})
+test('clearing browse data does not remove school, drafts or study records',async()=>{
+  const s=fixture()
+  s.accept({username:'a'})
+  s.cache.write('school/exams','[]','')
+  s.cache.write('campus/articles','{}','"test"')
+  s.saveLocal('draft','ready')
+  assert.ok(s.clearCache())
+  assert.equal(s.schoolCopy('school/exams'),'[]')
+  assert.equal(s.readLocal('draft'),'ready')
+  assert.equal(s.cache.stats().length,1)
+})
+test('session restart and disconnect require successful conditional check before previews',async()=>{
+  const page='campus/articles?activeOnly=true'
+  const s=fixture((p,m,b,t,c)=>{c.received='"ok"';return '{"items":[]}'})
+  s.accept({username:'a'})
+  await s.api(page)
+  assert.ok(s.cache.preview(page))
+  s.cache.disconnected()
+  assert.equal(s.cache.preview(page),'')
+  assert.ok(s.cache.read(page).tag)
+  await s.api(page)
+  assert.ok(s.cache.preview(page))
+  s.cache.select('test/a')
+  assert.equal(s.cache.preview(page),'')
+  assert.ok(s.cache.read(page).tag)
+})
+test('saved academic sections roll over at 05:00 Beijing, explicit refresh bypasses reuse',async()=>{
+  const s=fixture(()=> '[]')
+  s.accept({username:'first',schoolLogin:true})
+  const real=Date.now
+  try {
+    let moment=Date.parse('2026-12-28T04:59:00+08:00')
+    Date.now=()=>moment
+    await s.api('school/exams')
+    assert.ok(s.cache.currentDay('school/exams'))
+    moment+=60000
+    assert.equal(s.cache.currentDay('school/exams'),false)
+  } finally {Date.now=real}
+})
+test('grade masking is per account and is not reset by clearing browse data',()=>{
+  const s=fixture()
+  s.accept({username:'first'})
+  s.setGradesHidden(true)
+  s.clearCache()
+  assert.ok(s.gradesHidden)
+  s.accept({username:'second'})
+  assert.equal(s.gradesHidden,false)
+  s.accept({username:'first'})
+  assert.ok(s.gradesHidden)
+})
+test('first grade import is silent, later changes do not reveal marks and masking removes the alert',async()=>{
+  const s=fixture(()=>JSON.stringify([{scope:'2026秋',checkedAt:stamp,data:{course:{课程名称:'高数',成绩:score}}}]))
+  let stamp='2026-12-27',score=87
+  s.accept({username:'a',schoolLogin:true})
+  await s.api('school/scores')
+  assert.equal(s.cache.changeTime('school/scores'),0)
+  stamp='2026-12-28'
+  await s.api('school/scores')
+  assert.equal(s.cache.changeTime('school/scores'),0)
+  score=90
+  await s.api('school/scores')
+  assert.ok(s.cache.changeTime('school/scores')>0)
+  s.clearCache('school')
+  assert.equal(s.cache.changeTime('school/scores'),0)
+})
+test('only differences between identified weeks trigger a schedule change',async()=>{
+  let current='实验楼', checked=new Date().toISOString()
+  const today=Date.now()+28800000
+  const monday=today-((new Date(today).getUTCDay()+6)%7)*86400000
+  const dates=Array.from({length:7},(_,i)=>new Date(monday+i*86400000).toISOString().slice(5,10).replace('-','/'))
+  const s=fixture(()=>JSON.stringify({version:'b'.repeat(64),weeks:[{scope:'学期',key:'第1周',checkedAt:checked,
+    data:{term:'学期',week:'第1周',dates,entries:[{name:'数学',day:7,period:'1-2',sessions:[{place:current}]}]}}]}))
+  const path='school/schedule/snapshot'
+  s.accept({username:'a',schoolLogin:true})
+  await s.api(path)
+  assert.equal(s.cache.changeTime(path),0)
+  current='教学楼'
+  await s.api(path)
+  assert.ok(s.cache.changeTime(path)>0)
 })

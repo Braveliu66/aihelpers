@@ -1,4 +1,5 @@
 import { Session } from './Session'
+import { SchoolBookings, schoolBookings } from './RevisionSchool'
 import { JournalCalendar } from './JournalCalendar'
 import { localDay } from './JournalData'
 import { Availability, Exam, Slot, Trial, datePlus, importSlots, readTime, taskText, timeText,
@@ -21,6 +22,9 @@ export struct Revision {
   @State private mode: string = ''
   @State private picking: boolean = false
   @State private result: Trial = new Trial()
+  @State private useExams: boolean = false
+  @State private useCourses: boolean = false
+  @State private bookings: SchoolBookings = new SchoolBookings()
   private owner: string = ''
 
   aboutToAppear(): void {
@@ -82,6 +86,11 @@ export struct Revision {
       validWindow(this.window, localDay(), this.minute())
   }
 
+  private readSchool(): SchoolBookings {
+    if (!this.current() || !this.owner || !this.s.signedIn) return new SchoolBookings()
+    return schoolBookings(this.s, this.useExams, this.useCourses, this.window, Date.now())
+  }
+
   private preview(confirm: boolean): void {
     if (!this.current() || !this.ready()) {
       this.mode = ''
@@ -90,11 +99,14 @@ export struct Revision {
     }
     if (!confirm && !this.s.saveLocal('revisionWindow', JSON.stringify(this.window))) return
     const rows = this.s.rows('待办清单')
-    const proposal = trial(this.window, this.exams, rows, localDay(), this.minute())
-    if (!confirm || JSON.stringify(proposal) !== JSON.stringify(this.result)) {
+    const school = this.readSchool()
+    const proposal = trial(this.window, this.exams, rows, localDay(), this.minute(), school.busy)
+    if (!confirm || JSON.stringify(proposal) !== JSON.stringify(this.result) ||
+      JSON.stringify(school) !== JSON.stringify(this.bookings)) {
+      this.bookings = school
       this.result = proposal
       this.mode = '预览'
-      if (confirm) this.s.notify('时间或待办有变，已重新试排，请再次确认')
+      if (confirm) this.s.notify('时间、课考或待办有变，已重新试排，请再次确认')
       return
     }
     const n = importSlots(proposal.slots, rows, (row: string) => this.s.addTask(row))
@@ -153,6 +165,47 @@ export struct Revision {
   }
 
   @Builder
+  schoolOptions() {
+    Column({ space: 8 }) {
+      Text('避开课考').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      Text('仅在本页使用本机已有记录，不联网。试排和确认时都会重新核对。').revisionHint()
+      Row({ space: 8 }) {
+        Text('考试安排').fontColor($r('app.color.ink')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.useExams }).selectedColor($r('app.color.teal'))
+          .onChange((on: boolean) => {
+            this.useExams = on
+            this.bookings = this.readSchool()
+          })
+      }.width('100%')
+      if (this.useExams) {
+        Text(this.bookings.exams.length ? '点选考试可带入科目和日期，填写复习总量后保存。' :
+          '本机暂无明天起可选的考试。').revisionHint()
+        ForEach(this.bookings.exams, (exam: Exam) => {
+          this.action(exam.name + ' · ' + exam.exam, () => {
+            const i = this.exams.findIndex((e: Exam) => e.name === exam.name && e.exam === exam.exam)
+            this.edit(i)
+            if (i < 0) this.draft = new Exam(exam.name, exam.exam, 0)
+          })
+        })
+      }
+      Row({ space: 8 }) {
+        Text('课程表').fontColor($r('app.color.ink')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.useCourses }).selectedColor($r('app.color.teal'))
+          .onChange((on: boolean) => {
+            this.useCourses = on
+            this.bookings = this.readSchool()
+          })
+      }.width('100%')
+      if (this.useCourses) {
+        Text('只避开日期已核实、已在课程表设置上课时间的课程。').revisionHint()
+      }
+      ForEach(this.bookings.notes, (note: string) => {
+        Text(note).revisionHint().fontColor($r('app.color.amber'))
+      })
+    }.card().alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   availability() {
     Column({ space: 10 }) {
       Text('可用时间').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
@@ -197,7 +250,7 @@ export struct Revision {
         Text('间隔 ' + this.window.rest + ' 分钟').height(40).fontSize(14).fontColor($r('app.color.teal'))
           .onClick(() => this.window.rest = this.window.rest === 15 ? 0 : this.window.rest === 0 ? 10 : 15)
       }.width('100%')
-      Text('仅核对本机已导入的试排时段。请自行确认课程、考试和其他安排。').revisionHint()
+      Text('按手机本地时间试排，避开已导入的复习待办。未开启或时间待定的安排请自行核对。').revisionHint()
     }.card().alignItems(HorizontalAlign.Start)
   }
 
@@ -207,6 +260,12 @@ export struct Revision {
       Text('可添加 ' + this.result.slots.length + ' 项 · 未排入 ' +
         this.result.missing.reduce((n: number, e: Exam) => n + e.minutes, 0) + ' 分钟')
         .fontWeight(FontWeight.Bold).fontSize(17).fontColor($r('app.color.ink'))
+      if (this.useExams || this.useCourses) {
+        Text('已核对试排日期内的 ' + this.bookings.busy.length + ' 条课考时段。').revisionHint()
+        ForEach(this.bookings.notes, (note: string) => {
+          Text(note).revisionHint().fontColor($r('app.color.amber'))
+        })
+      }
       if (this.result.covered) {
         Text('已有试排待办抵扣 ' + this.result.covered + ' 分钟').revisionHint()
       }
@@ -228,7 +287,9 @@ export struct Revision {
 
   build() {
     Column({ space: 12 }) {
-      if (this.mode === '读取失败') {
+      if (!this.current()) {
+        Text('账号已切换，请重新打开复习试排。').revisionHint()
+      } else if (this.mode === '读取失败') {
         Text('暂时读不到本机试排记录，请稍后重试。').revisionHint()
       } else if (this.mode === '编辑') {
         this.editor()
@@ -254,6 +315,9 @@ export struct Revision {
             }.width('100%').padding({ top: 6, bottom: 6 })
           }, (e: Exam, i: number) => JSON.stringify(e) + i.toString())
         }.card().alignItems(HorizontalAlign.Start)
+        if (this.owner && this.s.signedIn) {
+          this.schoolOptions()
+        }
         this.availability()
         this.primary('试排 · 不修改待办', () => this.preview(false), () => this.ready())
         this.action('查看待办清单', () => this.s.open('待办清单'))

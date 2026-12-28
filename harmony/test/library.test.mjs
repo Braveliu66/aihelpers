@@ -62,3 +62,32 @@ test('writing index and item together preserves independent notes and rejects st
   assert.deepEqual(loadLibrary(() => ''), [])
   assert.throws(() => loadLibrary(() => 'corrupt'))
 })
+
+const file = { ...note, kind: 'file', title: '', note: '例题', file: {
+  name: '讲义.md', size: 103, hash: 'f'.repeat(64), text: 'a'.repeat(50) + '积分变换', pages: 0
+} }
+
+test('imported text and source filename stay searchable after renaming, editing and restoring', () => {
+  const initial = normalise(file, host)
+  assert.equal(initial.title, file.file.name)
+  const edited = normalise({ ...initial, title: '复习', tags: '重点' }, host)
+  assert.deepEqual(searchLibrary([note, edited], '讲义 重点 积分变换', '文件'), [edited])
+  assert.match(snippet(edited, '重点 变换'), /积分变换/)
+  const removed = modifyItem(edited, 'trash')
+  assert.deepEqual(searchLibrary([removed], '变换', '文件'), [])
+  assert.deepEqual(modifyItem(removed, 'restore'), edited)
+  const data = new Map()
+  const read = key => data.get(key) ?? ''
+  const write = (k, v, k2, v2) => { data.set(k, v); data.set(k2, v2); return true }
+  const items = saveItem([], edited, read, write)
+  assert.deepEqual(loadLibrary(read), items)
+  assert.throws(() => saveItem(items, { ...edited, id: link.id }, read, write), /已在知识库/)
+})
+
+test('file metadata rejects unsafe paths, empty or oversized files and invalid digest', () => {
+  for (const patch of [{ name: '../a' }, { name: 'a\\b' }, { name: '..' }, { name: ' ' },
+    { name: 'x'.repeat(256) }, { size: 0 }, { size: 32 * 1024 ** 2 + 1 }, { hash: 'abc' }]) {
+    assert.throws(() => normalise({ ...file, file: { ...file.file, ...patch } }, host))
+  }
+  assert.equal(normalise({ ...file, file: { ...file.file, size: 32 * 1024 ** 2 } }, host).file.size, 33554432)
+})

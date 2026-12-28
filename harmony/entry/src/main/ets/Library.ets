@@ -1,8 +1,14 @@
 import { util, url } from '@kit.ArkTS'
 import { common } from '@kit.AbilityKit'
+import { image } from '@kit.ImageKit'
+import { importFile, exportFile, renderPdf, LibraryProblem } from './LibraryFiles'
 import { Account } from './Account'
 import { Session } from './Session'
 import { LibraryItem, loadLibrary, modifyItem, normalise, saveItem, searchLibrary, snippet } from './LibraryData'
+
+function itemType(item: LibraryItem): string {
+  return item.file ? '文件' : item.kind === 'link' ? '链接' : '笔记'
+}
 
 function siteName(address: string): string {
   try {
@@ -29,6 +35,11 @@ export struct Library {
   page: string = ''
   param: string = ''
   private owner: Account | undefined = undefined
+  private visible: boolean = false
+  @State busy: boolean = false
+  @State pdfPage: number = 0
+  @State preview: image.PixelMap | undefined = undefined
+  @State textPage: number = 0
   @State items: LibraryItem[] = []
   @State revision: number = 0
   @State failed: boolean = false
@@ -44,12 +55,65 @@ export struct Library {
   @State note: string = ''
 
   aboutToAppear(): void {
+    this.visible = true
     this.owner = this.s.account
     this.load()
   }
 
+  aboutToDisappear(): void {
+    this.visible = false
+    this.clearPreview()
+  }
+
+  private clearPreview(): void {
+    this.preview?.release()
+    this.preview = undefined
+  }
+
   private active(): boolean {
-    return !this.s.demo && this.owner === this.s.account
+    return this.visible && !this.s.demo && this.owner === this.s.account
+  }
+
+  private async fileAction(action: string, page: number = 0): Promise<void> {
+    if (this.busy || !this.active() || this.failed) return
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+    const current = this.current
+    const active = (): boolean => this.active() && (action === 'import' ||
+      (this.sheet && current.id === this.current.id && !this.current.deleted))
+    this.busy = true
+    try {
+      if (action === 'import') {
+        const hashes = this.items.filter((v: LibraryItem) => !v.deleted && v.kind === 'file')
+          .map((v: LibraryItem) => v.file?.hash || '')
+        const file = await importFile(context, this.s, active, hashes)
+        if (!file || !active()) return
+        const item = blankItem('file')
+        item.id = util.generateRandomUUID()
+        item.file = file
+        if (this.commit(normalise(item, siteName))) {
+          this.query = ''
+          this.category = '全部'
+          this.s.notify('已导入本机知识库')
+        }
+      } else if (current.file && active()) {
+        if (action === 'export') {
+          if (await exportFile(context, this.s, current.file, active) && active()) this.s.notify('已导出原件')
+        } else {
+          const bitmap = await renderPdf(context, this.s, current.file, active, page)
+          if (!active()) {
+            bitmap?.release()
+            return
+          }
+          this.clearPreview()
+          this.preview = bitmap
+          this.pdfPage = page
+        }
+      }
+    } catch (e) {
+      if (active()) this.s.notify(e instanceof LibraryProblem ? e.message : '文件操作未完成，请重试')
+    } finally {
+      this.busy = false
+    }
   }
 
   private load(): void {
@@ -63,6 +127,19 @@ export struct Library {
   }
 
   private show(item: LibraryItem): void {
+    if (this.busy) return
+    this.textPage = 0
+    this.pdfPage = 0
+    const body = item.file?.text || ''
+    if (body && this.query.trim()) {
+      const lower = body.toLowerCase()
+      const term = this.query.trim().toLowerCase().split(/\s+/).find((word: string) => lower.includes(word))
+      if (term) {
+        const index = lower.indexOf(term)
+        this.textPage = Math.floor(index / 4000)
+        if (item.file?.pages) this.pdfPage = body.slice(0, index).split('\f').length - 1
+      }
+    }
     this.current = item
     this.name = item.title
     this.address = item.url
@@ -104,7 +181,7 @@ export struct Library {
     try {
       const item = normalise({ id: this.current.id || util.generateRandomUUID(), kind: this.current.kind,
         title: this.name, url: this.address, note: this.note, tags: this.tags, favorite: this.current.favorite,
-        deleted: false }, siteName)
+        deleted: false, file: this.current.file }, siteName)
       if (this.commit(item)) {
         this.editing = false
         this.sheet = false
@@ -159,20 +236,67 @@ export struct Library {
         .onChange((v: string) => this.address = v)
     }
     Text('标题').libraryHint()
-    TextInput({ text: this.name, placeholder: this.current.kind === 'link' ? '默认使用网站名' : '默认使用首行文字' })
+    TextInput({ text: this.name, placeholder: this.current.file?.name || (this.current.kind === 'link' ? '默认使用网站名' : '默认使用首行文字') })
       .maxLength(200).onChange((v: string) => this.name = v)
     Text('标签').libraryHint()
     TextInput({ text: this.tags, placeholder: '如 高数 期中复习，空格分隔' }).maxLength(300)
       .onChange((v: string) => this.tags = v)
-    Text(this.current.kind === 'link' ? '备注' : '笔记正文').libraryHint()
+    Text(this.current.kind === 'note' ? '笔记正文' : '备注').libraryHint()
     TextArea({ text: this.note, placeholder: '在这里记录…' }).maxLength(32000)
       .height(this.current.kind === 'link' ? 150 : 260).onChange((v: string) => this.note = v)
     Text(this.note.length + ' / 32000').libraryHint()
   }
 
   @Builder
+  fileReader() {
+    if (this.current.file) {
+      Text(this.current.file.name + ' · ' + Math.ceil(this.current.file.size / 1024) + ' KiB').libraryHint()
+      if (this.busy) {
+        Text('正在处理文件…').libraryHint()
+      } else {
+        this.chip('导出原件', true, () => this.fileAction('export'))
+      }
+      if (this.current.file.pages > 0) {
+        if (this.preview) {
+          Image(this.preview).width('100%').objectFit(ImageFit.Contain).autoResize(true)
+          Row({ space: 8 }) {
+            if (this.pdfPage > 0) {
+              this.chip('上一页', false, () => this.fileAction('pdf', this.pdfPage - 1))
+            }
+            Text((this.pdfPage + 1) + ' / ' + this.current.file.pages).libraryHint()
+            if (this.pdfPage + 1 < this.current.file.pages) {
+              this.chip('下一页', false, () => this.fileAction('pdf', this.pdfPage + 1))
+            }
+          }
+        } else {
+          this.chip('预览 PDF 第 ' + (this.pdfPage + 1) + ' 页', false, () => this.fileAction('pdf', this.pdfPage))
+        }
+      }
+      if (this.current.file.text) {
+        Divider().color($r('app.color.rule'))
+        Text('文件正文' + (this.current.file.text.length === 262144 ? ' · 已截取开头部分' : '')).libraryHint()
+        if (this.current.file.text.length > 4000) {
+          Row({ space: 8 }) {
+            if (this.textPage > 0) {
+              this.chip('上一段', false, () => this.textPage--)
+            }
+            Text((this.textPage + 1) + ' / ' + Math.ceil(this.current.file.text.length / 4000)).libraryHint()
+            if ((this.textPage + 1) * 4000 < this.current.file.text.length) {
+              this.chip('下一段', false, () => this.textPage++)
+            }
+          }
+        }
+        Text(this.current.file.text.slice(this.textPage * 4000, (this.textPage + 1) * 4000))
+          .fontColor($r('app.color.ink')).fontSize(16).lineHeight(26).copyOption(CopyOptions.InApp)
+      } else if (!this.current.file.pages) {
+        Text('没有可预览的正文，可导出原件阅读。').libraryHint()
+      }
+    }
+  }
+
+  @Builder
   details() {
-    Text(this.current.kind === 'link' ? '链接' : '笔记').libraryHint()
+    Text(itemType(this.current)).libraryHint()
     Text(this.current.title).fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
     if (this.current.tags) {
       Text(this.current.tags).fontSize(14).fontColor($r('app.color.teal'))
@@ -197,6 +321,9 @@ export struct Library {
       if (!this.current.deleted) {
         this.chip('打开链接', false, () => this.visit())
       }
+    }
+    if (this.current.file && !this.current.deleted) {
+      this.fileReader()
     }
     Text(this.current.note).fontColor($r('app.color.ink')).fontSize(16).lineHeight(27).copyOption(CopyOptions.InApp)
   }
@@ -226,23 +353,23 @@ export struct Library {
         if (this.query || this.category !== '全部') {
           this.chip('查看全部', false, () => { this.category = '全部'; this.query = '' })
         } else {
-          Text('收藏链接，或记下学习心得。').libraryHint()
+          Text('导入课件、收藏链接，或记下学习心得。').libraryHint()
         }
       }.width('100%').padding(32)
     }
     ForEach(entries.slice(0, this.limit), (item: LibraryItem) => {
       Row({ space: 10 }) {
         Row({ space: 12 }) {
-          Image(item.kind === 'link' ? $r('app.media.mint_bookmark') : $r('app.media.mint_notebook_pen'))
+          Image(item.file ? $r('app.media.mint_folder_open') : item.kind === 'link' ? $r('app.media.mint_bookmark') : $r('app.media.mint_notebook_pen'))
             .width(39).height(39).padding(9).borderRadius(12)
             .backgroundColor(item.kind === 'link' ? $r('app.color.lilac') : $r('app.color.foam'))
           Column({ space: 5 }) {
             Text(item.title).fontWeight(FontWeight.Bold).fontSize(16).fontColor($r('app.color.ink'))
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (item.note || item.url) {
+            if (item.note || item.url || item.file) {
               Text(snippet(item, this.query)).libraryHint().maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             }
-            Text((item.kind === 'link' ? '链接' : '笔记') + (item.tags ? ' · ' + item.tags : ''))
+            Text(itemType(item) + (item.tags ? ' · ' + item.tags : ''))
               .fontSize(12).fontColor($r('app.color.teal')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.layoutWeight(1).onClick(() => this.show(item))
@@ -271,14 +398,17 @@ export struct Library {
         Search({ value: this.query, placeholder: '搜索标题、标签或正文' }).maxLength(200)
           .backgroundColor($r('app.color.paper')).onChange((value: string) => { this.query = value; this.limit = 25 })
         Row({ space: 10 }) {
-          Button('＋ 写笔记').layoutWeight(1).backgroundColor('#005E70').fontColor(Color.White)
+          Button(this.busy ? '处理中…' : '导入文件').layoutWeight(1).fontSize(14).enabled(!this.busy)
+            .backgroundColor('#005E70').fontColor(Color.White).onClick(() => this.fileAction('import'))
+          Button('写笔记').fontSize(14).layoutWeight(1).backgroundColor('#005E70').fontColor(Color.White)
             .onClick(() => this.show(blankItem('note')))
           Button('存链接').layoutWeight(1).backgroundColor($r('app.color.paper')).fontColor($r('app.color.teal'))
             .onClick(() => this.show(blankItem('link')))
         }.width('100%')
+        Text('导入时保留源文件，每份最多 32 MiB。').libraryHint()
         Scroll() {
           Row({ space: 5 }) {
-            ForEach(['全部', '收藏', '笔记', '链接', '回收站'], (tab: string) => {
+            ForEach(['全部', '收藏', '文件', '笔记', '链接', '回收站'], (tab: string) => {
               this.chip(tab, this.category === tab, () => { this.category = tab; this.limit = 25 })
             })
           }
@@ -288,6 +418,6 @@ export struct Library {
     }.width('100%').alignItems(HorizontalAlign.Start)
       .bindSheet(this.sheet, this.reader(), { backgroundColor: $r('app.color.paper'),
         onWillDismiss: (action: DismissSheetAction) => this.close(action),
-        onDisappear: () => { this.sheet = false } })
+        onDisappear: () => { this.sheet = false; this.clearPreview() } })
   }
 }

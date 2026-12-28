@@ -51,7 +51,7 @@ const home = stripTypeScriptTypes(academic.slice(academic.indexOf('function setT
 const { loadToday } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n' + home).toString('base64'))
 
 test('a delayed home snapshot cannot overwrite a new account', async () => {
-  const session = { signedIn: true, account: { schoolLogin: false }, lessons: ['new account'], scheduleReady: true,
+  const session = { schoolCopy:()=>'', readLocal:()=>'', signedIn: true, account: { schoolLogin: false }, lessons: ['new account'], scheduleReady: true,
     api: async path => {
       assert.equal(path, 'school/schedule/snapshot')
       session.account = { schoolLogin: true }
@@ -63,7 +63,7 @@ test('a delayed home snapshot cannot overwrite a new account', async () => {
 })
 
 test('a linked ordinary account may read the snapshot, a denial clears stale lessons', async () => {
-  const session = { signedIn: true, account: { schoolLogin: false }, api: async () => '{"weeks":[]}' }
+  const session = { schoolCopy:()=>'', readLocal:()=>'', signedIn: true, account: { schoolLogin: false }, api: async () => '{"weeks":[]}' }
   await loadToday(session)
   assert.equal(session.school, true)
   assert.equal(session.scheduleReady, false)
@@ -76,4 +76,16 @@ test('a linked ordinary account may read the snapshot, a denial clears stale les
   assert.equal(session.school, false)
   assert.equal(session.scheduleReady, false)
   assert.deepEqual(session.lessons, [])
+})
+test('offline startup immediately uses the matching week and local period times',async()=>{
+  const base=Date.now()+8*3600000-schoolDay(Date.now())*86400000
+  const dates=Array.from({length:7},(_,i)=>new Date(base+i*86400000).toISOString().slice(5,10).replace('-','/'))
+  const saved=JSON.stringify({weeks:[{...week,checkedAt:new Date().toISOString(),data:{...week.data,dates,
+    entries:[{...lesson,day:schoolDay(Date.now())+1}]}}]})
+  const session={signedIn:true,account:{schoolLogin:true},readLocal:()=>'|10:00-11:45',schoolCopy:()=>saved,
+    api:async()=>{throw Error('Network unavailable')}}
+  await loadToday(session)
+  assert.ok(session.scheduleReady)
+  assert.equal(session.offlineSchedule,true)
+  assert.equal(session.lessons[0],'课程|10:00–11:45 · 教室')
 })

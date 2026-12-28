@@ -70,6 +70,8 @@ export function parseWeeks(raw: string): Week[] {
       weeks.some((w: Week) => w.number === n || w.term !== row.scope) || !Array.isArray(data.entries)) {
       throw new Error('week')
     }
+    if (data.dates !== undefined && (!Array.isArray(data.dates) || data.dates.length !== 7 ||
+      !data.dates.every((value: string) => validDate(value)))) throw new Error('dates')
     const lessons: Lesson[] = []
     for (const entry of data.entries) {
       if (!entry.name.trim() || !periods.includes(entry.period) || !Number.isInteger(entry.day) ||
@@ -102,6 +104,66 @@ export function todayIndex(weeks: Week[], now: number): number {
     }
   }
   return found
+}
+
+function validDate(value: string): boolean {
+  if (typeof value !== 'string' || !/^\d{2}\/\d{2}$/.test(value)) return false
+  const parts = value.split('/')
+  const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return Number(parts[1]) > 0 && Number(parts[1]) <= days[Number(parts[0]) - 1]
+}
+
+export function weekLabel(dates: string[]): string {
+  if (dates.length !== 7) return '日期待核实'
+  const start = dates[0].split('/')
+  const end = dates[6].split('/')
+  return Number(start[0]) + '月' + Number(start[1]) + '日–' +
+    (start[0] === end[0] ? '' : Number(end[0]) + '月') + Number(end[1]) + '日'
+}
+
+export function schedulePage(weeks: Week[], now: number, term: string, number: number): number {
+  const previous = weeks.findIndex((week: Week) => week.term === term && week.number === number)
+  return previous >= 0 ? previous : Math.max(0, todayIndex(weeks, now))
+}
+
+export function lessonsAt(week: Week, weekday: number, slot: number): Lesson[] {
+  return week.lessons.filter((l: Lesson) => l.day === weekday && l.period === periods[slot])
+}
+
+// Android AcademicUi.kt 按课程名的 Java String.hashCode 取色，按 UTF-16 码元保持一致。
+const lightTones: string[][] = [
+  ['#D9F4F5', '#005E70'], ['#DFEEFE', '#315B89'], ['#EDE7FC', '#60518F'],
+  ['#FFEED6', '#83531D'], ['#FBE4EB', '#924663'], ['#E8F2D9', '#4B6925']
+]
+const darkTones: string[][] = [
+  ['#164650', '#85CED1'], ['#223952', '#B4D7FD'], ['#35304E', '#D3C6FC'],
+  ['#453622', '#F7D29E'], ['#4C2D3B', '#FFBFD9'], ['#303D24', '#D3ECAA']
+]
+
+export function courseTone(name: string, dark: boolean): string[] {
+  let hash = 0
+  for (let i = 0; i < name.length; i++) hash = (31 * hash + name.charCodeAt(i)) | 0
+  return (dark ? darkTones : lightTones)[(hash % 6 + 6) % 6]
+}
+
+export function classRange(value: string): string {
+  const parts = value.trim().split('-').map((v: string) => v.trim())
+  if (parts.length !== 2 || parts.some((v: string) => !/^([01]?\d|2[0-3]):[0-5]\d$/.test(v))) return ''
+  const start = parts[0].padStart(5, '0')
+  const end = parts[1].padStart(5, '0')
+  return start < end ? start + '-' + end : ''
+}
+
+export function classTimes(raw: string, period: string): string {
+  return classRange(raw.split('|')[periods.indexOf(period)] ?? '').replace('-', '–')
+}
+
+export function nextCourseSlot(week: Week, times: string[], now: number): number {
+  const today = week.lessons.filter((l: Lesson) => l.day === schoolDay(now))
+  if (today.some((l: Lesson) => !times[periods.indexOf(l.period)])) return -1
+  const minute = new Date(now + 8 * hour).toISOString().slice(11, 16)
+  return periods.findIndex((p: string, i: number) =>
+    today.some((l: Lesson) => l.period === p) && minute < times[i].slice(-5))
 }
 
 export interface Room {

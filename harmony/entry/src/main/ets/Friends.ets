@@ -1,6 +1,7 @@
 import { Account } from './Account'
 import { Session, icon } from './Session'
-import { FriendsSnapshot, friendError, readFriends } from './FriendsData'
+import { FriendsEditor } from './FriendsEditor'
+import { FriendDraft, loadEditor, submitFriend, FriendsSnapshot, friendError, readFriends } from './FriendsData'
 
 @Extend(Text)
 function friendCaption() {
@@ -18,6 +19,8 @@ export struct Friends {
   @State busy: boolean = false
   @State error: string = ''
   @State limit: number = 12
+  @State draft: FriendDraft | undefined = undefined
+  @State saving: boolean = false
   @State expanded: boolean = false
 
   aboutToAppear(): void {
@@ -35,11 +38,59 @@ export struct Friends {
 
   private clearView(): void {
     this.generation++
+    this.draft = undefined
+    this.saving = false
     this.result = new FriendsSnapshot()
     this.error = ''
     this.limit = 12
     this.expanded = false
     this.busy = false
+  }
+
+  private async edit(action: string): Promise<void> {
+    if (!this.active() || this.busy || this.saving) return
+    const generation = ++this.generation
+    const active = (): boolean => generation === this.generation && this.active()
+    this.busy = true
+    this.error = ''
+    try {
+      const draft = await loadEditor(action, this.result.round,
+        (path: string, method: string) => this.s.api(path, method), active)
+      if (active()) this.draft = draft
+    } catch (e) {
+      if (active()) {
+        this.clearView()
+        this.error = friendError((e as Error).message)
+      }
+    } finally {
+      if (active()) this.busy = false
+    }
+  }
+
+  private async save(student: string, draft: FriendDraft): Promise<void> {
+    if (!this.active() || !this.draft || this.saving || !this.owner) return
+    if (draft.action !== this.draft.action) return
+    const generation = ++this.generation
+    const active = (): boolean => generation === this.generation && this.active()
+    this.saving = true
+    this.error = ''
+    try {
+      await submitFriend(draft, (path: string, method: string, body?: string) => this.s.api(path, method, body),
+        active, student, this.owner.schoolLogin ? this.owner.deviceKey : '')
+      if (!active()) return
+      this.s.notify(draft.action === 'exit' ? '已退出同频交友' : draft.action === 'authorize' ?
+        '已提交授权，请查看核验状态' : draft.action === 'revoke' ? '已撤销核验授权' :
+        draft.action === 'cancel' ? '已取消报名' : draft.action === 'register' ? '本期报名已保存' : '已保存，请在截止前更新已有报名')
+      this.clearView()
+      if (!['exit', 'revoke'].includes(draft.action)) this.check()
+    } catch (e) {
+      if (!active()) return
+      const message = (e as Error).message
+      if (message !== 'HTTP 400' && message !== 'HTTP 422') this.clearView()
+      this.error = '提交结果未确认。' + friendError(message)
+    } finally {
+      if (active()) this.saving = false
+    }
   }
 
   private async check(): Promise<void> {
@@ -148,20 +199,53 @@ export struct Friends {
 
   build() {
     Column({ space: 12 }) {
-      if (this.active() && this.busy) {
+      if (this.active() && this.draft) {
+        FriendsEditor({ draft: this.draft, direct: this.s.school,
+          send: (student: string, d: FriendDraft) => this.save(student, d), cancel: () => { this.draft = undefined; this.error = '' } })
+          .enabled(!this.saving)
+        if (this.saving) {
+          LoadingProgress().height(30).width(30)
+        }
+        if (this.error) {
+          Text(this.error).friendCaption()
+        }
+      } else if (this.active() && this.busy) {
         LoadingProgress().height(34).width(34).color($r('app.color.teal'))
         Text('正在核对本人状态…').friendCaption()
       } else if (this.active() && this.result.round) {
         this.roundPanel()
+        Button(this.result.registered ? '更新报名' : '参加本周匹配').width('100%').backgroundColor('#005E70')
+          .onClick(() => this.edit('register'))
+        if (this.result.registered) {
+          Button('取消本周报名').onClick(() => this.edit('cancel'))
+        }
+        Row({ space: 8 }) {
+          Button('交友卡').onClick(() => this.edit('profile'))
+          Button('性格问答').onClick(() => this.edit('answers'))
+          Button('搭子需求').onClick(() => this.edit('activities'))
+        }
         this.historyPanel()
         Row({ space: 12 }) {
           Button('刷新').backgroundColor('#005E70').layoutWeight(1).onClick(() => this.check())
           Button('隐藏记录').backgroundColor($r('app.color.paper')).fontColor($r('app.color.teal'))
             .layoutWeight(1).onClick(() => this.clearView())
         }.width('100%')
-        Text('此页仅供查看，不展示候选人资料。').friendCaption()
+        Text('自填公开内容审核通过后展示。').friendCaption()
       } else {
         this.welcome()
+      }
+      if (this.active() && this.result.checkedAccess && !this.draft && !this.busy) {
+        if (this.result.paused) {
+          Button('编辑交友卡并恢复匹配').onClick(() => this.edit('profile'))
+        }
+        if (this.result.bound && !this.result.pending && !this.result.round && !this.result.paused) {
+          Button('查看学籍核验授权').onClick(() => this.edit('authorize'))
+        }
+        if (this.result.authorized) {
+          Button('撤销核验授权').onClick(() => this.edit('revoke'))
+        }
+        Button('退出同频交友').fontColor($r('app.color.amber')).backgroundColor(Color.Transparent)
+          .onClick(() => this.edit('exit'))
       }
     }.width('100%')
   }

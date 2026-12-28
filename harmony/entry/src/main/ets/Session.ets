@@ -1,3 +1,5 @@
+import { restoreAppearance } from './ProfileData'
+import { ContentCache, CacheEntry, cacheModule, schoolResult, snapshotTag, changeTag } from './ContentCache'
 import { endpoint } from './Gateway'
 import { preferences, relationalStore } from '@kit.ArkData'
 import { Account, restoreAccount, refreshAccount, logoutAccount } from './Account'
@@ -55,10 +57,15 @@ export class Session implements LocalStore {
   changes: Record<string, string[]> = {}
   messages: string[] = []
   name: string = ''
+  profileAvatar: string = ''
   signedIn: boolean = false
   school: boolean = false
   demo: boolean = false
   busy: boolean = true
+  cache: ContentCache = new ContentCache()
+  gradesHidden: boolean = false
+  schoolRevision: number = 0
+  offlineSchedule: boolean = false
   scheduleReady: boolean = false
   lessons: string[] = []
   account: Account | undefined = undefined
@@ -77,7 +84,7 @@ export class Session implements LocalStore {
   deadline: number = 0
 
   open(name: string, param: string = ''): void {
-    if (!this.demo && (name === '学校身份' || name === '账号资料')) {
+    if (!this.demo && (name === '学校身份' || (name === '账号资料' && !this.account))) {
       name = name === '学校身份' ? '教务处登录' : '账号登录'
     }
     if (!this.demo && name === '校园知识库') {
@@ -133,12 +140,99 @@ export class Session implements LocalStore {
     }
   }
 
+  setGradesHidden(hidden: boolean): void {
+    if (!this.account || !this.saveLocal('grades.hidden', hidden ? '1' : '0')) return
+    this.gradesHidden = hidden
+    if (hidden) this.replace('重要事情', [])
+  }
+
+  async prepareSchool(): Promise<void> {
+    const owner = this.account
+    const revision = this.schoolRevision
+    for (const section of ['exams', 'scores', 'gpa', 'profile', 'progress', 'cet', 'innovation', 'rooms']) {
+      if (!owner || owner !== this.account || !this.school || revision !== this.schoolRevision) return
+      if (this.gradesHidden && ['scores', 'gpa', 'cet'].includes(section)) continue
+      const path = 'school/' + section
+      if (this.cache.currentDay(path)) continue
+      try { await this.api(path) } catch (e) {
+        if (['HTTP 401', 'HTTP 403', 'HTTP 429', 'Network unavailable'].includes((e as Error).message)) return
+      }
+    }
+  }
+
+  schoolCopy(path: string): string {
+    if (!this.account || this.demo || cacheModule(path) !== 'school') return ''
+    return this.cache.read(path).body
+  }
+
+  clearCache(module: string = ''): boolean {
+    if (module === 'school') {
+      this.schoolRevision++
+      this.lessons = []
+      this.scheduleReady = false
+      this.offlineSchedule = false
+      this.replace('重要事情', [])
+    }
+    return this.cache.clear(module)
+  }
+
   async api(path: string, method: string = 'GET', body: string = ''): Promise<string> {
-    return this.withToken<string>((token: string) => request(path, method, body, token))
+    const owner = this.account
+    const module = method === 'GET' ? cacheModule(path) : ''
+    const school = module === 'school'
+    const epoch = school ? this.cache.schoolEpoch : this.cache.epoch
+    const check = module ? this.cache.read(path) : new CacheEntry()
+    const version = path === 'school/schedule/snapshot' ? snapshotTag(check.body) : ''
+    const route = path + (version ? '?version=' + version : '')
+    try {
+      const raw = await this.withToken<string>((token: string) =>
+        request(route, method, body, token, module && !school ? check : undefined))
+      if (this.account !== owner) throw new Error('Session changed')
+      if (school) {
+        if (epoch !== this.cache.schoolEpoch) throw new Error('Session changed')
+        const data = schoolResult(path, raw, check.body)
+        if (data !== 'null' && (path !== 'school/schedule/snapshot' || snapshotTag(data))) {
+          if (!this.cache.write(path, data, changeTag(path, check, data))) this.notify('本次教务记录未能保存到手机')
+        }
+        return data
+      }
+      if (method === 'PUT' && path === 'school/profile/verification') this.clearCache()
+      if (module && epoch === this.cache.epoch) {
+        this.cache.authorize(path, raw)
+        if (check.received) this.cache.write(path, raw, check.received)
+      } else if (method !== 'GET' && ['shares','experiences','market','ai-daily'].includes(path.split('/')[0])) {
+        this.cache.changed(path.split('/')[0])
+      }
+      return raw
+    } catch (e) {
+      const reason = (e as Error).message
+      if (owner && this.account === owner && reason === 'Network unavailable') this.cache.disconnected()
+      if (this.account === owner && owner && (reason === 'HTTP 403' || reason === 'HTTP 404')) {
+        if (school && reason === 'HTTP 403') {
+          this.school = false
+          this.clearCache('school')
+          this.clearCache()
+        } else if (module && !school) this.clearCache(module)
+      }
+      throw new Error(reason)
+    }
   }
 
   async photo(path: string): Promise<ArrayBuffer> {
-    return this.withToken<ArrayBuffer>((token: string) => getPhoto(path, token))
+    const owner = this.account
+    const epoch = this.cache.epoch
+    const cached = this.cache.read(path, true).photo
+    if (cached) return cached.slice().buffer as ArrayBuffer
+    try {
+      const buffer = await this.withToken<ArrayBuffer>((token: string) => getPhoto(path, token))
+      if (owner !== this.account) throw new Error('Session changed')
+      if (epoch === this.cache.epoch && this.cache.allows(path)) this.cache.write(path, '', '', new Uint8Array(buffer))
+      return buffer
+    } catch (e) {
+      const reason = (e as Error).message
+      if (owner === this.account && ['HTTP 403','HTTP 404'].includes(reason)) this.clearCache(path.split('/')[0])
+      throw new Error(reason)
+    }
   }
 
   private async withToken<T>(send: (token: string) => Promise<T>): Promise<T> {
@@ -198,7 +292,9 @@ export class Session implements LocalStore {
 
   private reset(demo: boolean, account?: Account): void {
     this.nav.clear()
+    if (this.account) { this.clearCache(); this.clearCache('school') }
     this.account = account
+    this.cache.select(account ? this.owner() : '')
     this.demo = demo
     this.signedIn = demo || account !== undefined
     this.school = account?.schoolLogin ?? false
@@ -219,6 +315,10 @@ export class Session implements LocalStore {
     this.look = 0
     this.frog = this.account ? this.readLocal('frog') : ''
     this.name = demo ? '小满' : (this.school ? '教务账号' : (account?.username ?? ''))
+    const appearance = restoreAppearance(this.account ? this.readLocal('appearance') : '')
+    this.gradesHidden = !!account && this.readLocal('grades.hidden') === '1'
+    this.profileAvatar = appearance.avatar
+    this.name = appearance.nickname || this.name
     this.loadPreferences()
     this.loadTasks()
     this.onIdentity()
@@ -265,6 +365,7 @@ export class Session implements LocalStore {
       store.executeSync('UPDATE tasks SET task_id=lower(hex(randomblob(16))) WHERE task_id IS NULL')
       store.executeSync('CREATE TABLE IF NOT EXISTS local_data (owner TEXT, name TEXT, body TEXT, PRIMARY KEY(owner,name))')
       this.store = store
+      this.cache.attach(store)
     } catch {
       this.notify('无法创建本机待办')
     }
