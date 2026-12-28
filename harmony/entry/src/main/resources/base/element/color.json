@@ -2,7 +2,7 @@
   "color": [
     {
       "name": "canvas",
-      "value": "#F0F6F7"
+      "value": "#F2FAFB"
     },
     {
       "name": "paper",
@@ -10,11 +10,11 @@
     },
     {
       "name": "ink",
-      "value": "#12363D"
+      "value": "#0E2731"
     },
     {
       "name": "muted",
-      "value": "#4F6B72"
+      "value": "#506D75"
     },
     {
       "name": "teal",
@@ -22,7 +22,7 @@
     },
     {
       "name": "foam",
-      "value": "#DBF2F1"
+      "value": "#D9F4F5"
     },
     {
       "name": "rule",

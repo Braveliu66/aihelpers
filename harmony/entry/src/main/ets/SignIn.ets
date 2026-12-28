@@ -15,7 +15,8 @@ interface Ticket {
 }
 
 @CustomDialog
-struct Verification {
+export struct Verification {
+  syncing: boolean = false
   controller: CustomDialogController
   stage: string = ''
   hint: string = ''
@@ -31,12 +32,18 @@ struct Verification {
 
   build() {
     Column({ space: 14 }) {
-      Text(this.stage === 'choose' ? '选择验证方式' : this.stage === 'selected' ? '核对用户名' : '填写验证码')
+      Text(this.stage === 'password' ? '本次同步需要教务密码' : this.stage === 'choose' ? '选择验证方式' : this.stage === 'selected' ? '核对用户名' : '填写验证码')
         .fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
       if (this.hint) {
         Text('校方用户名  ' + this.hint).fontColor($r('app.color.ink'))
       }
-      if (this.stage === 'choose') {
+      if (this.stage === 'password') {
+        Text('仅用于本次教务验证，不保存在手机上。').fontColor($r('app.color.muted'))
+        TextInput({ text: this.code, placeholder: '教务密码' }).type(InputType.Password)
+          .showPasswordIcon(false).enableAutoFill(false).onChange((v: string) => this.code = v)
+        Button('验证并同步').width('100%').backgroundColor('#005E70').fontColor(Color.White)
+          .enabled(this.code.length > 0).onClick(() => this.finish('password'))
+      } else if (this.stage === 'choose') {
         Text('选择后先核对校方回显的用户名，再获取验证码。').fontColor($r('app.color.muted'))
         Button('短信验证码').width('100%').backgroundColor($r('app.color.teal')).onClick(() => this.finish('sms'))
         Button('哈工大 App 验证码').width('100%').backgroundColor($r('app.color.teal')).onClick(() => this.finish('app'))
@@ -49,10 +56,10 @@ struct Verification {
         }
         TextInput({ text: this.code, placeholder: '6 位验证码' }).type(InputType.NUMBER_PASSWORD)
           .showPasswordIcon(false).enableAutoFill(false).maxLength(6).onChange((v: string) => { this.code = v })
-        Button('验证并登录').width('100%').backgroundColor($r('app.color.teal'))
+        Button(this.syncing ? '验证并同步' : '验证并登录').width('100%').backgroundColor($r('app.color.teal'))
           .enabled(/^[0-9]{6}$/.test(this.code)).onClick(() => this.finish('submit'))
       }
-      Button('取消登录').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal')).onClick(() => this.finish(''))
+      Button(this.syncing ? '取消同步' : '取消登录').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal')).onClick(() => this.finish(''))
     }.padding(22)
   }
 }

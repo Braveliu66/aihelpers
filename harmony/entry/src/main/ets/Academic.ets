@@ -1,16 +1,33 @@
+import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { SchoolTrends } from './SchoolTrends'
 import { ScoreDetails } from './ScoreDetails'
 import { TimetableView } from './TimetableView'
+import { RoomBoard } from './RoomBoard'
+import { sampleRooms } from './RoomBoardData'
+import { ExamBoard } from './ExamBoard'
+import { sampleExams } from './ExamBoardData'
+import { StudyProgress } from './StudyProgress'
+import { InnovationBoard } from './InnovationBoard'
 import { Session, icon } from './Session'
-import { Week, Lesson, Batch, SchoolRow, Card, parseWeeks, todayIndex, schoolDay, classTimes,
-  checkedTime, cardsFor, roomCards } from './Timetable'
+import { Week, Lesson, SchoolRow, Card, parseWeeks, todayIndex, schoolDay, classTimes, cardsFor } from './Timetable'
+import { Verification } from './SignIn'
+import { sections, schoolError, SchoolJob, schoolInfo, syncTitles, taskLabel, cetRows,
+  profileFields, SchoolField, syncSection, SyncState } from './AcademicData'
 
-const sections: Record<string, string> = {
-  '课程表': 'schedule/snapshot', '查成绩': 'scores', '考试安排': 'exams', '空闲教室': 'rooms',
-  '教务个人数据': 'profile', '学分绩': 'gpa', '成绩排名': 'gpa', '学习进度': 'progress', '创新学分': 'innovation'
+const hubPages = ['课程表','查成绩','考试安排','空闲教室','学分绩与排名','学习进度','四六级成绩','创新学分','个人信息']
+const hubImages: Resource[] = [$r('app.media.mint_calendar_days'), $r('app.media.mint_chart_spline'),
+  $r('app.media.mint_book_open_check'), $r('app.media.mint_map_pin'), $r('app.media.mint_chart_spline'),
+  $r('app.media.mint_graduation_cap'), $r('app.media.mint_book_open'), $r('app.media.mint_graduation_cap'),
+  $r('app.media.mint_user_round')]
+const tilesLight = ['#D9F4F5','#DFEEFE','#EDE7FC','#FFEED6','#FBE4EB','#E8F2D9']
+const tilesDark = ['#164650','#223952','#35304E','#453622','#4C2D3B','#303D24']
+const colorsLight = [0x005E70,0x315B89,0x60518F,0x83531D,0x924663,0x4B6925]
+const colorsDark = [0x85CED1,0xB4D7FD,0xD3C6FC,0xF7D29E,0xFFBFD9,0xD3ECAA]
+
+function tint(rgb: number): ColorFilter {
+  return new ColorFilter([0,0,0,0,(rgb >> 16)/255,0,0,0,0,((rgb >> 8)&255)/255,
+    0,0,0,0,(rgb&255)/255,0,0,0,1,0])
 }
-const days = ['一', '二', '三', '四', '五', '六', '日']
-const exams = ['待考试', '时间待定', '已结束']
 
 function setToday(s: Session, weeks: Week[]): void {
   const now = Date.now()
@@ -65,134 +82,166 @@ export struct Academic {
   @ObjectLink s: Session
   page: string = ''
   @State busy: boolean = false
+  @State syncing: boolean = false
+  @State dark: boolean = false
   @State error: string = ''
   @State section: string = ''
-  @State checked: string = ''
+  @State raw: string = ''
+  @State caption: string = ''
+  @State empty: string = ''
   @State weeks: Week[] = []
-  @State index: number = 0
-  @State selected: number = schoolDay(Date.now())
   @State notice: string = ''
   @State revision: number = 0
-  @State batch: Batch | undefined = undefined
-  @State numbers: number[] = []
-  @State items: Card[] = []
   @State summary: Card[] = []
-  @State search: string = ''
-  @State group: string = ''
-  @State profileHidden: boolean = false
-  @State gpaRaw: string = ''
-  @State scoresRaw: string = ''
-  @State limit: number = 20
+  @State jobs: SchoolJob[] = []
+  @State fields: SchoolField[] = []
   @State username: string = ''
   private requestId: number = 0
+  private syncId: number = 0
+  private dialog?: CustomDialogController
+  private finish?: (body: string) => void
 
   aboutToAppear(): void {
-    this.readData(sections[this.page])
+    this.dark = (this.getUIContext().getHostContext() as common.UIAbilityContext)?.config?.colorMode ===
+      ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+    this.section = sections[this.page]
+    this.revision = this.s.schoolRevision
+    if (this.s.demo) {
+      this.raw = this.section === 'rooms' ? sampleRooms(Date.now()) : sampleExams(Date.now())
+      return
+    }
+    this.readData()
   }
 
   aboutToDisappear(): void {
     this.requestId++
+    this.stopSync()
   }
 
-  private applyData(section: string, raw: string, offline: boolean): void {
-    if (section === 'schedule/snapshot') {
-      const weeks = parseWeeks(raw)
-      if (this.weeks.length && !weeks.length) return
-      this.weeks = weeks
-      setToday(this.s, weeks)
-      this.s.offlineSchedule = offline
-    } else if (section === 'rooms') {
-      const data = JSON.parse(raw) as Batch | null
-      if (data && data.rooms.length) {
-        this.checked = checkedTime(data.checked_at)
-        this.numbers = Array.from(new Set(data.rooms.map((r) => r.week))).sort((a: number, b: number) => a - b)
-        this.batch = data
+  private stopSync(): void {
+    this.syncId++
+    this.finish?.('')
+    this.dialog?.close()
+    this.dialog = undefined
+    this.finish = undefined
+    this.syncing = false
+    this.notice = ''
+  }
+
+  private verify(state: SyncState): Promise<string> {
+    return new Promise<string>((resolve) => {
+      this.finish = resolve
+      this.dialog = new CustomDialogController({
+        builder: Verification({
+          stage: state.state, syncing: true, hint: state.hint ?? '', rejected: state.reason === 'code_rejected',
+          done: (action: string, code: string) => {
+            resolve(!action ? '' : action === 'password' ? JSON.stringify({ action: action, password: code }) :
+              action === 'submit' ? JSON.stringify({ action: action, code: code }) : JSON.stringify({ action: action }))
+          }
+        }),
+        autoCancel: false,
+        cancel: () => resolve('')
+      })
+      this.dialog.open()
+    })
+  }
+
+  private async sync(section: string): Promise<void> {
+    if (this.s.demo || !this.s.account || this.syncing || this.busy) return
+    if (this.username !== this.s.account.username || this.revision !== this.s.schoolRevision) return
+    const id = ++this.syncId
+    const owner = this.s.account
+    const current = (): boolean => id === this.syncId && owner === this.s.account && this.s.schoolRevision === this.revision
+    this.syncing = true
+    this.notice = '正在同步…'
+    this.error = ''
+    try {
+      const result = await syncSection(this.s, section, current, (label: string) => this.notice = label,
+        (state: SyncState) => this.verify(state), (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+      if (!current()) return
+      this.s.notify(result)
+      if (this.section === 'jobs') {
+        const raw = await this.s.api('school/' + (section === 'schedule' ? 'schedule/snapshot' : section))
+        if (!current()) return
+        if (section === 'schedule') setToday(this.s, parseWeeks(raw))
       }
-    } else {
-      const rows = JSON.parse(raw) as SchoolRow[]
-      this.items = cardsFor(section, rows, Date.now())
-      if (section === 'gpa') this.gpaRaw = raw
-      if (section === 'scores') this.scoresRaw = raw
-      this.checked = rows.map((row: SchoolRow) => checkedTime(row.checkedAt)).sort().pop() ?? ''
+      if (current()) await this.readData(true)
+    } catch (e) {
+      if (current()) this.error = schoolError((e as Error).message)
+    } finally {
+      if (id === this.syncId) {
+        this.finish = undefined
+        this.dialog = undefined
+        this.syncing = false
+        this.notice = ''
+      }
     }
   }
 
-  private async readData(section: string, force: boolean = false): Promise<void> {
+  private display(path: string, raw: string, local: boolean): void {
+    if (!raw) return
+    if (path === 'jobs') {
+      this.jobs = JSON.parse(raw) as SchoolJob[]
+    } else if (path === 'gpa' && this.section === 'scores') {
+      this.summary = cardsFor('gpa', JSON.parse(raw) as SchoolRow[], Date.now()).filter((row: Card) => row.title === '累计')
+    } else if (path === 'schedule/snapshot') {
+      this.weeks = parseWeeks(raw)
+      setToday(this.s, this.weeks)
+      this.s.offlineSchedule = local
+    } else if (path === 'profile') {
+      this.fields = profileFields(raw)
+    } else if (path === 'cet') {
+      this.fields = cetRows(raw)
+    }
+    if (path === this.section) this.raw = raw
+    if (this.raw && !['rooms','jobs','schedule/snapshot'].includes(this.section)) {
+      const info = schoolInfo(this.section, this.raw, this.jobs)
+      this.caption = info.caption
+      this.empty = info.empty
+    }
+  }
+
+  private async readData(force: boolean = false): Promise<void> {
     const owner = this.s.account
-    if (!owner || !this.s.signedIn) return
+    if (!owner || !this.s.signedIn || this.s.demo) return
     const id = ++this.requestId
+    if (this.revision !== this.s.schoolRevision || this.username !== owner.username) {
+      this.raw = ''
+      this.caption = ''
+      this.empty = ''
+      this.weeks = []
+      this.fields = []
+      this.jobs = []
+      this.summary = []
+    }
     this.username = owner.username
     this.revision = this.s.schoolRevision
-    this.section = section
+    const current = (): boolean => id === this.requestId && this.s.account === owner && this.s.schoolRevision === this.revision
     this.busy = true
     this.error = ''
     this.notice = ''
-    this.group = section === 'exams' ? exams[0] : ''
-    this.search = ''
-    this.limit = 20
-    this.checked = ''
-    this.summary = []
-    this.items = []
-    this.gpaRaw = ''
-    this.scoresRaw = ''
-    this.weeks = []
-    this.batch = undefined
-    this.numbers = []
-    this.index = 0
-    const path = 'school/' + section
-    const saved = this.s.schoolCopy(path)
-    const current = (): boolean => id === this.requestId && this.s.account === owner &&
-      this.s.schoolRevision === this.revision
-    if (saved) {
-      try {
-        this.applyData(section, saved, true)
-        this.busy = false
-        this.notice = '本机副本 · 正在核对更新'
-        if (section === 'scores') {
-          const gpa = this.s.schoolCopy('school/gpa')
-          if (gpa) this.summary = cardsFor('gpa', JSON.parse(gpa) as SchoolRow[], Date.now())
-        }
-      } catch { /* A corrupt copy must not block a new download. */ }
-    }
+    const section = this.section
+    const paths = ['rooms','jobs','schedule/snapshot'].includes(section) ? [section] :
+      section === 'scores' ? [section, 'gpa', 'jobs'] : [section, 'jobs']
     try {
-      if (!force && !this.busy && section !== 'schedule/snapshot' && this.s.cache.currentDay(path) &&
-        (section !== 'scores' || this.s.cache.currentDay('school/gpa'))) {
-        this.notice = '本机副本 · 今日已读取'
-        return
-      }
-      const raw = await this.s.api(path)
-      if (!current()) return
-      if (raw !== saved || this.busy) this.applyData(section, raw, false)
-      if (section === 'schedule/snapshot') this.s.offlineSchedule = false
-      this.notice = ''
-      this.busy = false
-      if (section === 'scores') {
-        try {
-          const gpa = await this.s.api('school/gpa')
-          if (current()) this.summary = cardsFor('gpa', JSON.parse(gpa) as SchoolRow[], Date.now())
-        } catch {
-          if (current()) this.notice = '学分绩暂未更新'
+      for (const path of paths) {
+        const copy = this.s.schoolCopy('school/' + path)
+        if (copy) {
+          try { this.display(path, copy, true) } catch { /* Re-read the damaged copy below. */ }
         }
+      }
+      for (const path of paths) {
+        const endpoint = 'school/' + path
+        if (!force && this.raw && section !== 'jobs' && path !== 'schedule/snapshot' && this.s.cache.currentDay(endpoint)) continue
+        const raw = await this.s.api(endpoint)
+        if (!current()) return
+        this.display(path, raw, false)
       }
     } catch (e) {
-      if (!current()) return
-      const status = (e as Error).message
-      if (!this.busy && status !== 'HTTP 401' && status !== 'HTTP 403') {
-        this.notice = '未能核对更新 · 正在显示本机副本'
-      } else {
-        this.error = status === 'HTTP 401' ? '登录已过期，请重新登录' :
-          status === 'HTTP 403' ? '请先核验学校身份' : '读取失败，请稍后重试'
-      }
+      if (current()) this.error = schoolError((e as Error).message) + (this.raw ? ' 显示已保存资料。' : '')
     } finally {
       if (id === this.requestId) this.busy = false
     }
-  }
-
-  private visible(): Card[] {
-    const items = this.batch ? roomCards(this.batch.rooms, this.numbers[this.index], this.selected) : this.items
-    const q = this.search.trim().toLowerCase()
-    return items.filter((c: Card) => (!this.group || c.group === this.group) &&
-      (!q || (c.title + ' ' + c.note).toLowerCase().includes(q)))
   }
 
   @Builder
@@ -203,39 +252,12 @@ export struct Academic {
   }
 
   @Builder
-  switchWeek() {
-    Row({ space: 8 }) {
-      Column({ space: 4 }) {
-        Text('第 ' + (this.numbers[this.index]) + ' 周')
-          .fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-        Text(this.batch?.term ?? '').schoolCaption()
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Button('‹').accessibilityText('上一周').enabled(this.index > 0).fontSize(23)
-        .backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
-        .onClick(() => { this.index-- })
-      Button('›').accessibilityText('下一周').fontSize(23)
-        .enabled(this.index + 1 < this.numbers.length)
-        .backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
-        .onClick(() => { this.index++ })
-    }.width('100%')
-    Row() {
-      ForEach(days, (label: string, i: number) => {
-        Text('周' + label)
-          .fontSize(12).textAlign(TextAlign.Center).height(42).layoutWeight(1).borderRadius(12)
-          .fontColor(i === this.selected ? Color.White : $r('app.color.ink'))
-          .backgroundColor(i === this.selected ? '#005E70' : Color.Transparent)
-          .onClick(() => { this.selected = i })
-      })
-    }.width('100%')
-  }
-
-  @Builder
   summaryPanel(data: Card) {
     Row({ space: 8 }) {
       ForEach(['学分绩', '成绩排名'], (title: string, i: number) => {
         Column({ space: 5 }) {
           Text(i ? '专业排名' : title).schoolCaption()
-          Text((this.section === 'profile' ? this.profileHidden : this.s.gradesHidden) ? '•••' : i ? data.group : data.value)
+          Text(this.s.gradesHidden ? '•••' : i ? data.group : data.value)
             .fontSize(25).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         }.alignItems(HorizontalAlign.Start).layoutWeight(1).onClick(() => this.s.open(title))
       })
@@ -243,136 +265,195 @@ export struct Academic {
   }
 
   @Builder
-  filters() {
-    if (['scores', 'gpa', 'cet', 'profile'].includes(this.section)) {
-      Row() {
-        Text(this.section === 'scores' ? '成绩概览' : '仅供本人查看').fontColor($r('app.color.ink'))
-          .fontSize(18).fontWeight(FontWeight.Bold).layoutWeight(1)
-        this.chip((this.section === 'profile' ? this.profileHidden : this.s.gradesHidden) ? '显示' : '隐藏', this.section === 'profile' ? this.profileHidden : this.s.gradesHidden, () => {
-          if (this.section === 'profile') this.profileHidden = !this.profileHidden
-          else this.s.setGradesHidden(!this.s.gradesHidden)
-        })
-      }.width('100%')
-    }
-    if (this.section === 'scores') {
-      ForEach(this.summary.filter((c: Card) => c.title === '累计'), (row: Card) => {
-        this.summaryPanel(row)
+  signIn() {
+    Column({ space: 12 }) {
+      Image(icon(this.page)).width(46).height(46).padding(10).backgroundColor($r('app.color.foam')).borderRadius(15)
+      Text('登录后查看' + this.page).fontWeight(FontWeight.Bold).fontSize(19).fontColor($r('app.color.ink'))
+      Text('请使用本人的教务账号，或已核验学校身份的问小懂账号。').schoolCaption()
+      Button('教务处登录').width('100%').backgroundColor('#005E70').fontColor(Color.White)
+        .onClick(() => this.s.open('教务处登录'))
+      Button('账号登录').width('100%').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+        .onClick(() => this.s.open('账号登录'))
+      this.chip('查看离线示例', false, () => {
+        const page = this.page
+        this.s.enterDemo()
+        this.s.open(page)
       })
-      Row({ space: 10 }) {
-        this.chip('学分绩', false, () => this.s.open('学分绩'))
-        this.chip('成绩排名', false, () => this.s.open('成绩排名'))
-      }
-    }
-    if (this.section === 'exams') {
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(exams, (label: string) => {
-              this.chip((label || '全部学期') + (this.section === 'exams' ?
-                ' ' + this.items.filter((c: Card) => c.group === label).length : ''), this.group === label,
-                () => { this.group = label; this.limit = 20 })
-            })
-        }
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-    }
-    if (this.batch) {
-      Search({ value: this.search, placeholder: '搜索教学楼或教室' })
-        .backgroundColor($r('app.color.paper')).onChange((v: string) => this.search = v)
-    }
-    if (this.section === 'progress') {
-      Text('仅供参考，毕业认定以学校审核为准。').schoolCaption()
-    }
+    }.padding(20).width('100%').borderRadius(22).backgroundColor($r('app.color.paper'))
   }
 
   @Builder
-  list(rows: Card[]) {
-    if (!rows.length) {
-      Text(this.batch ? '该时段暂无已核实的空闲教室' : this.weeks.length ? '所选时段未排课' :
-        this.items.length ? '没有符合条件的记录' : '暂无已核实的' + this.page + '记录').schoolCaption().padding(16)
-    } else {
-      Column() {
-        ForEach(rows.slice(0, this.limit), (row: Card) => {
-          Row({ space: 10 }) {
-            Image(icon(this.page)).width(36).height(36).padding(9).borderRadius(12).backgroundColor($r('app.color.foam'))
-            Column({ space: 5 }) {
-              Text(row.title).fontSize(16).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
-              if (row.note) {
-                Text(row.note).schoolCaption()
-              }
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            if (row.value) {
-              Text((this.section === 'profile' ? this.profileHidden : this.section === 'cet' && this.s.gradesHidden) ? '•••' : row.value)
-                .fontSize(this.section === 'scores' ? 21 : 15).fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.teal')).constraintSize({ maxWidth: '45%' })
-            }
-          }.width('100%').padding(14)
-          Divider().color($r('app.color.rule'))
-        })
-      }.borderRadius(20).backgroundColor($r('app.color.paper')).width('100%')
-      if (rows.length > this.limit) {
-        this.chip('查看更多', false, () => this.limit += 20)
+  action(label: string, run: () => void) {
+    Button(label).type(ButtonType.Capsule).height(44).padding({ left: 12, right: 12 })
+      .backgroundColor(Color.Transparent).fontColor($r('app.color.teal')).fontSize(14)
+      .enabled(!this.busy && !this.syncing).onClick(run)
+  }
+
+  @Builder
+  top() {
+    Stack() {
+      Text(this.section === 'gpa' ? '学分绩与排名' : this.page).fontSize(19).fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: '58%' })
+      Row() {
+        Image($r('app.media.mint_chevron_left')).width(40).height(40).padding(9).borderRadius(20)
+          .backgroundColor($r('app.color.paper')).colorFilter(tint(this.dark ? 0xE6F4F5 : 0x0E2731))
+          .accessibilityText('返回').onClick(() => this.s.nav.pop())
+        Blank()
+        if (this.s.demo) {
+          Text('演示数据').schoolCaption()
+        } else if (this.s.account) {
+          if (['scores','cet','gpa'].includes(this.section)) {
+            Image(this.s.gradesHidden ? $r('app.media.mint_eye_off') : $r('app.media.mint_eye'))
+              .width(40).height(40).borderRadius(20).padding(9).backgroundColor($r('app.color.paper'))
+              .colorFilter(tint(this.dark ? 0xE6F4F5 : 0x0E2731))
+              .accessibilityText(this.s.gradesHidden ? '显示成绩与排名' : '隐藏成绩与排名')
+              .onClick(() => this.s.setGradesHidden(!this.s.gradesHidden))
+          } else if (this.section === 'rooms') {
+            this.action('更新缓存', () => this.readData(true))
+          } else if (this.section !== 'jobs' && this.s.school) {
+            this.action('同步教务', () => this.sync(this.section.split('/')[0]))
+          }
+        }
+      }.width('100%').padding({ left: 16, right: 12 })
+    }.width('100%').constraintSize({ minHeight: 56 })
+  }
+
+  @Builder
+  hub() {
+    Column() {
+      ForEach(hubPages, (title: string, i: number) => {
+        if (i > 0) {
+          Divider().color($r('app.color.ink')).opacity(0.07).margin({ left: 68 })
+        }
+        Row({ space: 12 }) {
+          Image(hubImages[i]).width(40).height(40).padding(9).borderRadius(13)
+            .backgroundColor((this.dark ? tilesDark : tilesLight)[i % 6])
+            .colorFilter(tint((this.dark ? colorsDark : colorsLight)[i % 6]))
+          Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+          Image($r('app.media.mint_chevron_right')).width(16).height(16)
+            .colorFilter(tint(this.dark ? 0xACC7CC : 0x506D75))
+        }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 }).onClick(() => this.s.open(title))
+      })
+    }.width('100%').borderRadius(22).clip(true).backgroundColor($r('app.color.paper'))
+    Text('同步管理').fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+    Column() {
+      ForEach(syncTitles, (title: string, i: number) => {
+        if (i > 0) {
+          Divider().color($r('app.color.ink')).opacity(0.07)
+        }
+        Row() {
+          Column({ space: 3 }) {
+            Text(title === '四六级成绩' ? '四六级' : title).fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.ink'))
+            Text(taskLabel(this.jobs, sections[title].split('/')[0])).schoolCaption()
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          if (this.s.school) {
+            this.action('同步', () => this.sync(sections[title].split('/')[0]))
+          }
+        }.width('100%').padding({ top: 8, bottom: 8 })
+      })
+    }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: 4 }).borderRadius(22)
+      .backgroundColor($r('app.color.paper'))
+  }
+
+  @Builder
+  records() {
+    if (this.empty && !this.busy && !this.error) {
+      Text(this.empty).fontSize(16).fontColor($r('app.color.ink'))
+    }
+    if (this.section === 'rooms') {
+      RoomBoard({ s: this.s, raw: this.raw })
+    } else if (this.section === 'schedule/snapshot') {
+      if (this.weeks.length) {
+        TimetableView({ s: this.s, weeks: this.weeks, onTimesChanged: () => setToday(this.s, this.weeks) })
+      } else {
+        Text('暂无新的完整周课表，可手动同步。').schoolCaption()
       }
+      this.chip('重新读取', false, () => this.readData(true))
+    } else if (this.section === 'scores') {
+      ForEach(this.summary, (row: Card) => {
+        this.summaryPanel(row)
+      })
+      ScoreDetails({ s: this.s, raw: this.raw, hidden: this.s.gradesHidden })
+    } else if (this.section === 'profile') {
+      Column({ space: 8 }) {
+        ForEach(this.fields, (field: SchoolField) => {
+          Row({ space: 8 }) {
+            Text(field.name).fontSize(16).fontColor($r('app.color.muted')).layoutWeight(42)
+            Text(field.value).fontSize(16).fontColor($r('app.color.ink')).layoutWeight(58)
+          }.width('100%')
+        })
+      }.width('100%').padding(16).borderRadius(22).backgroundColor($r('app.color.paper'))
+      Text('仅供本人查看。').schoolCaption().fontSize(14)
+    } else if (!this.empty) {
+      if (this.section === 'gpa') {
+        SchoolTrends({ s: this.s, raw: this.raw, hidden: this.s.gradesHidden, rankFirst: this.page === '成绩排名' })
+      } else if (this.section === 'exams') {
+        ExamBoard({ s: this.s, raw: this.raw })
+      } else if (this.section === 'progress') {
+        StudyProgress({ s: this.s, raw: this.raw })
+      } else if (this.section === 'innovation') {
+        InnovationBoard({ s: this.s, raw: this.raw })
+      } else if (this.section === 'cet') {
+        ForEach(this.fields, (field: SchoolField) => {
+          Column({ space: 8 }) {
+            Row({ space: 10 }) {
+              Text(field.name).layoutWeight(1).fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+              Text(this.s.gradesHidden ? '•••' : field.value).fontColor($r('app.color.teal'))
+                .fontSize(this.s.gradesHidden || field.value === '未公布' ? 16 : 28).fontWeight(FontWeight.Bold)
+            }.width('100%')
+            Text(field.date).schoolCaption().fontSize(14)
+          }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(22).backgroundColor($r('app.color.paper'))
+        })
+      }
+    }
+    if (!this.s.demo && !['rooms','schedule/snapshot'].includes(this.section)) {
+      Row() {
+        Text(this.caption).schoolCaption().fontSize(12).layoutWeight(1)
+        if (this.s.school && ['scores','gpa','cet'].includes(this.section)) {
+          this.action('同步教务', () => this.sync(this.section))
+        }
+      }.width('100%')
     }
   }
 
   build() {
-    Column({ space: 12 }) {
-      if (!this.s.signedIn || this.s.account?.username !== this.username) {
-        Column({ space: 12 }) {
-          Image(icon(this.page)).width(46).height(46).padding(10).backgroundColor($r('app.color.foam')).borderRadius(15)
-          Text('登录后查看' + this.page).fontWeight(FontWeight.Bold).fontSize(19).fontColor($r('app.color.ink'))
-          Text('请使用本人的教务账号，或已核验学校身份的问小懂账号。').schoolCaption()
-          Button('教务处登录').width('100%').backgroundColor('#005E70').fontColor(Color.White)
-            .onClick(() => this.s.open('教务处登录'))
-          Button('账号登录').width('100%').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
-            .onClick(() => this.s.open('账号登录'))
-          this.chip('查看离线示例', false, () => {
-            const page = this.page
-            this.s.enterDemo()
-            this.s.open(page)
-          })
-        }.padding(20).width('100%').borderRadius(22).backgroundColor($r('app.color.paper'))
-      } else if (this.revision !== this.s.schoolRevision) {
-        Text('本机教务副本已清除，请重新读取或核验学校身份。').schoolCaption()
-        this.chip('重新读取', true, () => this.readData(this.section, true))
-        this.chip('学校身份', false, () => this.s.open('学校身份'))
-      } else if (this.busy) {
-        LoadingProgress().width(38).height(38).color($r('app.color.teal'))
-      } else if (this.error) {
-        Text(this.error).schoolCaption()
-        this.chip('重试', true, () => this.readData(this.section, true))
-        this.chip('学校身份', false, () => this.s.open('学校身份'))
-      } else {
-        if (this.notice) {
-          Text(this.notice).schoolCaption()
-        }
-        if (this.weeks.length) {
-          TimetableView({ s: this.s, weeks: this.weeks, onTimesChanged: () => setToday(this.s, this.weeks) })
-        } else if (this.batch) {
-          this.switchWeek()
-          Text('仅列出地点明确的空闲大节，请按教学周核对日期。').schoolCaption()
-        } else {
-          this.filters()
-        }
-        if (this.section === 'scores' && this.scoresRaw) {
-          ScoreDetails({ s: this.s, raw: this.scoresRaw, hidden: this.s.gradesHidden })
-        } else if (this.section === 'gpa' && this.gpaRaw) {
-          SchoolTrends({ s: this.s, raw: this.gpaRaw, hidden: this.s.gradesHidden, rankFirst: this.page === '成绩排名' })
-        } else if (!this.weeks.length) {
-          this.list(this.visible())
-        }
-        if (this.checked) {
-          Text('最近核实于 ' + this.checked).schoolCaption()
-        }
-        this.chip('重新读取', false, () => this.readData(this.section, true))
-        if (this.page === '教务个人数据') {
-          this.chip(this.section === 'profile' ? '四六级成绩' : '个人资料', false,
-            () => this.readData(this.section === 'profile' ? 'cet' : 'profile'))
-          ForEach(['课程表', '查成绩', '考试安排', '空闲教室', '学分绩', '成绩排名', '学习进度', '创新学分'],
-            (title: string) => {
-              this.chip(title, false, () => this.s.open(title))
-            })
-        }
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    Column() {
+      this.top()
+      Scroll() {
+        Column({ space: this.section === 'rooms' ? 9 : 12 }) {
+          if (!this.s.demo && (!this.s.account || this.username !== this.s.account?.username)) {
+            this.signIn()
+          } else if (this.s.schoolRevision !== this.revision) {
+            Text('本机教务副本已清除，请重新读取或核验学校身份。').schoolCaption()
+            this.chip('重新读取', true, () => this.readData(true))
+            this.chip('学校身份', false, () => this.s.open('学校身份'))
+          } else {
+            if (this.notice) {
+              Row() {
+                Text(this.notice).schoolCaption().layoutWeight(1)
+                if (this.syncing) {
+                  Button('停止等待').onClick(() => this.stopSync())
+                }
+              }.width('100%')
+            }
+            if (this.error) {
+              Text(this.error).fontColor($r('app.color.amber')).fontSize(14)
+              this.action('重新读取', () => this.readData(true))
+            }
+            if (this.section === 'jobs') {
+              this.hub()
+            } else if (this.raw) {
+              this.records()
+            } else if (this.busy) {
+              LoadingProgress().width(38).height(38).color($r('app.color.teal'))
+            }
+          }
+        }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 640 })
+          .padding({ left: this.section === 'rooms' ? 10 : 16, right: this.section === 'rooms' ? 10 : 16,
+            top: 10, bottom: 30 })
+      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+    }.width('100%').height('100%')
   }
 }

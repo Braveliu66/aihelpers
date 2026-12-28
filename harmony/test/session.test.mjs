@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
-const model = ['Timetable','ContentCache','ProfileData'].map(name=>readFileSync(new URL('../entry/src/main/ets/'+name+'.ets',import.meta.url),'utf8')
+const model = ['Timetable','RoomBoardData','ContentCache','ProfileData'].map(name=>readFileSync(new URL('../entry/src/main/ets/'+name+'.ets',import.meta.url),'utf8')
   .replace(/^import .*$/gm,'').replaceAll('export ','')).join('\n')
 const code = model + '\n' + readFileSync(new URL('../entry/src/main/ets/Session.ets',import.meta.url),'utf8')
   .split('@Observed')[1].replace('export class','class').replace('export function','function')
@@ -301,4 +301,16 @@ test('only differences between identified weeks trigger a schedule change',async
   current='教学楼'
   await s.api(path)
   assert.ok(s.cache.changeTime(path)>0)
+})
+test('invalid partial room batches never replace a complete offline copy, jobs are not school records',async()=>{
+  let reply=JSON.stringify({first_week:1,last_week:1,rooms:[{week:1,room:'M102',building:'M楼'}]})
+  const s=fixture(async()=>reply)
+  s.accept({username:'a',schoolLogin:true})
+  const previous=await s.api('school/rooms')
+  reply=JSON.stringify({...JSON.parse(previous),last_week:2})
+  await assert.rejects(s.api('school/rooms'))
+  assert.equal(s.schoolCopy('school/rooms'),previous)
+  reply='[{"state":"done","section":"progress"}]'
+  assert.equal(await s.api('school/jobs'),reply)
+  assert.equal(s.schoolCopy('school/jobs'),reply)
 })

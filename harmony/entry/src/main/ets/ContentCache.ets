@@ -1,9 +1,10 @@
+import { validateRoomBatch } from './RoomBoardData'
 import { relationalStore } from '@kit.ArkData'
 import { parseWeeks, SchoolRow, Batch, cardsFor, Week, Lesson, todayIndex, schoolDay, Card } from './Timetable'
 
 export const cacheLimit = 500 * 1024 * 1024
 const cacheDay = 86400000
-const schoolPaths = ['schedule/snapshot', 'scores', 'exams', 'gpa', 'progress', 'profile', 'cet', 'innovation', 'rooms']
+const schoolPaths = ['schedule/snapshot', 'scores', 'exams', 'gpa', 'progress', 'profile', 'cet', 'innovation', 'rooms', 'jobs']
 
 export function cacheModule(path: string): string {
   const route = path.split('?')[0]
@@ -51,11 +52,11 @@ export function schoolResult(path: string, raw: string, previous: string): strin
   } else if (section === 'rooms') {
     const batch = JSON.parse(raw) as Batch | null
     if (!batch && previous) throw new Error('Missing rooms')
-    if (batch && !Array.isArray(batch.rooms)) throw new Error('Invalid rooms')
+    validateRoomBatch(raw)
   } else {
     const rows = JSON.parse(raw) as SchoolRow[]
     if (!Array.isArray(rows)) throw new Error('Invalid section')
-    cardsFor(section, rows, Date.now())
+    if (section === 'scores' || section === 'gpa') cardsFor(section, rows, Date.now())
   }
   return raw
 }
