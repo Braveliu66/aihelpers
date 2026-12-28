@@ -1,0 +1,15 @@
+---
+title: 复盘与统计 · 记录归属和可选引用
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/JournalStore.kt Android/app/src/main/java/cn/youpu/campus/JournalSession.kt Android/app/src/main/java/cn/youpu/campus/StatisticsData.kt Android/app/src/main/java/cn/youpu/campus/PrivateExport.kt harmony/entry/src/main/ets/Journal.ets
+flowchart TD
+    Day["选择日期"] --> Draft["填写日记与心情"]
+    Choice["本人授权读取的待办与专注记录"] --> Preview["展示当日汇总"]
+    Preview -->|勾选保留| Draft
+    Draft --> Check{"当天记录版本仍有效？"}
+    Check -->|是| Record["保存本机复盘与所选快照"]
+    Check -->|否| Review["重新核对当日记录"]
+    Record -->|本人创建后续事项| Task["交待办按来源去重"]
+    Record -->|删除| Trash["回收复盘，保留独立待办"]
+    Data["各业务已有记录"] --> Stats["按获准范围生成统计"]
+    Data --> Export["本人选择范围后导出本机副本"]

@@ -1,0 +1,15 @@
+---
+title: 教务 · 查看已有记录与发起同步
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AcademicPages.kt Android/app/src/main/java/cn/youpu/campus/AcademicStore.kt harmony/entry/src/main/ets/Academic.ets web/src/academic.tsx server/crates/demo/src/school.rs server/crates/school/src/sync.rs
+flowchart TD
+    Open["进入课表、考试、成绩或学业进度"] --> View["显示获准的本人记录和核实时间"]
+    Open --> Query["向平台核对已有记录"]
+    Query -->|有更新| View
+    Query -->|权限失效| Hide["停止展示受限记录"]
+    Choice["在支持同步的端选择栏目"] --> Consent{"本人已授权且会话有效？"}
+    Consent -->|需要验证| Login["转本人继续验证"]
+    Consent -->|是| Job["平台安排分项同步"]
+    Job -->|核实成功| Query
+    Job -->|失败| Notice["提示未更新，区分无数据与未知"]
+    Room["空闲教室"] --> Snapshot["筛选平台已有的校区快照"]

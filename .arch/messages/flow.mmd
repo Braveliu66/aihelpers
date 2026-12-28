@@ -1,0 +1,15 @@
+---
+title: 消息中心 · 到达、阅读和提醒分开处理
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx
+flowchart TD
+    Wake["前台变化提示或后台检查"] --> Read["按账号向服务核对公告与互动"]
+    Read --> Inbox["更新本机消息列表"]
+    Inbox -->|确认公告已收| Receipt["同步送达状态"]
+    Inbox -->|打开详情| Open["复核原内容权限"]
+    Open -->|允许| Detail["展示详情并记录相应阅读状态"]
+    Open -->|拒绝| Closed["不展示受限原文"]
+    Plan["本机日程和提醒"] --> Notify{"时机、偏好与通知权限允许？"}
+    Inbox --> Notify
+    Notify -->|允许| System["系统通知"]
+    Notify -->|受限| App["保留应用内入口"]

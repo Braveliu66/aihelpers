@@ -1,0 +1,17 @@
+---
+title: 陪伴与委托 · 从候选建议到触达
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AgentCoordinator.kt Android/app/src/main/java/cn/youpu/campus/AgentWork.kt Android/app/src/main/java/cn/youpu/campus/InterventionPolicy.kt Android/app/src/main/java/cn/youpu/campus/AgentTaskStore.kt Android/app/src/main/java/cn/youpu/campus/PlanFeedbackStore.kt
+flowchart TD
+    Trigger["用户委托或已开启的主动分析"] --> Task["检查当前身份、任务版本与可用来源"]
+    Task -->|本机可完成| Advice["生成候选建议"]
+    Task -->|需要后台模型| Budget{"已单独授权且预算允许？"}
+    Budget -->|否| Stop["跳过后台调用"]
+    Budget -->|是| Queue["排队并在执行时复核"]
+    Queue --> Advice
+    Advice --> Time{"事实可靠、仍可行动且允许打扰？"}
+    Time -->|否| Desk["仅在工作台查看或延后"]
+    Time -->|是| Notify["按提醒权限触达"]
+    Desk --> Action["用户选择、调整或反馈"]
+    Notify --> Action
+    Action -->|需要写入| Plan["交规划或待办复核"]

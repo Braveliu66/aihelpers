@@ -1,0 +1,14 @@
+---
+title: 多目标试排与撤销保护
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/UnifiedPlanner.kt Android/app/src/main/java/cn/youpu/campus/PlanUndo.kt Android/app/src/main/java/cn/youpu/campus/AgentTaskStore.kt
+flowchart TD
+    A["汇总有效目标与待办"] --> B["共享事项只计一次，合并限制条件"]
+    B --> C["避开已有占用与锁定安排，报告缺口"]
+    C --> D["保存草案实例和选择范围"]
+    D --> E{"再次提交同一操作？"}
+    E -->|是| R["核对已有回执，避免重复写入"]
+    E -->|否| F["复核后在业务事务中写入并留回执"]
+    F --> G{"申请撤销时记录仍符合回执？"}
+    G -->|是| H["撤销对应修改"]
+    G -->|否| I["保护后续编辑"]

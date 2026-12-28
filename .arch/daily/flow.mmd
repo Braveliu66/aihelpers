@@ -1,0 +1,14 @@
+---
+title: AI 日报 · 公共出刊和个人阅读
+---
+%% 核对依据（仓库根目录） server/crates/school/src/daily.rs server/crates/school/src/bin/ai_daily.rs server/crates/demo/src/daily.rs Android/app/src/main/java/cn/youpu/campus/DailyWorker.kt scripts/register-ai-daily.ps1
+flowchart TD
+    Schedule["每日出刊任务"] --> Load["核对当期缓存与来源状态"]
+    Client["客户端查询平台"] --> Load
+    Load -->|当期有效| Report["返回本期日报"]
+    Load -->|需要更新| Check["合并并发请求，锁内复查"]
+    Check -->|允许且核实成功| Save["保存本期内容"]
+    Save --> Report
+    Check -->|关闭、未出刊或核验失败| Empty["不以旧内容替代本期"]
+    Report --> Read["阅读与收藏"]
+    Read --> Personal["按账号保存订阅和阅读状态"]

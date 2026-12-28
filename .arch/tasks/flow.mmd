@@ -1,0 +1,15 @@
+---
+title: 待办 · 本机编辑与可选同步
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskDatabase.kt Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts harmony/entry/src/main/ets/TaskData.ets server/crates/demo/src/tasks.rs
+flowchart TD
+    Input["手动创建、复盘或确认的计划"] --> Edit["编辑事项、日期、分组与重复规则"]
+    Edit --> Local["写入当前身份的本机记录"]
+    Local --> List["离线查看、完成、回收或恢复"]
+    List --> Edit
+    Local --> Choice{"Android 或学生 Web 已开启待办同步？"}
+    Choice -->|否| Device["保留在本机"]
+    Choice -->|是| Merge["按稳定标识合并变化并处理冲突"]
+    Merge --> Files{"本设备单独授权原件？"}
+    Files -->|是| Transfer["核对配额并传输附件"]
+    Files -->|否| Skip["不上传原件"]

@@ -1,0 +1,18 @@
+---
+title: Android 在线变化与重连
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/MessageSync.kt server/crates/demo/src/friendship/events.rs
+sequenceDiagram
+    participant A as 当前账号
+    participant S as 共享变化流
+    participant B as 业务接口
+    A->>S: 前台订阅
+    S-->>A: 就绪或主题变化，不带正文
+    A->>B: 按版本或游标复核权限与内容
+    B-->>A: 允许的增量或拒绝
+    opt 连接中断
+        A->>S: 仍在前台时退避重连
+        S-->>A: 恢复就绪
+        A->>B: 补查错过的变化
+    end
+    Note over A,B: 收到提示不代表送达或已读

@@ -1,0 +1,16 @@
+---
+title: 身份与授权 · 同一设备的多种入口
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/CampusModel.kt server/crates/demo/src/auth.rs server/crates/demo/src/paired.rs harmony/entry/src/main/ets/Session.ets web/serve.mjs
+flowchart TD
+    Start["选择入口"] --> Guest["访客或离线演示"]
+    Guest --> Local["仅展示对应的本机或演示内容"]
+    Start --> Login["平台账号登录"]
+    Start --> Verify["本人授权并完成教务验证"]
+    Verify -->|换取会话| Account["确定当前账号"]
+    Login --> Account
+    Account --> Profile["本机头像、昵称与个人设置"]
+    Account --> Gate{"本次操作是否满足身份、用途和范围？"}
+    Gate -->|通过| Use["按本次权限读写"]
+    Gate -->|未通过| Refuse["限制访问，不以演示资料填充"]
+    Account -->|退出或切换| Close["释放旧会话并隔离本机副本"]

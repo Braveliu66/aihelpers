@@ -1,0 +1,25 @@
+---
+title: 教务直登与本人验证
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs
+sequenceDiagram
+    actor U as 本人
+    participant C as 客户端
+    participant P as 平台
+    participant S as 校方
+    U->>C: 阅读授权并发起登录
+    C->>P: 提交本次登录请求
+    P->>S: 在隔离的浏览器会话中登录
+    opt 需要本人验证
+        S-->>P: 等待验证
+        P-->>C: 提示本人继续
+        U->>C: 完成验证操作
+        C->>P: 继续原流程
+        P->>S: 提交验证
+    end
+    alt 身份核实成功
+        S-->>P: 确认教务主体
+        P-->>C: 允许建立对应会话
+    else 未通过或过期
+        P-->>C: 返回失败或重新验证提示
+    end

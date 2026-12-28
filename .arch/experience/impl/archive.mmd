@@ -1,0 +1,13 @@
+---
+title: 求助转经验 · 保护原讨论
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/crates/demo/src/experience.rs server/migrations/016_experience.sql
+flowchart TD
+    A["提交设备保存讨论快照与图片"] --> B["回读成功后确认讨论版本"]
+    B --> C{"审核通过且复核权限、正文与讨论版本？"}
+    C -->|讨论变化| A
+    C -->|正文变化| D["保留原帖，作者重新核对"]
+    C -->|一致| E["同一事务发布经验、记录结果并删除原求助"]
+    E -->|失败| F["整体回滚"]
+    E -->|响应丢失| G["按申请查询转换结果"]
+    E -->|成功| H["本机保留只读归档与新经验入口"]

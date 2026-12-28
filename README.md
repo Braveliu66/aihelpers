@@ -2,7 +2,16 @@
 
 面向在校学生的个人助理，从哈尔滨工业大学（威海）的校园信息和个人规划做起。
 
-**接着上次工作，只需先看 [当前项目状态](docs/00-当前项目状态.md)。** 这里记录当前目标、最近一次实际结果和下一步。下面按问题查资料。
+**接着上次工作，只需先看 [当前项目状态](docs/00-当前项目状态.md)。** 这里记录当前目标、最近一次实际结果和下一步。查架构先看[系统边界](.arch/context.mmd)和[业务依赖](.arch/domains.mmd)，再到[系统架构](docs/02-系统架构.md)按业务找主流程、关键机制、源码和验收。
+
+**本地架构图网页**　Windows 安装 Node.js 22 或更新版本后，双击 [docs/architecture/open.cmd](docs/architecture/open.cmd)。首次通过 npm 下载固定版本的 Mermaid，后续离线生成并打开页面。可搜索业务、机制和源码名，点击图源或核对依据查看文件。改图后重新运行即可。
+
+其他平台在仓库根目录执行以下命令，再用浏览器打开 `.local/arch-preview/index.html`。生成目录不提交，页面不启动服务、不上传图源。
+
+```sh
+npm install --prefix .local/arch-preview --no-save --ignore-scripts --no-audit --no-fund mermaid@11.17.2
+node docs/architecture/build.mjs
+```
 
 | 要解决的问题 | 维护位置 |
 |---|---|

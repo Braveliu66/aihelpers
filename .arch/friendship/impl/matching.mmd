@@ -1,0 +1,13 @@
+---
+title: 交友轮次 · 并发与互选
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/social.rs
+flowchart TD
+    A["锁定截止轮次"] --> B["排除不符偏好、拉黑、已有关系与近期推荐"]
+    B --> C["按轮次规则计算双向候选并限制名额"]
+    C --> D{"报名版本与资格仍有效？"}
+    D -->|否| A
+    D -->|是| E["同事务保存推荐和揭晓事件"]
+    E --> F["按账号顺序锁定报名，复查关系与时效"]
+    F -->|单方选择| G["等待对方选择或到期"]
+    F -->|双方互选| H["建立关系与会话"]

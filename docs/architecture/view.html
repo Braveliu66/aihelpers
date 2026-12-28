@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>问小懂 · 架构图谱</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template-columns:264px 1fr;background:#f5f7fa;color:#182d47;font:14px "Microsoft YaHei",sans-serif}
+aside,main{display:flex;flex-direction:column;min-width:0;min-height:0}
+aside{padding:23px 14px 0;background:#102539;color:#edf7ff}
+.brand,header,footer,.tools{display:flex;align-items:center;gap:10px}
+.brand{white-space:nowrap;font-size:16px;gap:7px;font-weight:650;margin:0 6px 21px}
+small{font-size:11px;background:#254054;color:#a7e7d9;border-radius:6px;padding:4px 7px;margin-left:auto}
+input{color:white;background:#20394e;border:1px solid #365368;padding:11px 14px;border-radius:9px;margin:0 3px 12px}
+input::placeholder{color:#a2bacb}
+nav{overflow:auto;scrollbar-width:thin;scrollbar-color:#486074 transparent;padding:0 5px 24px 0}
+h2{font-size:12px;color:#87bebd;margin:18px 10px 7px;letter-spacing:1px}
+a{text-decoration:none;color:inherit}
+nav a{display:block;padding:8px 11px;border-radius:7px;line-height:1.45}
+nav .sub{font-size:13px;padding-left:25px;color:#b2c7d7}
+nav a:hover{background:#244158}
+nav [aria-current=page]{background:#ace9db;color:#113e42;font-weight:600}
+main{padding:25px 28px 18px;gap:18px}
+header{justify-content:space-between;flex-wrap:wrap}
+#path{font:12px Consolas,monospace;color:#57728b}
+h1{font-size:22px;margin:6px 0 0}
+button,.source,footer a{border-radius:7px;padding:8px 12px;color:#274360;border:1px solid #d9e1ec;background:white;cursor:pointer;font:inherit}
+button:hover,.source:hover,footer a:hover{background:#e2f4ef}
+.tools{gap:5px}
+.source{background:#185e5d;color:white;border-color:#185e5d;margin-left:6px}
+.source:hover{background:#114947}
+output{min-width:48px;text-align:center;font-variant-numeric:tabular-nums}
+section{flex:1;overflow:auto;border:1px solid #dae3ec;border-radius:14px;box-shadow:0 4px 14px #1f385608;background:radial-gradient(#dfe6ee .75px,transparent 1px) 0 0/19px 19px white;display:flex;padding:16px}
+section svg{margin:auto;flex:none}
+footer{flex-wrap:wrap;font-size:13px;color:#587189}
+footer a{font:12px Consolas,monospace;padding:6px 9px}
+@media(max-width:840px){
+ body{grid-template-columns:1fr;grid-template-rows:27dvh 1fr}
+ aside{padding:10px 14px 0}.brand{margin:0 4px 8px;font-size:16px}.brand svg{height:22px}
+ input{padding:7px 10px;margin-bottom:4px}main{padding:12px;gap:10px}h1{font-size:17px}
+ footer{max-height:12vh;overflow:auto;gap:5px}.tools{font-size:13px}section{padding:8px}
+}
+</style>
+</head>
+<body>
+<aside>
+<div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+<rect width="32" height="32" rx="9" fill="#9ae6d5"/><path d="M16 8 8 22h16Z" stroke="#164854" stroke-width="2"/>
+<g fill="#164854"><circle cx="16" cy="8" r="3.5"/><circle cx="8" cy="22" r="3.5"/><circle cx="24" cy="22" r="3.5"/></g>
+</svg>问小懂 · 架构图<small></small></div>
+<input type="search" placeholder="搜索业务、机制或源码…" aria-label="搜索架构图">
+<nav aria-label="架构图目录"></nav>
+</aside>
+<main>
+<header><div><div id="path"></div><h1></h1></div>
+<div class="tools">
+<button id="out" aria-label="缩小">−</button><output></output><button id="in" aria-label="放大">＋</button>
+<button id="fit">适应窗口</button><a class="source" target="_blank" rel="noopener">查看图源 ↗</a>
+</div></header>
+<section aria-label="架构图"></section>
+<footer></footer>
+</main>
+<script src="node_modules/mermaid/dist/mermaid.min.js"></script>
+<script>
+const diagrams = /*DIAGRAMS*/
+const $ = selector => document.querySelector(selector)
+const panel = $('section')
+let selected, scale, request = 0
+mermaid.initialize({
+  startOnLoad:false, securityLevel:'strict', theme:'base',
+  themeVariables:{fontFamily:'Microsoft YaHei, sans-serif',fontSize:'15px',
+    primaryColor:'#edf5ff',primaryTextColor:'#183850',primaryBorderColor:'#5182af',
+    lineColor:'#587a91',clusterBkg:'#f2faf8',clusterBorder:'#a2cfc7',edgeLabelBackground:'#fff'},
+  flowchart:{htmlLabels:false,nodeSpacing:45,rankSpacing:62,padding:12},sequence:{wrap:true}
+})
+
+function link(parent, text, url) {
+  const a = document.createElement('a')
+  a.textContent = text
+  a.href = url
+  parent.append(a)
+  return a
+}
+
+function menu() {
+  const nav = $('nav')
+  nav.replaceChildren()
+  let prev
+  const q = $('input').value.trim().toLowerCase()
+  for (const d of diagrams) {
+    if (![d.group,d.label,d.file,d.title,...d.refs].join(' ').toLowerCase().includes(q)) continue
+    if (prev !== d.group) {
+      const h = document.createElement('h2')
+      h.textContent = prev = d.group
+      nav.append(h)
+    }
+    const sub = d.file.includes('/impl/')
+    const a = link(nav, (sub ? '↳ ' : '') + d.label, '#' + d.file)
+    if (sub) a.className = 'sub'
+    if (d === selected) a.setAttribute('aria-current','page')
+  }
+  if (!nav.children.length) nav.textContent = '未找到匹配的图，试试业务名称。'
+}
+
+function zoom(value) {
+  const svg = panel.querySelector('svg')
+  if (!svg) return
+  const box = svg.viewBox.baseVal
+  const fit = Math.min((panel.clientWidth-34)/box.width,(panel.clientHeight-34)/box.height)
+  scale = value ? Math.min(5,Math.max(0.05,value)) : fit
+  svg.style.maxWidth = 'none'
+  svg.style.width = box.width * scale + 'px'
+  svg.style.height = box.height * scale + 'px'
+  $('output').textContent = Math.round(100*scale) + '%'
+}
+
+async function show() {
+  const id = ++request
+  const d = selected = diagrams.find(item => item.file === location.hash.slice(1)) || diagrams[0]
+  menu()
+  $('#path').textContent = '.arch/' + d.file
+  $('h1').textContent = d.title
+  $('.source').href = '../../.arch/' + d.file
+  const footer = $('footer')
+  footer.textContent = '核对依据'
+  for (const ref of d.refs) {
+    const label = ref.endsWith('/main.rs') ? ref.split('/').slice(-3).join('/') : ref.split('/').pop()
+    const a = link(footer, label, '../../' + ref)
+    a.title = ref
+    a.target = '_blank'
+    a.rel = 'noopener'
+  }
+  panel.textContent = '绘制中…'
+  try {
+    const { svg } = await mermaid.render('diagram' + id, d.source.replace(/^---[\s\S]*?\n---\n/, ''))
+    if (id !== request) return
+    panel.innerHTML = svg
+    panel.scrollTo(0,0)
+    zoom()
+  } catch (error) {
+    if (id === request) panel.textContent = '绘制失败，请检查图源。' + error.message
+  }
+}
+$('small').textContent = diagrams.length + ' 张'
+$('input').oninput = menu
+$('#fit').onclick = () => zoom()
+$('#in').onclick = () => zoom(scale*1.25)
+$('#out').onclick = () => zoom(scale/1.25)
+onhashchange = show
+onresize = () => zoom()
+show()
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+---
+title: 活动版本的公开与撤回
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/admin/src/events.rs server/migrations/032_campus_events.sql
+flowchart TD
+    A["编辑已有活动"] --> B{"锁定后版本与权限仍有效？"}
+    B -->|否| C["拒绝覆盖，请重新核对"]
+    B -->|是| D["保存新版本，重新核实认定依据"]
+    D -->|个人投稿| E["待审期间沿用已公开版本"]
+    E -->|审核通过| F["切换公开版本"]
+    D -->|认证组织有发布权| F
+    F --> G["按当前可见范围读取场次与图片"]
+    G -->|主办方取消| H["原场次可提示取消"]
+    G -->|管理下架| I["停止展示"]

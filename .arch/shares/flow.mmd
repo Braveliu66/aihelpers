@@ -1,0 +1,14 @@
+---
+title: 好物与美食 · 同校发布与互动
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/shares.rs server/crates/demo/src/share_feed.sql Android/app/src/main/java/cn/youpu/campus/ShareBoard.kt Android/app/src/main/java/cn/youpu/campus/ShareImages.kt harmony/entry/src/main/ets/Boards.ets
+flowchart TD
+    Enter["选择板块或编辑内容"] --> Identity{"本次同校访问是否有效？"}
+    Identity -->|否| Stop["拒绝跨范围请求"]
+    Identity -->|是| List["按学校、类别和排序分页"]
+    Identity -->|本人投稿| Clean["校验内容和链接，处理图片"]
+    Clean --> Write["保存或更新本人分享"]
+    Write --> List
+    List --> Detail["单独核验详情和图片权限"]
+    Detail --> Action["点赞、收藏、评论或举报"]
+    Detail --> External["本人主动打开外部链接"]

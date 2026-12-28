@@ -1,0 +1,13 @@
+---
+title: 主动干预的时机与复核
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/InterventionPolicy.kt Android/app/src/main/java/cn/youpu/campus/InterventionSignals.kt Android/app/src/main/java/cn/youpu/campus/AgentWork.kt
+flowchart TD
+    A["出现变化或计划缺口"] --> B{"来源获准且事实足够可靠？"}
+    B -->|否| C["仅应用内提示或不干预"]
+    B -->|是| D{"仍可行动，未忽略且未重复提醒？"}
+    D -->|否| E["结束本次判断"]
+    D -->|是| F{"正在专注、上课或免打扰？"}
+    F -->|是| G["延后，在唤醒时重新核对"]
+    G --> B
+    F -->|否| H["按强提醒选择和系统权限决定通知"]

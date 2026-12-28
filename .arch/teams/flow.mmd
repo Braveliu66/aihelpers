@@ -1,0 +1,14 @@
+---
+title: 临时组队 · 个人入口与学生开关
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql
+flowchart TD
+    Enter["进入组队"] --> Gate{"入口开放且资格有效？"}
+    Gate -->|否| Stop["不提供队内资料"]
+    Gate -->|是| Hall["浏览大厅或创建队伍"]
+    Hall --> Apply["提交加入申请"]
+    Apply --> Review{"队长批准且仍有名额？"}
+    Review -->|否| Out["未成为成员"]
+    Review -->|是| Member["建立成员身份和历史起点"]
+    Member --> Room["按成员资格查看公告与队内消息"]
+    Room --> End["退出、移除或到期后收回访问"]

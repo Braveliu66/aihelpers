@@ -1,0 +1,19 @@
+---
+title: Android 专注计时状态
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/FocusTimer.kt Android/app/src/test/java/cn/youpu/campus/FocusTest.kt
+stateDiagram-v2
+    state "空闲" as Idle
+    state "计时中" as Run
+    state "已暂停" as Pause
+    state "等待手动开始下一阶段" as Wait
+    [*] --> Idle
+    Idle --> Run: 开始
+    Run --> Pause: 保存有效时段和剩余时间
+    Pause --> Run: 从当前时刻继续
+    Run --> Wait: 手动模式到期
+    Wait --> Run: 开始下一阶段
+    Run --> Run: 按原截止时间自动推进
+    Run --> Idle: 停止或完成整组
+    Pause --> Idle: 停止
+    Wait --> Idle: 停止

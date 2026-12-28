@@ -1,0 +1,15 @@
+---
+title: 奶蛙 · 问答、工具与用户动作
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt Android/app/src/main/java/cn/youpu/campus/ModelUsage.kt harmony/entry/src/main/ets/AssistantPanel.ets web/src/Assistant.tsx
+flowchart TD
+    Input["选择对话、资料或联网模式"] --> Context["按当前身份和模式限定上下文"]
+    Context --> Local["本机查询或指令"]
+    Context --> Model{"已配置服务且允许本次发送？"}
+    Model -->|否| Remain["保留草稿与可用的本机功能"]
+    Model -->|是| Call["向选定模型提交本次输入"]
+    Call -->|支持工具且请求补查| Guard["Android 核对工具、参数与资料授权"]
+    Guard -->|获准的必要结果| Call
+    Call -->|完成| Reply["显示回答和可用的用量记录"]
+    Local --> Reply
+    Reply -->|建议业务变更| Approve["用户确认后交所属业务执行"]

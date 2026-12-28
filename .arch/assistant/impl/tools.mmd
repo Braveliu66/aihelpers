@@ -1,0 +1,15 @@
+---
+title: Android 校园工具 · 读取与外发分开授权
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/CampusToolRegistry.kt
+flowchart TD
+    A["限定本题资料和模型"] --> B["请求选定模型"]
+    B -->|提出工具请求| C{"工具开放且参数与本机权限有效？"}
+    C -->|否| X["不提供受限结果"]
+    C -->|是| D["只读已有记录，复用本题同条件查询"]
+    D --> E{"本次允许向所选模型外发？"}
+    E -->|否| X
+    E -->|是| F["只回传所需汇总，末轮关闭工具"]
+    F --> B
+    B -->|完成| G["展示回答与用量"]
+    B -->|断流或超时| H["不自动重发，不保存未完成回合"]
