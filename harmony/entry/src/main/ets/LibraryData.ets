@@ -1,0 +1,90 @@
+export interface LibraryItem {
+  id: string
+  kind: string
+  title: string
+  tags: string
+  note: string
+  url: string
+  favorite: boolean
+  deleted: boolean
+}
+
+const indexKey = 'library.index.v1'
+const prefix = 'library.item.'
+type Reader = (key: string) => string
+type Writer = (key: string, value: string, secondKey: string, secondValue: string) => boolean
+
+export function normalise(source: LibraryItem, host: (address: string) => string): LibraryItem {
+  const address = source.kind === 'link' ? source.url.trim() : ''
+  let fallback = source.note.trimStart().split(/\r\n?|\n/)[0].slice(0, 60)
+  if (source.kind === 'link') {
+    const invalid = '请使用完整的 HTTP 或 HTTPS 链接，网址不能包含账号或密码'
+    const authority = /^https?:\/\/([^/?#]+)/i.exec(address)?.[1]
+    if (!authority || authority.includes('@') || /[\s\\]/.test(address) || address.length > 2048) throw new Error(invalid)
+    try {
+      fallback = host(address)
+    } catch {
+      throw new Error(invalid)
+    }
+    if (!fallback) throw new Error(invalid)
+  }
+  const title = source.title.trim() || fallback
+  if (!title) throw new Error('请填写标题或笔记正文')
+  if (title.length > 200 || source.tags.length > 300 || source.note.length > 32000) {
+    throw new Error('标题、标签和正文最多分别为 200、300 和 32000 字')
+  }
+  if ([title, address, source.tags, source.note].some((v: string) => v.includes('\u0000'))) throw new Error('请移除无效字符')
+  return { id: source.id, kind: source.kind, title: title, tags: source.tags.trim(), note: source.note,
+    url: address, favorite: source.favorite, deleted: source.deleted }
+}
+
+export function modifyItem(item: LibraryItem, action: string): LibraryItem {
+  return { id: item.id, kind: item.kind, title: item.title, tags: item.tags, note: item.note, url: item.url,
+    favorite: action === 'favorite' ? !item.favorite : item.favorite,
+    deleted: action === 'trash' || (item.deleted && action !== 'restore') }
+}
+
+export function searchLibrary(items: LibraryItem[], query: string, tab: string): LibraryItem[] {
+  const terms = query.trim().toLowerCase().split(/\s+/)
+  return items.filter((item: LibraryItem) => {
+    if (item.deleted !== (tab === '回收站') || (tab === '收藏' && !item.favorite) ||
+      (tab === '笔记' && item.kind !== 'note') || (tab === '链接' && item.kind !== 'link')) return false
+    if (!terms[0]) return true
+    const text = [item.title, item.tags, item.url, item.note].join('\n').toLowerCase()
+    return terms.every((word: string) => text.includes(word))
+  })
+}
+
+export function snippet(item: LibraryItem, query: string): string {
+  const text = item.note || item.url
+  const lower = text.toLowerCase()
+  const term = query.toLowerCase().trim().split(/\s+/).find((word: string) => lower.includes(word))
+  const at = term ? lower.indexOf(term) : 0
+  return text.slice(Math.max(0, at - 32), at + 84).replace(/[\r\n]+/g, ' ').trim()
+}
+
+export function loadLibrary(read: Reader): LibraryItem[] {
+  const ids = JSON.parse(read(indexKey) || '[]') as string[]
+  if (!Array.isArray(ids) || ids.length !== new Set(ids).size) throw new Error('Invalid index')
+  return ids.map((id: string) => {
+    if (!/^[\da-f-]{36}$/i.test(id)) throw new Error('Invalid ID')
+    const item = JSON.parse(read(prefix + id)) as LibraryItem
+    if (item.id !== id || !['note', 'link'].includes(item.kind) || typeof item.deleted !== 'boolean' ||
+      typeof item.favorite !== 'boolean' || [item.title, item.tags, item.note, item.url].some((v: string) =>
+        typeof v !== 'string')) throw new Error('Invalid item')
+    return item
+  })
+}
+
+// One local database statement updates the newest-first index and the changed record.
+export function saveItem(items: LibraryItem[], item: LibraryItem, read: Reader, write: Writer): LibraryItem[] {
+  const previous = items.find((v: LibraryItem) => v.id === item.id)
+  const key = prefix + item.id
+  if ((read(indexKey) || '[]') !== JSON.stringify(items.map((v: LibraryItem) => v.id)) ||
+    read(key) !== (previous ? JSON.stringify(previous) : '')) throw new Error('资料已经更新，请重新打开后编辑')
+  const next = [item].concat(items.filter((v: LibraryItem) => v.id !== item.id))
+  if (!write(indexKey, JSON.stringify(next.map((v: LibraryItem) => v.id)), key, JSON.stringify(item))) {
+    throw new Error('本机保存失败，请重试')
+  }
+  return next
+}
