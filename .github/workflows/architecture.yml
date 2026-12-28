@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   workbench:
-    runs-on: ubuntu-latest
+    # Playwright 1.50 ships Chromium for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

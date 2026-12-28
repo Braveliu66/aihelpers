@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -85,4 +86,25 @@ test('Rust evidence follows unique function declarations and exact Cargo results
   assert.deepEqual(cases.map(t=>[t.path,t.name,t.status]),[
     [path,'expiry','passed'],[path,'conditional','skipped'],[path,'error_case','failed']
   ])
+})
+
+test('Rust collector runtime files do not invalidate test evidence, source edits do', t => {
+  const { root, write } = fixture(t)
+  const path = 'server/crates/school/src/collector.rs'
+  const cases = [{ path, name:'recipient', status:'passed' }]
+  const hash = createHash('sha256')
+  for (const file of ['scripts/verify-campus.ps1','server/Cargo.lock','server/Cargo.toml',path]) {
+    write(file, 'source')
+    utimesSync(join(root,file),1,1)
+    hash.update(join(file)).update('\0').update('source')
+  }
+  write('.local/arch-preview/rust.json', JSON.stringify({
+    time:new Date().toISOString(), digest:hash.digest('hex'), cases
+  }))
+  const status = () => loadEvidence(root,cases)[0].status
+  assert.equal(status(),'passed')
+  write('server/crates/school/.local/school-rooms/fixture/collector.lock','locked')
+  assert.equal(status(),'passed')
+  write(path,'new source')
+  assert.equal(status(),'stale')
 })

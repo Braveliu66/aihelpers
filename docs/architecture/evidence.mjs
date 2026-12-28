@@ -9,11 +9,18 @@ const harmonyFiles = ['friendSocial', 'inboxService', 'inbox', 'market', 'academ
 const modified = path => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0
 
 function filesUnder(root, folders) {
+  function visit(base) {
+    return readdirSync(base, { withFileTypes: true }).flatMap(entry => {
+      // Collector tests create locks and other runtime data outside the source inputs.
+      if (entry.name === '.local') return []
+      const path = join(base,entry.name)
+      if (entry.isDirectory()) return visit(path)
+      return entry.isFile() ? [path] : []
+    })
+  }
   return folders.flatMap(folder => {
-    const base = join(root, folder)
-    if (!existsSync(base)) return []
-    return readdirSync(base, { recursive: true, withFileTypes: true })
-      .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name))
+    const base = join(root,folder)
+    return existsSync(base) ? visit(base) : []
   })
 }
 
