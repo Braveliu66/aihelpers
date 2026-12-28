@@ -29,6 +29,7 @@ import {
   Laptop,
   X,
   CalendarDays,
+  Tickets,
   NotebookPen,
 } from 'lucide-react'
 import logo from '../../Android/app/src/main/res/drawable-nodpi/wenxiaodong.png'
@@ -37,6 +38,8 @@ import { type Host, type Panel, type Task, type LinkItem, account, day, same, us
 import { Agenda, Home, Customize, Notice, allowed, names } from './Home'
 import { HomePlacement } from './HomePlacement'
 import { HomeEventProvider } from './HomeEvents'
+import { CalendarProvider } from './CalendarData'
+import { CampusCalendar } from './CampusCalendar'
 import { Messages, Settings, Finder, Saved, useSync, messages } from './Tools'
 import { Campus } from './Campus'
 import { Planner, MiniTimer } from './Planner'
@@ -46,6 +49,7 @@ import { Assistant } from './Assistant'
 const navigation = [
   ['首页', House],
   ['校园', School],
+  ['活动日历', Tickets],
   ['教务', GraduationCap],
   ['学习规划', CalendarCheck2],
   ['资料库', LibraryBig],
@@ -306,6 +310,8 @@ function App({ user }: { user?: Identity }) {
   const live = h as LiveHost
   function section() {
     switch (page) {
+      case '活动日历':
+        return <CampusCalendar host={h}/>
       case '校园':
       case '校园生活':
         if (isLive) return page === '校园' ? <LiveCampus host={live} /> : <LiveLife host={live} />
@@ -384,9 +390,9 @@ function App({ user }: { user?: Identity }) {
         <div className="workspace">
           {!popup && (
             <nav className="left">
-              {navigation.map(([label, Icon], i) => (
-                <div key={label} className={i === 7 ? 'divider' : i === 9 ? 'nav-foot' : ''}>
-                  {i === 9 && (
+              {navigation.map(([label, Icon]) => (
+                <div key={label} className={label === '我的收藏' ? 'divider' : label === '个人设置' ? 'nav-foot' : ''}>
+                  {label === '个人设置' && (
                     <div className="demo">
                       <Laptop size={15} />
                       <span>{user ? (board.status.enabled ? '待办已开启同步' : '学习记录仅存此电脑') : '本地演示 · 虚构数据'}</span>
@@ -405,6 +411,7 @@ function App({ user }: { user?: Identity }) {
               ))}
             </nav>
           )}
+          <CalendarProvider host={h}>
           <HomeEventProvider host={h} active={page === '首页' || retainHome || rail === '安排'}>
           <HomePlacement names={names} enabled={page === '首页'}>
           <main ref={content}>
@@ -463,6 +470,7 @@ function App({ user }: { user?: Identity }) {
           )}
           </HomePlacement>
           </HomeEventProvider>
+          </CalendarProvider>
         </div>
         {!popup && <MiniTimer host={h} />}
         {modal && (

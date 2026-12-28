@@ -181,8 +181,22 @@ pub async fn init(db: &PgPool) -> Result<()> {
             .await
             .map_err(|_| "gpa_history_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('campus.event') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/032_campus_events.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "event_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
+
+#[cfg(test)]
+#[path = "event_projection_tests.rs"]
+mod event_projection_tests;
 
 pub async fn bind(db: &PgPool, profile: &str, student: &str, account: Option<i64>) -> Result<i64> {
     if student.trim().is_empty() {

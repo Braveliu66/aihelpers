@@ -118,3 +118,34 @@ label input{display:block;width:100%;margin-top:6px;padding:10px 13px}
 dialog textarea{font:inherit;color:var(--ink);padding:10px;width:100%;resize:vertical;border:1px solid var(--line);border-radius:9px;background:var(--bg)}
 .notice-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;background:var(--bg);margin:14px 0;border-radius:12px}
 .notice-preview h3{margin:0 0 8px}.review-copy small{display:block;white-space:normal;overflow-wrap:anywhere}
+.event-tabs,.event-tags,.event-tools,.event-choices{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.event-tabs .btn{margin:0;border-color:transparent;color:var(--muted)}
+.event-tabs .selected{background:var(--mint);color:var(--green)}
+.event-tools{margin:18px 0;justify-content:space-between}
+.event-tools #search{margin:0;flex:1;flex-wrap:nowrap;min-width:min(232px,100%)}
+.event-tools #search input{min-width:0;flex:1;max-width:23em}
+.event-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:22px;padding:17px 4px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.event-row strong{font-size:15px}
+.event-tags{margin:6px 0}
+.event-row .btn{color:var(--green)}
+dialog:has(.event-detail){width:min(94vw,680px)}
+.event-detail{overflow-wrap:anywhere;line-height:1.75}
+.event-meta{color:var(--muted);margin:12px 0 6px}
+.event-block,.event-report{padding:12px 16px;border-radius:10px;background:var(--bg);margin:12px 0}
+.event-report{background:#ecac4519;border-left:3px solid #dfa040}
+.event-block b{color:var(--green)}
+.event-choices{padding:12px 0 0;border:0;border-top:1px solid var(--line);margin:20px 0 10px;min-width:0}
+.event-choices legend{padding:0 10px 0 0;font-weight:600}
+.event-choices label{cursor:pointer;display:flex;align-items:center;border:1px solid var(--line);padding:9px 13px;border-radius:9px;margin:0}
+.event-choices label:has(:checked){background:var(--mint);border-color:var(--green);color:var(--green)}
+.event-choices input{min-height:auto;width:auto;margin:0 7px 0 0;accent-color:var(--green)}
+.event-hint{color:var(--ink);font-size:13px}
+.event-danger,.event-danger:hover{background:#b8382b}
+.event-choices~.primary:disabled{cursor:default}
+@media(max-width:750px){
+ .event-row{grid-template-columns:1fr auto;gap:10px}
+ .event-row>div:first-child{grid-column:1/-1}
+ .event-row>small{max-width:10em}
+ .event-tabs{display:grid;grid-template-columns:1fr 1fr}
+ dialog:has(.event-detail){padding:18px}
+}

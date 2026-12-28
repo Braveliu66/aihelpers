@@ -513,6 +513,12 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
             throw ModelError("记忆、技能或授权已变化，请重新核对。")
     }
 
+    suspend fun compareEvents(api: AssistantConfig, prompt: String): String {
+        check(journal.canExport && !busy && ready && api === config)
+        if (estimateTokens(prompt)+600 >= api.window) throw ModelError("内容超过模型窗口。")
+        return request("活动对比",api,assistantBody(api,emptyList(),prompt,Thinking.AUTO,false)).text
+    }
+
     private suspend fun request(label: String, api: AssistantConfig, body: JSONObject): Answer {
         var answer: Answer? = null
         try {

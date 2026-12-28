@@ -3,6 +3,7 @@ mod tasks;
 mod browse;
 mod campus;
 mod daily;
+mod events;
 mod experience;
 mod teams;
 mod friendship;
@@ -257,6 +258,7 @@ fn shared_api(
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
         .merge(tasks::routes())
+        .merge(events::routes())
         .merge(notices::routes())
         .merge(shares::routes())
         .merge(experience::routes());

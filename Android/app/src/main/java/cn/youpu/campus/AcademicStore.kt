@@ -146,7 +146,7 @@ internal class AcademicStore(private val app: Application, private val sessions:
     }
 
     // 空教室单独存储，其余栏目在同一文件中，先一次性发布本页所需的本机记录。
-    private suspend fun cachedSections(owner: String, names: List<String>): Map<String,JSONObject> = lock.withLock {
+    internal suspend fun cachedSections(owner: String, names: List<String>): Map<String,JSONObject> = lock.withLock {
         if (activeOwner() != owner) return@withLock emptyMap()
         val data = read(owner,names.first())
         val active = activeOwner()

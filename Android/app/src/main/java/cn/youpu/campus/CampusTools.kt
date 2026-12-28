@@ -50,6 +50,7 @@ private val toolGroups = linkedMapOf(
         Tool("AI 日报", Art.mint_newspaper, Tone.Violet, "AI日报 人工智能"),
         Tool("校园知识库", Art.mint_book_open, Tone.Jade)),
     "校园生活" to listOf(
+        Tool("活动日历", Art.mint_calendar_days, Tone.Jade, "校园活动 文化素质 创新学分 讲座 志愿服务 报名"),
         Tool("闲置集市", Art.mint_shopping_bag, Tone.Orange, "二手 交易"),
         Tool("临时组队", Art.mint_users_round, Tone.Blue, "比赛 课设 运动 拼车 招募"),
         Tool("同频交友", Art.mint_users_round, Tone.Violet, "匹配"),

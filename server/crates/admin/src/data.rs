@@ -1,4 +1,9 @@
 use super::*;
+#[cfg(test)]
+#[path = "event_tests.rs"]
+mod event_tests;
+#[path = "events.rs"]
+mod events;
 #[path = "friendship.rs"]
 mod friendship;
 #[cfg(test)]
@@ -136,6 +141,7 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
     let items:Vec<Value>=match path{
  "notices"=>return notices::history(db,offset).await,
  "tasks"=>return notices::tasks(db).await,
+ "events"=>return events::read(db,&q,offset).await,
  "friendship"=>return friendship::read(db,&q,offset).await,
  "teams"=>sqlx::query_scalar(include_str!("teams.sql")).bind(q.status).bind(offset).fetch_all(db).await?,
  "experiences"=>sqlx::query_scalar(include_str!("experience.sql")).bind(q.status).bind(q.id).bind(offset).fetch_all(db).await?,
@@ -184,6 +190,12 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
     let mut target = String::new();
     let id = || v["id"].as_i64().ok_or(INVALID);
     let affected = match path {
+        "events" => {
+            target = events::change(&mut tx, v, reason).await?;
+            audit(&mut *tx, actor, path, &target, reason, true).await?;
+            tx.commit().await?;
+            return Ok(json!({"ok":true}));
+        }
         "collectors/add" => {
             let alias = field(v, "alias")?;
             if v["school"] != "hitwh"

@@ -18,11 +18,11 @@ internal val messageTypes = linkedMapOf(
     "ai" to "助手与主动建议", "daily" to "已订阅的 AI 日报", "exam" to "考试",
     "grade" to "成绩", "course" to "课程", "sync" to "教务同步", "task" to "待办与目标",
     "teams" to "临时组队", "market" to "闲置集市", "friend" to "同频交友", "experience" to "经验与求助",
-    "share" to "好物分享", "system" to "管理员通知", "account" to "账号状态"
+    "share" to "好物分享", "event" to "活动日历", "system" to "管理员通知", "account" to "账号状态"
 ) + channels
 
 internal fun messageCategory(type: String) = when (type) {
-    in channels -> "校园"
+    in channels,"event" -> "校园"
     "course","exam","grade","sync" -> "教务"
     "ai","daily" -> "AI"
     "teams","friend","market","share","experience" -> "互动"
@@ -37,7 +37,7 @@ internal data class AppMessage(
     val pending: Set<String> = emptySet(), val deferred: Boolean = false
 ) {
     val admin get() = id.startsWith("notice:")
-    val shared get() = type !in setOf("task","ai","sync","account") && !admin
+    val shared get() = type !in setOf("task","ai","sync","account","event") && !admin
     val key by lazy {
         MessageDigest.getInstance("SHA-256").digest("$type/$id".toByteArray()).joinToString("") { "%02x".format(it) }
     }

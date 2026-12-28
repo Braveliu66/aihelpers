@@ -87,7 +87,8 @@ class HomeLayoutTest {
         assertEquals(listOf("好物分享"), searchTools("美食"))
         assertEquals(listOf("重要事情"), searchTools("已收起"))
         assertEquals(listOf("临时组队"), searchTools("拼车"))
-        assertEquals(20, searchTools("").distinct().size)
+        assertEquals(listOf("活动日历"), searchTools("校园活动"))
+        assertEquals(21, searchTools("").distinct().size)
     }
 
     @Test fun compactCardsFillGapsAndSnapToEitherRow() {

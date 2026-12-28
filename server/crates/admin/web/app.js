@@ -1,4 +1,5 @@
 import {noticeAdmin} from './notices.js'
+import {eventAdmin} from './events.js'
 import {charts,dispose} from './charts.js'
 import {friendshipAdmin} from './friendship.js'
 const $=selector=>document.querySelector(selector)
@@ -14,8 +15,9 @@ const menu=[
  ['notices','通知管理','M3 5h18v14H3z M3 5l9 8 9-8'],
  ['sources','采集管理','M20 10a8 8 0 0 0-14-4l-2 2 M4 3v5h5 M4 14a8 8 0 0 0 14 4l2-2 M20 21v-5h-5','校园数据'],
  ['articles','信息浏览','M4 3h13v17H4z M17 8h4v10q0 2-2 2h-2 M8 8h5 M8 12h5 M8 16h3'],
+ ['events','校园活动','M3 5h18v16H3z M7 3v4 M17 3v4 M3 10h18 M8 15l3 3 5-5'],
  ['teams','临时组队','M3 20v-2a6 6 0 0 1 12 0v2M9 4a4 4 0 1 0 0 8 4 4 0 1 0 0-8M17 7h6M20 4v6','社区管理'],
- ['experiences','经验与求助审核','M4 4h16v16H4z M7 12l3 3 7-7','社区管理'],
+ ['experiences','经验与求助审核','M4 4h16v16H4z M7 12l3 3 7-7'],
  ['friendship','同频交友','M8 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M2 20a6 6 0 0 1 12 0M15 4a4 4 0 0 1 0 8M16 14a6 6 0 0 1 6 6'],
  ['audit','操作日志','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l4 2','系统管理'],
  ['security','安全设置','M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M9 12l2 2 4-5']]
@@ -86,6 +88,7 @@ function navigate(k){
  const selected=menu.find(x=>x[0]===k)||menu[0];page=selected[0];index=1;filters={}
  if(page==='friendship'&&['reviews','reports'].includes(target[1]))filters.kind=target[1]
  if(page==='experiences'&&target[1]==='reports')filters.status='reports'
+ if(page==='events'&&['published','reports','orgs'].includes(target[1]))filters.kind=target[1]
  document.body.classList.remove('expanded')
  document.querySelectorAll('.nav').forEach(el=>el.classList.toggle('selected',el.dataset.v===page))
  $('h1').textContent=$('#crumb').textContent=selected[1]
@@ -153,12 +156,13 @@ function collectorList(){
 function sourceList(){
  return panel('校园公开信息',table('栏目|状态|文章|待补正文|最近尝试|最近核实|下次检查|操作',sources.map(s=>[btn(esc(s.name),'source',s.channel),state(s),s.articles,s.pending,stamp(s.attempt),stamp(s.checked_at),s.paused?'已暂停':stamp(s.next_check),s.permitted?button(s.paused?'恢复':'暂停','pause',s.channel):'—'])),'<small>北京时间 08:00 日更</small>')+panel('失败原因',table('栏目|最近错误',sources.filter(x=>x.last_error).map(s=>[esc(s.name),esc(s.last_error)])))
 }
-const actions={'notices/publish':'发布通知','notices/withdraw':'撤回通知','notices/receipts':'查看个人回执','auth/login':'管理员登录','auth/logout':'退出登录','auth/init':'初始化','auth/verify':'身份验证','auth/enroll':'开始绑定','auth/confirm':'验证器已更新','auth/password':'修改密码','accounts/status':'变更账号状态','accounts/revoke':'撤销会话','sources/pause':'调整采集','alerts/update':'处理告警','thresholds/update':'修改阈值'}
+const actions={events:'校园活动','notices/publish':'发布通知','notices/withdraw':'撤回通知','notices/receipts':'查看个人回执','auth/login':'管理员登录','auth/logout':'退出登录','auth/init':'初始化','auth/verify':'身份验证','auth/enroll':'开始绑定','auth/confirm':'验证器已更新','auth/password':'修改密码','accounts/status':'变更账号状态','accounts/revoke':'撤销会话','sources/pause':'调整采集','alerts/update':'处理告警','thresholds/update':'修改阈值'}
 const severity=a=>pill(({critical:'严重',warning:'警告',info:'提示'})[a.level]||a.level,({critical:'red',warning:'orange',info:'blue'})[a.level])
 function listing(){
  const filter=(name,options)=>select(name,options,filters[name])
  let controls='',content=''
  if(page==='notices')return notices.render(items,index)
+ if(page==='events')return events.render(items,filters,index,tasks)
  if(page==='teams'){
     controls=filter('status',{'':'招募待审',reports:'待处理举报'})
     content=table('操作|招募或举报依据|时间',items.map(x=>[
@@ -189,7 +193,7 @@ function security(){
  return group(panel('管理员安全',pairs({'当前管理员':user,'验证方式':'密码 + 验证器动态码'})+button('修改密码','password')+button('重新绑定验证器','enroll')),panel('桌面通知','<p>管理页面打开时通知新增待办、告警和恢复情况。</p>'+button('授权桌面通知','notify')))+
  panel('告警规则',table('监控项|触发阈值|持续条件|操作',values.map(v=>[esc(rules[v.key]),v.value,['cpu','memory','connections','p95','errors'].includes(v.key)?'连续 5 分钟'+(v.key==='errors'?'，至少 20 次请求':''):'超过阈值',btn('编辑','threshold',v.key)])))
 }
-const taskKinds={posts:['经验与求助待审','experiences'],reports:['经验举报','experiences/reports'],reviews:['交友资料待审','friendship/reviews'],appeals:['交友举报与申诉','friendship/reports'],sources:['采集失败或检查超期','sources'],collectors:['采集账号异常','sources'],jobs:['近 24 小时任务失败或待核验','jobs']}
+const taskKinds={events:['校园活动待审','events'],eventReports:['活动举报与纠错','events/reports'],posts:['经验与求助待审','experiences'],reports:['经验举报','experiences/reports'],reviews:['交友资料待审','friendship/reviews'],appeals:['交友举报与申诉','friendship/reports'],sources:['采集失败或检查超期','sources'],collectors:['采集账号异常','sources'],jobs:['近 24 小时任务失败或待核验','jobs']}
 let tasks=null,previous
 function taskPanel(){
  if(!tasks)return panel('待处理事项','<p class="warn">暂时无法读取</p>')
@@ -222,7 +226,7 @@ function notifications(list){
 }
 async function load(quiet=false){
  const tick=++generation
- const listPage=['notices','accounts','articles','alerts','audit','teams','experiences','friendship','sources'].includes(page)
+ const listPage=['notices','events','accounts','articles','alerts','audit','teams','experiences','friendship','sources'].includes(page)
  const resource=monitoring()?'resources?live=true':'resources'
  const history='history?range='+range
  const cached=quiet&&trend?.path===history&&Date.now()<trend.until
@@ -288,8 +292,10 @@ function reviewModal(title,body,path,id,report=false){
  action.onchange=()=>{dlg.querySelector('[name=reason]').required=action.value!=='approve'}
 }
 const notices=noticeAdmin({esc,btn,button,select,panel,pairs,pill,table,stamp,modal,confirmAction,api,dlg})
+const events=eventAdmin({esc,btn,button,pill,stamp,input,modal,api,dlg})
 const friendship=friendshipAdmin({reviewModal,esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api})
 async function action(a,k){
+ if(a.startsWith('event-'))return events.action(a.slice(6),k,items,filters)
  if(a==='team-review'){
    const row=items.find(x=>x.id===k)
    return reviewModal(row.title,'<p>'+esc(row.body)+'</p>','teams',k,row.report)

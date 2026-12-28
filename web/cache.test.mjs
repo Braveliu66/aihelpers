@@ -2,6 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BrowseCache, expiresAt, MAX_BYTES } from './src/browseCache.ts'
 
+test('calendar updates keep article validators and invalidate event details and photos', () => {
+  const c = new BrowseCache()
+  c.put('/campus/articles?channel=lecture','lecture',{},4)
+  c.put('/campus/events?id=1','details',{},4)
+  c.put('/campus/events/photos/1','photo',{},4)
+  c.purge('/campus/events')
+  assert.equal(c.get('/campus/articles?channel=lecture')?.tag,'lecture')
+  assert.equal(c.get('/campus/events?id=1'),undefined)
+  assert.equal(c.get('/campus/events/photos/1'),undefined)
+})
+
 test('absolute TTL, Beijing month end and exact query separation', () => {
   const t = Date.parse('2028-01-31T00:00:00+08:00')
   assert.equal(MAX_BYTES, 500 * 1024 * 1024)
