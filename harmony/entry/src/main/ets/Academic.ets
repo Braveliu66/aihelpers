@@ -9,7 +9,7 @@ import { sampleExams } from './ExamBoardData'
 import { StudyProgress } from './StudyProgress'
 import { InnovationBoard } from './InnovationBoard'
 import { Session, icon } from './Session'
-import { Week, Lesson, parseWeeks, todayIndex, schoolDay, classTimes } from './Timetable'
+import { Week, Lesson, parseWeeks, todayIndex, schoolDay, classTimes, periods } from './Timetable'
 import { Verification } from './SignIn'
 import { sections, schoolError, SchoolJob, schoolInfo, syncTitles, taskLabel, cetRows,
   profileFields, SchoolField, syncSection, SyncState } from './AcademicData'
@@ -34,7 +34,9 @@ function setToday(s: Session, weeks: Week[]): void {
   const week = weeks[todayIndex(weeks, now)]
   const times = s.readLocal('class-times')
   s.school = true
+  s.weekNumber = week?.number ?? 0
   s.lessons = week ? week.lessons.filter((l: Lesson) => l.day === schoolDay(now))
+    .sort((a:Lesson,b:Lesson) => periods.indexOf(a.period)-periods.indexOf(b.period))
     .map((l: Lesson) => l.name.replace(/\|/g, '｜') + '|' + (classTimes(times, l.period) || '第' + l.period + '节') + (l.place ? ' · ' + l.place : '')) : []
   s.scheduleReady = !!week
 }

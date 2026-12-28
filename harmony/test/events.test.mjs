@@ -102,9 +102,11 @@ test('no requests for guest or demo, no personal sync before opt-in, no old card
   assert.equal(requests.length, 1)
   assert.match(requests[0], /^campus\/events\?from=/)
   assert.deepEqual(s.rows('活动日历'), ['活动｜一|01-01 10:00'])
+  assert.equal(s.homeEvent,id+':'+slot.id)
   s.api = async () => { throw new Error('HTTP 403') }
   await loadEventCard(s)
   assert.deepEqual(s.rows('活动日历'), [])
+  assert.equal(s.homeEvent,'')
 })
 
 test('opt-in merges independent flags, failed sync never claims success, opt-out stops requests', async () => {

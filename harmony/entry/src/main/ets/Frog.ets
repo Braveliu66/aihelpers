@@ -24,6 +24,7 @@ export function encodeLook(parts: number[]): string {
 const bodyLayers: Resource[] = [$r('app.media.frog_body0'), $r('app.media.frog_body1'), $r('app.media.frog_body2'), $r('app.media.frog_body3'), $r('app.media.frog_body4'), $r('app.media.frog_body5')]
 const headLayers: Resource[] = [$r('app.media.frog_head0'), $r('app.media.frog_head1'), $r('app.media.frog_head2'), $r('app.media.frog_head3'), $r('app.media.frog_head4'), $r('app.media.frog_head5')]
 const faceLayers: Resource[] = [$r('app.media.frog_face0'), $r('app.media.frog_face1'), $r('app.media.frog_face2'), $r('app.media.frog_face3')]
+const eyeLayers: Resource[] = [$r('app.media.frog_eyes0'), $r('app.media.frog_eyes1'), $r('app.media.frog_eyes2'), $r('app.media.frog_eyes3')]
 const outfitLayers: Resource[] = [$r('app.media.frog_outfit0'), $r('app.media.frog_outfit1'), $r('app.media.frog_outfit2'), $r('app.media.frog_outfit3')]
 const accessoryLayers: Resource[] = [$r('app.media.frog_accessory1'), $r('app.media.frog_accessory2'), $r('app.media.frog_accessory3'), $r('app.media.frog_accessory4')]
 
@@ -31,6 +32,7 @@ const accessoryLayers: Resource[] = [$r('app.media.frog_accessory1'), $r('app.me
 export struct Frog {
   @Prop value: string = ''
   side: number = 50
+  @Prop blinking:boolean = false
 
   private part(i: number): number {
     return lookParts(this.value)[i]
@@ -43,6 +45,11 @@ export struct Frog {
         Image(outfitLayers[this.part(2)]).width('100%').height('100%')
         Image(headLayers[this.part(0)]).width('100%').height('100%')
         Image(faceLayers[this.part(1)]).width('100%').height('100%')
+        if (this.part(1) !== 1) {
+          Image(eyeLayers[this.part(1)]).width('100%').height('100%')
+            .scale({x:1,y:this.blinking ? 0.06 : 1,centerY:'34.17%'})
+            .animation({duration:112,curve:Curve.EaseInOut})
+        }
         if (this.part(3) !== 0) {
           Image(accessoryLayers[this.part(3) - 1]).width('100%').height('100%')
         }
@@ -112,5 +119,44 @@ export struct Wardrobe {
           this.s.nav.pop()
         })
     }.padding(16).width('100%').borderRadius(20).backgroundColor($r('app.color.paper'))
+  }
+}
+
+// 首页仅在可见且未专注时播放。用渲染线程做 3.1 秒的呼吸周期，眼睛独立眨动。
+@Component
+export struct HomeFrog {
+  @Prop value:string = ''
+  @Prop @Watch('syncAnimation') moving:boolean = true
+  @State raised:boolean = false
+  @State blinking:boolean = false
+  private visible:boolean = false
+  private timer:number = -1
+
+  aboutToDisappear():void { clearTimeout(this.timer) }
+
+  private blink(delay:number):void {
+    this.timer = setTimeout(() => {
+      this.blinking = true
+      this.timer = setTimeout(() => {
+        this.blinking = false
+        this.blink(4650-112)
+      },112)
+    },delay)
+  }
+
+  private syncAnimation():void {
+    clearTimeout(this.timer)
+    this.blinking = false
+    this.raised = this.visible && this.moving
+    if (this.raised && lookParts(this.value)[4] === 2) this.blink(1097)
+  }
+
+  build() {
+    Frog({value:this.value,side:44,blinking:this.blinking})
+      .scale({x:this.raised && lookParts(this.value)[4] === 2 ? 0.9955 : 1,
+        y:this.raised && lookParts(this.value)[4] === 2 ? 1.018 : 1,centerY:'86.67%'})
+      .translate({y:lookParts(this.value)[4] === 2 || !this.moving ? 0 : this.raised ? -0.37 : 0.37})
+      .animation(this.raised ? {duration:1550,curve:Curve.EaseInOut,iterations:-1,playMode:PlayMode.Alternate} : {duration:0})
+      .onVisibleAreaChange([0],(visible:boolean) => { this.visible = visible; this.syncAnimation() })
   }
 }

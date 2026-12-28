@@ -87,6 +87,7 @@ export async function setMark(s: Session, mark: Mark): Promise<void> {
 export async function loadEventCard(s: Session): Promise<void> {
   const owner = s.account
   if (s.demo || !owner || !s.signedIn) return
+  s.homeEvent = ''
   s.replace('活动日历', [])
   const pending = s.changes['活动日历']
   try {
@@ -98,6 +99,7 @@ export async function loadEventCard(s: Session): Promise<void> {
     if (item) {
       const title = item.event.title.replace(/\|/g, '｜')
       const stamp = item.slot.start.slice(5, 16).replace('T', ' ')
+      s.homeEvent = item.event.id+':'+item.slot.id
       s.replace('活动日历', [title + '|' + stamp])
     }
   } catch {

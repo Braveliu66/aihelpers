@@ -1,5 +1,5 @@
 import type { Session } from './Session'
-import { parseWeeks, todayIndex, schoolDay, roomCards, cardsFor, Card } from './Timetable'
+import { examTime, parseWeeks, todayIndex, schoolDay, roomCards, cardsFor, Card } from './Timetable'
 import type { SchoolRow, Batch, Week } from './Timetable'
 import { beijingDay, parseGoals, progress } from './GoalData'
 import { Article, articlePath, detailPath, readFeed, readDetail, channels } from './Feed'
@@ -210,4 +210,70 @@ export async function readFollow(s: Session, state: FollowState, key: string, cu
   }
   if (!current() || (sourceOf(key).school && !s.school)) return []
   return rows.filter((row: FollowRow) => row.title.trim().length > 0 && (picking || accepts(state, row)))
+}
+export interface HomeAdvice {
+  title:string
+  reason:string
+  detail:string
+  page:string
+  key:string
+  rank:number
+}
+
+export const dismissedAdvice = 'home.ignored'
+
+// 只预览本机已获准的事实。展示不触发联网、分析历史写入或消息发送。
+export function homeAdvice(s:Session,now:number,digest:(value:string)=>string):HomeAdvice | undefined {
+  if (!s.account || s.account.expiresAt*1000 <= now || !s.signedIn || s.demo) return undefined
+  const state = parseFollow(s.readLocal(followKey))
+  if (!state.enabled.length && !state.watches.length) return undefined
+  const ignored = JSON.parse(s.readLocal(dismissedAdvice) || '[]') as string[]
+  const allowed = (key:string):boolean => state.enabled.includes(key) ||
+    state.watches.some((w:FollowWatch) => w.source === key)
+  const today = beijingDay(now)
+  const notes:HomeAdvice[] = []
+  const add = (row:FollowRow,reason:string,rank:number):void => {
+    if (!row.title || !accepts(state,row)) return
+    const key = digest(JSON.stringify([row.source,row.id,row.title,row.note]))
+    if (!ignored.includes(key)) notes.push({title:row.title,detail:row.note,page:row.page,reason:reason,key:key,rank:rank})
+  }
+  if (s.school && allowed('EXAMS')) {
+    const items = JSON.parse(s.schoolCopy('school/exams') || '[]') as SchoolItem[]
+    for (const item of items) {
+      const data = item.data
+      const text = String(data['考试具体时间'] ?? '')
+      if (data['cancelled'] || text.includes('取消') || String(data['pending']) === 'true') continue
+      const start = examTime(text,String(data['start'] ?? ''))
+      const end = examTime(text,String(data['end'] ?? ''))
+      if (!(end > start && end > now)) continue
+      const days = (Date.parse(beijingDay(start))-Date.parse(today))/86400000
+      const row = new FollowRow('EXAMS',item.key ? item.scope+':'+item.key : '',String(data['课程名称'] ?? ''),
+        text+' · '+String(data['考试地点'] || '考场待定'))
+      add(row,days === 0 ? '今天考试，请核对考场、证件和出发时间。' :
+        '距离考试还有 '+days+' 天，建议先核对考场，再安排复习和模拟练习。',days === 0 ? 90 : 60)
+    }
+  }
+  if (s.school && allowed('SCHEDULE')) {
+    const raw = s.schoolCopy('school/schedule/snapshot')
+    const weeks = raw ? parseWeeks(raw) : []
+    const week = weeks[todayIndex(weeks,now)]
+    if (week) {
+      const changed = s.cache.changeTime('school/schedule/snapshot')
+      for (const lesson of week.lessons) {
+        const row = new FollowRow('SCHEDULE','',lesson.name,'第'+week.number+'周 · 周'+
+          '一二三四五六日'.charAt(lesson.day)+' 第'+lesson.period+'节 '+lesson.place)
+        if (changed || watching(state,row)) add(row,changed ? '课表有变化，请核对上课地点和节次。' : '留意已关注课程的时间与地点。',74)
+      }
+    }
+  }
+  if (allowed('TASKS')) {
+    for (const doc of s.taskDocs) {
+      if (doc.kind === 'folder' || doc.removed || doc.done || doc.paused || doc.abandoned) continue
+      const row = new FollowRow('TASKS',doc.id,doc.title,doc.date || '待完成')
+      if (watching(state,row) || (doc.date && doc.date < today)) {
+        add(row,'尚未勾选完成，可先核对进度。需要时把任务拆小或调整日期。',50)
+      }
+    }
+  }
+  return notes.sort((a:HomeAdvice,b:HomeAdvice) => b.rank-a.rank)[0]
 }

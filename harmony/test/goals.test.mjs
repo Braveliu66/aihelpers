@@ -78,3 +78,8 @@ test('regenerating after removal assigns new IDs even for the same stage names a
   assert.equal(new Set([...before, ...after].map(s => s.id)).size, 6)
   assert.ok(after.every(stage => stage.parent === parent.id))
 })
+test('home shows only active root goals ordered by nearest end date and counts all child steps',()=>{
+  const goals=[{...new Goal('a'),title:'未定'},{...new Goal('b'),title:'近期',end:'2027-01-10'},
+    {...new Goal('c'),title:'已完成',status:'已完成'},{...new Goal('d'),parent:'b',status:'已完成'}]
+  assert.deepEqual(homeRows(goals),['近期|已完成阶段 · 1 / 1','未定|进行中'])
+})

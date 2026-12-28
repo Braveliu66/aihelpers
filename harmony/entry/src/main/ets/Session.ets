@@ -1,3 +1,4 @@
+import { HomePlan, decodeLayout, Highlight } from './HomeLayout'
 import { systemDateTime } from '@kit.BasicServicesKit'
 import { util } from '@kit.ArkTS'
 import { TaskDoc, TaskFinish, taskHistory, legacyTask, taskRow, copyTask, taskCycle, taskError, taskFilter, taskFinish } from './TaskData'
@@ -51,6 +52,16 @@ export class Session implements LocalStore {
   nav: NavPathStack = new NavPathStack()
   layout: string[] = cards.slice()
   small: string[] = []
+  links: string[] = []
+  weekNumber: number = 0
+  homeRevision: number = 0
+  homeHighlights: Highlight[] = []
+  homeHidden: string[] = []
+  homeEvent:string = ''
+  identityRevision:number = 0
+  homeEditing: boolean = false
+  homePicker: boolean = false
+  motion: boolean = true
   pins: string[] = groups[0].slice(0, 4)
   done: string[] = []
   private failedReads: Set<string> = new Set()
@@ -121,15 +132,46 @@ export class Session implements LocalStore {
     }
   }
 
+  homeLinks(): string[] {
+    return groups.reduce((all:string[],g:string[]) => all.concat(g),new Array<string>())
+      .concat(['目标与规划','聊一聊','消息通知'])
+  }
+
+  saveHome(order:string[], small:string[], links:string[]):boolean {
+    const next:HomePlan = {order:order,small:small,links:links}
+    const plan = decodeLayout(JSON.stringify(next),this.homeLinks())
+    if (!this.demo && !this.saveLocal('home.layout',JSON.stringify(plan))) return false
+    const added = plan.order.some((k:string) => !this.layout.includes(k) &&
+      ['今日课程','重要事情','奶蛙','AI 日报','考试倒计时'].includes(k))
+    this.layout = plan.order
+    this.small = plan.small
+    this.links = plan.links
+    this.homeRevision++
+    if (added && this.account) this.refreshSchedule()
+    return true
+  }
+
   loadPreferences(): void {
-    if (!this.prefs || this.demo) return
+    if (this.demo) return
     try {
+      const raw = this.readLocal('home.layout')
+      if (raw) {
+        const plan = decodeLayout(raw,this.homeLinks())
+        this.layout = plan.order
+        this.small = plan.small
+        this.links = plan.links
+      }
+      if (!this.prefs) return
       const options: string[] = []
       groups.forEach((g: string[]) => options.push(...g))
       this.pins = (this.prefs.getSync('pins', this.pins) as string[])
         .filter((v: string, i: number, values: string[]) => options.includes(v) && values.indexOf(v) === i).slice(0, 4)
-      this.layout = (this.prefs.getSync('layout', this.layout) as string[]).filter((v: string) => cards.includes(v))
-      this.small = this.prefs.getSync('small', []) as string[]
+      if (!raw) {
+        // 0.0.7 的全机偏好只含卡片名称。首次保存后按当前账号独立读取。
+        this.layout = (this.prefs.getSync('layout', this.layout) as string[]).filter((v: string) => cards.includes(v))
+        this.small = this.prefs.getSync('small', []) as string[]
+      }
+      this.motion = this.prefs.getSync('motion',true) === true
       this.switches = this.prefs.getSync('feedback', true) ? ['触觉反馈'] : []
     } catch {
       this.notify('无法读取本机布局')
@@ -141,8 +183,7 @@ export class Session implements LocalStore {
     if (!this.prefs) { this.notify('本次布局仅在当前会话有效'); return }
     try {
       this.prefs.putSync('pins', this.pins)
-      this.prefs.putSync('layout', this.layout)
-      this.prefs.putSync('small', this.small)
+      this.prefs.putSync('motion',this.motion)
       this.prefs.putSync('feedback', this.switches.includes('触觉反馈'))
       this.prefs.flush().catch(() => this.notify('布局保存失败'))
     } catch {
@@ -164,7 +205,10 @@ export class Session implements LocalStore {
       if (this.gradesHidden && ['scores', 'gpa', 'cet'].includes(section)) continue
       const path = 'school/' + section
       if (this.cache.currentDay(path)) continue
-      try { await this.api(path) } catch (e) {
+      try {
+        await this.api(path)
+        if (section === 'exams' && owner === this.account && revision === this.schoolRevision) this.homeRevision++
+      } catch (e) {
         if (['HTTP 401', 'HTTP 403', 'HTTP 429', 'Network unavailable'].includes((e as Error).message)) return
       }
     }
@@ -321,6 +365,15 @@ export class Session implements LocalStore {
     this.failedReads.clear()
     this.layout = cards.slice()
     this.small = []
+    this.links = []
+    this.identityRevision++
+    this.homeHighlights = []
+    this.homeHidden = []
+    this.homeEvent = ''
+    this.homeEditing = false
+    this.homePicker = false
+    this.homeRevision++
+    this.weekNumber = 0
     this.pins = groups[0].slice(0, 4)
     this.switches = ['触觉反馈']
     this.avatar = 0
@@ -343,6 +396,8 @@ export class Session implements LocalStore {
   }
 
   replace(name: string, rows: string[]): void {
+    if (name === '活动日历' && !rows.length) this.homeEvent = ''
+    if (name === '重要事情' && !rows.length) this.homeHighlights = []
     const next: Record<string, string[]> = {}
     Object.keys(this.changes).forEach((key: string) => { next[key] = this.changes[key] })
     next[name] = rows

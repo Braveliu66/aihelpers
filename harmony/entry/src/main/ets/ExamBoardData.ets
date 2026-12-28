@@ -25,7 +25,7 @@ function shortDate(start: number, end: number): string {
     ' ' + day.toISOString().slice(11, 16) + ' – ' + new Date(end + 28800000).toISOString().slice(11, 16)
 }
 
-export function examEntries(raw: string): ExamEntry[] {
+export function examEntries(raw: string, excludeCancelled: boolean = false): ExamEntry[] {
   const records = JSON.parse(raw) as ExamRecord[]
   if (!Array.isArray(records)) throw new Error('考试记录格式异常')
   const rows: ExamEntry[] = []
@@ -34,6 +34,7 @@ export function examEntries(raw: string): ExamEntry[] {
     if (!data || typeof data !== 'object' || Array.isArray(data)) continue
     const row = new ExamEntry()
     const text = field(data, '考试具体时间')
+    if (excludeCancelled && (String(data['cancelled']) === 'true' || text.includes('取消'))) continue
     row.start = examTime(text, field(data, 'start'))
     row.end = examTime(text, field(data, 'end'))
     row.pending = String(data['pending']).toLowerCase() === 'true' || !(row.end > row.start)
