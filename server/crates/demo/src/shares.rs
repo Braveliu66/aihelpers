@@ -279,8 +279,12 @@ impl Draft {
 
 // Re-encoding drops EXIF, location, embedded thumbnails and trailing bytes.
 pub(crate) fn clean_photo(value: &str) -> Result<Vec<u8>, StatusCode> {
+    clean_photo_limited(value, MAX_JPEG)
+}
+
+pub(crate) fn clean_photo_limited(value: &str, limit: usize) -> Result<Vec<u8>, StatusCode> {
     let bytes = STANDARD.decode(value).map_err(|_| INVALID)?;
-    if bytes.len() > MAX_JPEG {
+    if bytes.len() > limit {
         return Err(INVALID);
     }
     let mut decoder = JpegDecoder::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
@@ -299,7 +303,7 @@ pub(crate) fn clean_photo(value: &str) -> Result<Vec<u8>, StatusCode> {
         JpegEncoder::new_with_quality(&mut output, 85)
             .encode_image(&image)
             .map_err(|_| INVALID)?;
-        if output.len() <= MAX_JPEG {
+        if output.len() <= limit {
             return Ok(output);
         }
     }

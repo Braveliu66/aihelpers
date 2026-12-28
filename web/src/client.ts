@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { BrowseCache } from './browseCache'
+import { BrowseCache, moduleKey } from './browseCache'
 import { type Host } from './shared'
 
 export type LiveHost = Host & { live: true; username: string; query: string }
@@ -66,11 +66,11 @@ function session() {
   return sid
 }
 function invalidate(path: string) {
-  const module = path.split('?')[0].split('/')[1]
+  const module = moduleKey(path)
   revisions.set(module, (revisions.get(module) ?? 0) + 1)
   cache.purge(path)
   for (const key of pending.keys()) {
-    if (key.split('?')[0].split('/')[1] === module) pending.delete(key)
+    if (moduleKey(key) === module) pending.delete(key)
   }
 }
 export function clearResponses() {
@@ -82,7 +82,7 @@ export function clearResponses() {
 async function send(path: string, init: RequestInit, photo = false) {
   const sid = session()
   const epoch = generation
-  const module = path.split('?')[0].split('/')[1]
+  const module = moduleKey(path)
   const revision = revisions.get(module)
   const current = () => epoch === generation && revisions.get(module) === revision
   const started = Date.now()
@@ -93,8 +93,11 @@ async function send(path: string, init: RequestInit, photo = false) {
   const entry = sid && !init.method ? cache.get(path) : undefined
   const previous = entry?.tag ? entry : undefined
   const schedule = path === '/school/schedule/snapshot'
-  if (previous && !schedule) headers.set('If-None-Match', previous.tag)
-  const url = schedule && previous ? path + '?version=' + previous.tag : path
+  const activities = path.split('?')[0] === '/campus/events'
+  const versioned = schedule || activities
+  if (previous && !versioned) headers.set('If-None-Match', previous.tag)
+  const url = versioned && previous
+    ? path + (path.includes('?') ? '&' : '?') + 'version=' + encodeURIComponent(previous.tag) : path
   const timeout = AbortSignal.timeout(18000)
   let res: Response
   try {
@@ -128,7 +131,7 @@ async function send(path: string, init: RequestInit, photo = false) {
     if (res.status === 403) {
       cache.clear()
       // Retained home cards hold their own query state even after the cache is cleared.
-      if (module === 'campus' && sid && sid === sessionStorage.getItem(sessionKey))
+      if (path.startsWith('/campus/') && sid && sid === sessionStorage.getItem(sessionKey))
         window.dispatchEvent(new Event('campus-access-denied'))
     }
     if (res.status === 401 && sid) {
@@ -142,18 +145,22 @@ async function send(path: string, init: RequestInit, photo = false) {
   const data = photo && res.headers.get('content-type')?.startsWith('image/')
     ? await res.blob() : await res.json()
   if (sid !== sessionStorage.getItem(sessionKey)) throw new ApiError(401)
-  if (path === '/school/profile/verification' && data?.bound !== true) cache.purge('/school')
-  // The snapshot API omits weeks on an authorized version match.
-  if (schedule && data.weeks === null) {
+  if (path === '/school/profile/verification' && data?.bound !== true) {
+    cache.purge('/school')
+    invalidate('/campus/events')
+  }
+  // Only restore a page after the server verified the current viewer and this exact query.
+  if ((schedule && data.weeks === null) || (activities && data.unchanged === true)) {
     if (!previous || !current() || previous.tag !== data.version) throw new ApiError(409)
     return previous.data
   }
-  const tag = schedule ? (/^[a-f0-9]{64}$/.test(data.version) ? data.version : null) : res.headers.get('etag')
+  const tag = activities && typeof data?.version === 'string' ? data.version :
+    schedule ? (/^[a-f0-9]{64}$/.test(data.version) ? data.version : null) : res.headers.get('etag')
   if (sid && !init.method && (tag || showable(path))) {
     if (!current()) throw new ApiError(409)
     // A streamed JSON response may omit Content-Length.
     const size = Number(res.headers.get('content-length')) ||
-      (showable(path) ? new TextEncoder().encode(JSON.stringify(data)).length : 0)
+      (showable(path) || activities ? new TextEncoder().encode(JSON.stringify(data)).length : 0)
     cache.put(path, tag || '', data, size, started)
   }
   return data

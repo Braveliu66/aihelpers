@@ -246,6 +246,7 @@ class MessageWorker(context:Context,params:WorkerParameters): CoroutineWorker(co
         return try {
             if (DeviceSession(app).restore()?.canUse(owner,System.currentTimeMillis()/1000)!=true) return Result.success()
             syncMessages(app,owner)
+            safelyMessage(owner) { checkEventReminders(app,owner) }
             safelyMessage(owner) { recheckCompanionRisks(app,owner) }
             safelyMessage(owner) { AgentCoordinator.refresh(app,owner,RefreshCause.SCHEDULED) }
             val daily=DailyDevice(app,owner)

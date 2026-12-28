@@ -1,5 +1,7 @@
 // Same-tab view previews are read-only. Network reads require a fresh response or authorized match.
 export const MAX_BYTES = 500 * 1024 * 1024
+export const moduleKey = (path:string) => /^\/campus\/events(?:[/?]|$)/.test(path)
+  ? 'campus/events' : path.split('?')[0].split('/')[1]
 const day = 86400000
 export function expiresAt(path: string, start: number) {
   const route = path.split('?')[0]
@@ -50,8 +52,8 @@ export class BrowseCache {
     this.bytes += size
   }
   purge(path: string) {
-    const module = path.split('?')[0].split('/')[1]
-    for (const key of this.items.keys()) if (key.split('?')[0].split('/')[1] === module) this.remove(key)
+    const module = moduleKey(path)
+    for (const key of this.items.keys()) if (moduleKey(key) === module) this.remove(key)
   }
   clear() {
     this.items.clear()

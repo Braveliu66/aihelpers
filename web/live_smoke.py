@@ -199,6 +199,27 @@ def run(browser):
         go('教务')
         expect(page.locator('main')).to_contain_text('A201')
         shot('academic')
+        go('活动日历')
+        click('发布活动')
+        dialog=page.locator('dialog.ac-dialog')
+        day=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+1")
+        for label,value in [('公开昵称','海岸同学'),('活动标题','海岸观察日'),('主办方','自然观察小组'),
+                            ('活动介绍','共绘海岸植物地图'),('开始时间',day+'T15:00'),
+                            ('结束时间',day+'T17:00'),('地点','北门集合'),('总名额','36'),('报名说明','现场参加')]:
+            dialog.get_by_label(label,exact=True).fill(value)
+        click('添加认定条件')
+        dialog.get_by_label('数量',exact=True).fill('0.5')
+        dialog.get_by_label('认定条件',exact=True).fill('提交观察记录后申请')
+        with page.expect_response(lambda r:r.request.method=='POST' and
+                                  urlsplit(r.url).path=='/student/api/v1/campus/events') as response:
+            click('提交审核')
+        assert response.value.status==200 and response.value.json()['state']=='pending'
+        card=page.locator('.ac-card').filter(has_text='海岸观察日').first
+        expect(card).to_contain_text('海岸同学')
+        expect(card).to_contain_text('待审核')
+        assert sql("SELECT data#>>'{benefits,0,amount}' FROM campus.event_revision WHERE state='pending' AND data->>'title'='海岸观察日'")=='0.5'
+        shot('events-submitted')
+        go('教务')
         page.get_by_title('消息中心').click()
         page.locator('dialog .wi-list button').filter(has_text='学习空间开放提醒').click()
         expect(page.locator('dialog')).to_contain_text('晚上九点')

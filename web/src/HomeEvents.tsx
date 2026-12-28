@@ -7,6 +7,7 @@ import { busyReason, lessonTimes, overlap, planTimes, type Hours } from './advic
 import { HomeTile } from './HomePlacement'
 import { Sheet } from './Discussion'
 import { FrogAvatar } from './FrogAvatar'
+import { ActivityAdvice } from './CalendarData'
 import { FrogEditor, useFrogLook } from './FrogEditor'
 
 type Change = { version: string; changed: number }
@@ -272,6 +273,7 @@ export function HomeEvents({host:h,show}: {host:Host; show:boolean}) {
       </button>
       <FrogEditor compact look={look} save={saveLook} />
       <button className="ghost" aria-label="管理奶蛙建议" onClick={() => manage(true)}>···</button>
+      {!advice && <ActivityAdvice host={h}/>}
       {advice && <div>
         <button className="advice-preview" onClick={() => read(advice.id)}>
           <strong>{advice.title}</strong><span>{advice.advice}</span>

@@ -105,7 +105,7 @@ async fn write(
     outcome.map(|r| Json(r).into_response())
 }
 #[tokio::test]
-async fn deployed_admin_includes_team_moderation() {
+async fn deployed_admin_includes_team_and_event_moderation() {
     let response = asset(Path("app.js".to_owned()))
         .await
         .map_err(|e| e.0)
@@ -113,7 +113,10 @@ async fn deployed_admin_includes_team_moderation() {
     let body = axum::body::to_bytes(response.into_body(), 2_000_000)
         .await
         .unwrap();
-    assert!(std::str::from_utf8(&body).unwrap().contains("临时组队"));
+    let script = std::str::from_utf8(&body).unwrap();
+    assert!(script.contains("临时组队") && script.contains("校园活动"));
+    assert!(script.contains("./events.js"));
+    assert!(asset(Path("events.js".to_owned())).await.is_ok());
 }
 
 async fn asset(Path(file): Path<String>) -> Result<Response> {
@@ -122,6 +125,7 @@ async fn asset(Path(file): Path<String>) -> Result<Response> {
         "style.css" => (include_str!("../web/style.css"), "text/css"),
         "app.js" => (include_str!("../web/app.js"), "text/javascript"),
         "friendship.js" => (include_str!("../web/friendship.js"), "text/javascript"),
+        "events.js" => (include_str!("../web/events.js"), "text/javascript"),
         "notices.js" => (include_str!("../web/notices.js"), "text/javascript"),
         "charts.js" => (include_str!("../web/charts.js"), "text/javascript"),
         "echarts.js" => {

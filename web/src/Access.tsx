@@ -14,6 +14,7 @@ import { selectAccount } from './shared'
 import { request, sessionKey, clearResponses, ApiError, type Identity } from './client'
 import logo from '../../Android/app/src/main/res/drawable-nodpi/wenxiaodong.png'
 import './student.css'
+import { CampusCalendar } from './CampusCalendar'
 
 type Stage = {
   state: string
@@ -150,6 +151,7 @@ export function useSchoolRefresh(enabled: boolean) {
 
 export function Access({ children }: { children: (user: Identity) => ReactNode }) {
   const [mode, choose] = useState<'教务登录' | '账号登录' | '注册'>('教务登录')
+  const [preview,showPreview] = useState(false)
   const [user, set] = useState<Identity & { autoResume?: boolean }>()
   const [loading, busy] = useState(!!session())
   const [stage, step] = useState<Stage>()
@@ -360,6 +362,9 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
   const waiting =
     !!state && !['password', 'code', 'choose', 'selected', 'failed', 'schedule_failed'].includes(state)
   const ordinary = !school
+  if (preview && !session()) return <div className="app ac-guest" data-theme="跟随系统">
+    <CampusCalendar exit={()=>showPreview(false)}/>
+  </div>
   return (
     <div className="app access">
       <div className="login-card">
@@ -590,6 +595,7 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
               <RefreshCw size={13} />
             </button>
           )}
+          {!session() && !loading && <button className="ghost" onClick={()=>showPreview(true)}>访客预览活动日历</button>}
           <p className="privacy">
             <ShieldCheck size={14} /> 仅在自己的电脑使用，个人记录在浏览器中未加密，离开前请退出。
           </p>

@@ -38,6 +38,8 @@ impl Audience {
 }
 pub(super) async fn tasks(db: &PgPool) -> Result<Value> {
     let mut data:Value=sqlx::query_scalar("SELECT jsonb_build_object(
+  'events',(SELECT count(*) FROM campus.event_revision WHERE state='pending'),
+  'eventReports',(SELECT count(*) FROM campus.event_report WHERE NOT handled),
   'posts',(SELECT count(*) FROM experience.post_version v JOIN experience.post p ON p.id=v.post WHERE v.state='pending' AND NOT p.hidden),
   'reports',(SELECT count(*) FROM experience.report r JOIN experience.post_version v ON v.post=r.post AND v.state='published' WHERE NOT r.done),
   'sources',(SELECT count(*) FROM campus.feed_source WHERE enabled AND NOT paused AND (last_error IS NOT NULL OR next_check<now()-interval '1 day')),

@@ -79,6 +79,8 @@ internal fun contentModule(path: String): String? {
         path.startsWith("teams?kind=") -> "teams"
         route == "shares" || route.matches(Regex("shares/[^/]+")) -> "shares"
         route == "experiences" || route == "experiences/me" -> "experiences"
+        // 活动范围与身份须由活动接口逐次核对，仅使用其条件版本，不走资讯的离线预览。
+        route == "campus/events" || route.startsWith("campus/events/") -> null
         route.startsWith("campus/") -> "campus"
         route in setOf("notices","message-states") -> route
         route in setOf("ai-daily/latest","ai-daily/subscription","ai-daily/favorites") -> "ai-daily"

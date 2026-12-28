@@ -9,6 +9,9 @@ use sqlx::PgPool;
 use std::time::Instant;
 use tower::ServiceExt;
 
+#[path = "events_load.rs"]
+mod events;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "scripts/verify-academic-load.ps1 only"]
 async fn academic_load() {

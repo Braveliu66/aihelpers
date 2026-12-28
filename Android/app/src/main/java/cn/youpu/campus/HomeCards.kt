@@ -61,7 +61,7 @@ internal fun rememberHomeJournal(journal: JournalSession, cards: List<HomeSlot>)
 @Composable
 internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: CampusModel, journal: JournalSession, week: Week?,
                        status: String, daily: DailyState?, important: ImportantView, insights: HomeInsights,
-                       local: HomeJournal, records: HomeRecords, open: (String) -> Unit,
+                       local: HomeJournal, records: HomeRecords, events: EventBoard, open: (String) -> Unit,
                        ask: (InsightNote) -> Unit) {
     val cards = layout.cards
     val date = localToday(beijing)
@@ -96,7 +96,16 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
                 HomePanel(slot,{}) { Detail("有更新时显示") }
             } else when (slot.id) {
                 "important" -> ImportantPanel(important,false,open,compact = !wide,hero = hero)
-                "ai" -> AgentInsightHome(model,journal,insights,current,note,open,!wide,hero,ask)
+                "ai" -> Column {
+                    AgentInsightHome(model,journal,insights,current,note,open,!wide,hero,ask)
+                    if (note==null && !layout.editing) events.choices.firstOrNull { it.primary && !it.foldSchool }?.let { pick ->
+                        EventHome(pick,events.guest) {
+                            events.tab = 0
+                            events.selection = pick.key
+                            open("活动日历")
+                        }
+                    }
+                }
                 "statistics" -> StatisticsSummary(journal, wide) { open("数据统计") }
                 "messages", "campus" -> MessageSummary(journal.owner, wide, slot.id == "campus") { open("消息通知") }
                 "daily" -> if (daily != null) {

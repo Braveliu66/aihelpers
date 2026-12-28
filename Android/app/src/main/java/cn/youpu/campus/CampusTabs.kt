@@ -188,6 +188,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
             "临时组队" -> if (reader == null || model.preview) dialog = "本校学生专享" else site = "teams"
             "同频交友" -> site = "friendship"
+            "活动日历" -> site = "events"
             "每日复盘" -> site = "review"
             "个人知识库", "个人资料库" -> site = "library"
             "待办清单" -> site = "tasks"
@@ -216,6 +217,8 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
     // 只在当前账号授权期间共享读取结果，切换页面不重建订阅或重复请求。
     val local = rememberHomeJournal(journal,placement.cards)
     val gradesHidden = context.getSharedPreferences("school-display",0).getBoolean(owner,false)
+    val events = rememberEvents(model,journal,site=="events",
+        site.isEmpty() && tab==0 && !schedule && placement.cards.any { it.id=="ai" },initialArticle,gradesHidden)
     val records = remember(journal,academic,gradesHidden,model.academics.homeRevision,model.academicRevision) {
         HomeRecords(model.academics,owner,academic,gradesHidden)
     }
@@ -225,6 +228,10 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
     }
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize().background(colors.background).mintEnter(route)) {
+        if (site=="events") {
+            key(events) { EventScreen(events,initialArticle,{ initialArticle = null; site = "" },::openFunction) }
+            return@Box
+        }
         if (site == "important") {
             key(owner) { ImportantScreen(important,{ site = "" },::openFunction) }
             return@Box
@@ -383,7 +390,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                         if (!model.busy) TextButton({ if (academic) model.advance() else model.refresh() }) { Text("重试") }
                     }
                     when (tab) {
-                        0 -> HomeCards(placement,state,model,journal,week,status,daily,important,insights,local,records,::openFunction) { note ->
+                        0 -> HomeCards(placement,state,model,journal,week,status,daily,important,insights,local,records,events,::openFunction) { note ->
                             val session = model.assistant(journal)
                             val report = insights.report ?: return@HomeCards
                             if (session.busy && session.ready) {

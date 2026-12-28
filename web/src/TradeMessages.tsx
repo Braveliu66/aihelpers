@@ -2,14 +2,14 @@ import { useRef, useState } from 'react'
 import { ImagePlus } from 'lucide-react'
 import './trade-messages.css'
 
-// Match the three services' 512 KiB JPEG limit. Drawing on canvas removes original metadata.
-export async function jpeg(file: File) {
+// Chat and community posts use 512 KiB. Drawing on canvas removes original metadata.
+export async function jpeg(file: File, kib = 512) {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type))
     throw Error('仅支持 JPG、PNG 和 WebP 图片')
   const img = await createImageBitmap(file)
   try {
     const canvas = document.createElement('canvas')
-    for (const max of [1440, 1024, 720]) {
+    for (const max of kib === 128 ? [480, 320, 240] : [1440, 1024, 720]) {
       const scale = Math.min(1, max / Math.max(img.width, img.height))
       canvas.width = Math.max(1, Math.round(img.width * scale))
       canvas.height = Math.max(1, Math.round(img.height * scale))
@@ -19,7 +19,7 @@ export async function jpeg(file: File) {
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
       const result = canvas.toDataURL('image/jpeg', 0.84).split(',')[1]
-      if (result && result.length <= 699048) return result
+      if (result && result.length <= Math.ceil(kib * 1024 / 3) * 4) return result
     }
     throw Error('图片过大，请换一张图片')
   } finally {

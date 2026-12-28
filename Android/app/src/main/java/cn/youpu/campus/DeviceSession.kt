@@ -228,6 +228,30 @@ internal class DeviceSession(private val app: Application) {
         }
     }
 
+    suspend fun eventPhoto(owner: String, id: String) = authorized(owner) { token ->
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val connection = CampusTransport.load(app).open("campus/events/photos/${UUID.fromString(id)}")
+            try {
+                connection.setRequestProperty("Authorization", "Bearer $token")
+                if (connection.responseCode != 200) throw ApiError(connection.responseCode)
+                require(connection.contentType?.substringBefore(';') == "image/jpeg")
+                val bytes = java.io.ByteArrayOutputStream()
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        require(bytes.size() + n <= 1024 * 1024)
+                        bytes.write(buffer,0,n)
+                    }
+                }
+                bytes.toByteArray()
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
+
     suspend fun schoolData(owner: String, section: String) =
         authorized(owner) { token ->
             readSchoolSnapshot(section) {
