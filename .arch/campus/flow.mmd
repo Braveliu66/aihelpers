@@ -3,6 +3,7 @@ title: 校园资讯 · 通知、讲座和校招
 ---
 %% 核对依据（仓库根目录） server/crates/school/src/campus/collect.rs server/crates/school/src/campus/public_browser.rs server/crates/school/src/campus/public_fetch.js server/crates/demo/src/campus.rs Android/app/src/main/java/cn/youpu/campus/FeedData.kt harmony/entry/src/main/ets/Feed.ets web/src/LiveCampus.tsx
 %% @test Android/app/src/test/java/cn/youpu/campus/FeedTest.kt | freshPageReusesUnchangedCardsAndDropsWithdrawnArticles | 刷新时移除已撤回内容并复用未改动卡片
+%% @test server/crates/school/src/campus/collect.rs | public_browser_assignment_requires_both_permissions | 分配公共采集浏览器前同时核对栏目和账号授权
 flowchart TD
     Enabled{"栏目已核实且启用？"} -->|否| Stop["不采集"]
     Enabled -->|是| Account{"专用账号已启用且浏览器空闲？"}

@@ -1,7 +1,7 @@
 ---
 title: 消息中心 · 到达、阅读和提醒分开处理
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/MessageScreen.kt Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/aihelper.yaml Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets
 %% @test harmony/test/inboxService.test.mjs | inbox never acknowledges undurable notice data | 公告未可靠保存不得确认送达
 %% @test harmony/test/inboxService.test.mjs | account change during notice fetch cannot deliver or save to new user | 切换账号后停止向新账号投递或保存
 %% @test harmony/test/inbox.test.mjs | only an explicit single detail action can send a notice receipt | 仅单条详情的主动打开可以发送阅读回执
@@ -17,6 +17,7 @@ flowchart TD
     Inbox -->|公告持久化成功后| Receipt["同步送达状态"]
     Inbox -->|打开详情| Open["复核原内容权限"]
     Open -->|允许| Detail["展示详情并记录相应阅读状态"]
+    Detail -->|Android 指定收件人打开采集验证通知| Challenge["服务端核对接收人、有效期与步骤，仅接受一次回答"]
     Open -->|拒绝| Closed["不展示受限原文"]
     Plan["本机日程与提醒"] -->|鸿蒙仅前台检查| Notify
     Plan -->|Android 定时调度| Notify{"时机、偏好与通知权限允许？"}

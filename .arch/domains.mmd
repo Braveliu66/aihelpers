@@ -44,10 +44,12 @@ flowchart TB
     Home -->|已授权的本机建议| Companion
     Home -->|活动场次| Events
     Events -->|派生场次| Campus
+    Events -->|本人单次确认推荐| Assistant
     Friendship -->|核验资格| Access
     Friendship -->|本人确认导入邀约| Tasks
     Teams --> Access
     Campus --> Browse
+    Admin -->|采集验证通知| Messages
     Admin -->|审核投稿| Events
     Admin -->|审核版本| Experience
     Shares --> Access
