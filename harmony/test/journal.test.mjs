@@ -5,12 +5,76 @@ import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('../entry/src/main/ets/JournalData.ets', import.meta.url), 'utf8')
 const { Entry, JournalBook, readBook, editBook, hasContent, localDay, shiftDay, period, summarize,
-  focusRecords, monthCells, tomorrow, recorded, daysInRange } =
+  focusRecords, monthCells, tomorrow, recorded, daysInRange, validDay, sameDraft, toggleSnapshot, canRestore } =
   await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64'))
 
 const day = '2028-02-29'
 const now = new Date(2028, 1, 29, 23, 59).getTime()
 const midnight = new Date(2028, 2, 1).getTime()
+
+test('only real civil dates can be opened, and tomorrow follows the review across New Year', () => {
+  assert.equal(validDay(day), true)
+  for (const invalid of ['2027-02-29', '2028-02-30', '2028-13-01', '2028-1-1', '']) {
+    assert.equal(validDay(invalid), false)
+    const item = new Entry(invalid)
+    item.mood = 1
+    assert.throws(() => editBook(new JournalBook(), item, 'save', now))
+  }
+  assert.equal(tomorrow('2026-12-31', '2026-12-31'), '2027-01-01')
+  assert.equal(tomorrow('2026-12-31', '2027-01-01'), '2027-01-01')
+  assert.equal(tomorrow('2026-12-31', '2027-01-02'), '')
+})
+
+test('task snapshots use stable ids, preserve the chosen title and support legacy title-only drafts', () => {
+  const blank = new Entry(day)
+  const one = toggleSnapshot(blank, 'a', '数学')
+  const two = toggleSnapshot(one, 'b', '数学')
+  assert.deepEqual(two.titles, ['数学', '数学'])
+  assert.deepEqual(one.titles, ['数学'])
+  assert.equal(two.done, -1)
+  assert.equal(two.seconds, -1)
+  assert.equal(sameDraft(one, toggleSnapshot(two, 'b', '物理')), true)
+  assert.equal(sameDraft(one, toggleSnapshot(blank, 'b', '数学')), false)
+  assert.equal(hasContent(toggleSnapshot(one, 'a', '物理')), false)
+  const legacy = JSON.parse(JSON.stringify(one))
+  delete legacy.titleIds
+  assert.deepEqual(toggleSnapshot(legacy, 'b', '语文').titles, ['数学', '语文'])
+})
+
+test('reordering selections is not an edit, changing text is', () => {
+  const one = toggleSnapshot(toggleSnapshot(new Entry(day), 'a', '物理'), 'b', '数学')
+  const two = toggleSnapshot(toggleSnapshot(new Entry(day), 'b', '数学'), 'a', '物理')
+  one.feelings = ['平静', '满足']
+  two.feelings = ['满足', '平静']
+  assert.equal(sameDraft(one, two), true)
+  two.next = '跑步'
+  assert.equal(sameDraft(one, two), false)
+})
+
+test('restore requires a real trash entry and protects only the dirty day', () => {
+  const item = new Entry(day)
+  item.win = '小事'
+  const saved = editBook(new JournalBook(), item, 'save', now)
+  const trash = editBook(saved, item, 'trash', now)
+  const deleted = trash.entries[0]
+  assert.equal(canRestore(trash, deleted, day, now), false)
+  assert.equal(canRestore(trash, deleted, '2028-02-28', now), true)
+  assert.equal(canRestore(trash, deleted, '', now + 30 * 86400000), false)
+  assert.throws(() => editBook(new JournalBook(), deleted, 'restore', now))
+  assert.throws(() => editBook(trash, deleted, 'save', now))
+  assert.throws(() => editBook(trash, item, 'trash', now))
+})
+
+test('deleting with unsaved changes trashes the saved record and keeps snapshot identity across reload', () => {
+  const item = toggleSnapshot(new Entry(day), 'a:10', '写作')
+  const saved = editBook(new JournalBook(), item, 'save', now)
+  item.win = '未保存'
+  const trash = readBook(JSON.stringify(editBook(saved, item, 'trash', now)), now)
+  const restored = editBook(trash, trash.entries[0], 'restore', now).entries[0]
+  assert.equal(restored.win, '')
+  assert.deepEqual(restored.titleIds, ['a:10'])
+  assert.equal(hasContent(toggleSnapshot(restored, 'a:10', '已改名')), false)
+})
 
 test('local date, leap day, calendar, Monday week, current period truncated to today', () => {
   assert.equal(localDay(now), day)

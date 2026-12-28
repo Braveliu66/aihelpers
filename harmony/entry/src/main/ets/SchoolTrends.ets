@@ -1,3 +1,4 @@
+import { GradeTrend } from './SchoolTrendsChart'
 import { Session } from './Session'
 import { GradeEntry, GradePoint, chart, mayRead, records } from './SchoolTrendsData'
 
@@ -18,30 +19,39 @@ export struct SchoolTrends {
   @State group: string = 'cumulative'
   @State rows: GradeEntry[] = []
   @State points: GradePoint[] = []
-  @State rank: boolean = false
+  @State ranks: GradePoint[] = []
+  @State selected: string = ''
+  private revision: number = 0
   @State limit: number = 20
   @State failed: boolean = false
   private owner: string = ''
 
   aboutToAppear(): void {
     this.owner = this.s.account?.username ?? ''
-    this.rank = this.rankFirst
+    this.revision = this.s.schoolRevision
     this.refresh()
   }
 
   allowed(): boolean {
-    return this.s.signedIn && !this.s.demo && mayRead(this.owner, this.s.account?.username ?? '', this.hidden)
+    return this.s.signedIn && !this.s.demo && this.revision === this.s.schoolRevision &&
+      mayRead(this.owner, this.s.account?.username ?? '', this.hidden)
   }
 
   refresh(): void {
     this.limit = 20
     this.rows = []
     this.points = []
+    this.ranks = []
+    this.selected = ''
     this.failed = false
     if (!this.allowed()) return
     try {
       this.rows = records(this.raw, this.group)
-      if (this.group === 'semester') this.points = chart(this.rows, this.rank)
+      if (this.group === 'semester') {
+        this.points = chart(this.rows, false)
+        this.ranks = chart(this.rows, true)
+        this.selected = this.rows[0]?.term ?? ''
+      }
     } catch {
       this.failed = true
     }
@@ -56,41 +66,30 @@ export struct SchoolTrends {
   }
 
   @Builder
+  trend(rank: boolean, values: GradePoint[]) {
+    Text(rank ? '专业排名 · 越高越靠前' : '平均学分绩').trendCaption()
+    if (values.length) {
+      GradeTrend({ points: values, rank: rank, selected: this.selected,
+        choose: (term: string) => { this.selected = term } })
+    } else {
+      Text(rank ? '暂无已核实的学期排名' : '暂无已核实的学期学分绩').trendCaption()
+    }
+  }
+
+  @Builder
   graph() {
-    Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        ForEach(['学分绩', '专业排名'], (title: string, i: number) => {
-          this.choice(title, this.rank === (i === 1), () => {
-            this.rank = i === 1
-            this.points = chart(this.rows, this.rank)
-          })
-        })
-      }
-      if (this.points.length) {
-        Scroll() {
-          Stack({ alignContent: Alignment.TopStart }) {
-            ForEach([24, 62, 100], (y: number) => {
-              Divider().color($r('app.color.rule')).position({ x: 0, y: y })
-            })
-            ForEach(this.points, (point: GradePoint, i: number) => {
-              if (point.connect && i > 0) {
-                Line().width(82).height(112).startPoint([0, this.points[i - 1].y]).endPoint([82, point.y])
-                  .stroke($r('app.color.teal')).strokeWidth(2.5).position({ x: i * 82 - 41, y: 0 })
-              }
-              Circle().width(9).height(9).fill($r('app.color.paper')).stroke($r('app.color.teal')).strokeWidth(2)
-                .position({ x: i * 82 + 36.5, y: point.y - 4.5 })
-              Text(point.label).fontColor($r('app.color.teal')).fontSize(13).fontWeight(FontWeight.Bold)
-                .width(82).textAlign(TextAlign.Center).position({ x: i * 82, y: point.y - 23 })
-              Text(point.term).trendCaption().width(82).textAlign(TextAlign.Center).position({ x: i * 82, y: 112 })
-            })
-          }.width(this.points.length * 82).height(144)
-        }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
-        Text(this.rank ? '越高越靠前。缺失学期或参评人数有变时不连线。' : '按学期先后展示。缺失学期不补零、不连线。')
-          .trendCaption()
+    Column({ space: 8 }) {
+      Text('学期趋势').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      if (this.rankFirst) {
+        this.trend(true, this.ranks)
+        this.trend(false, this.points)
       } else {
-        Text(this.rank ? '暂无已核实的学期排名' : '暂无已核实的学期学分绩').trendCaption()
+        this.trend(false, this.points)
+        this.trend(true, this.ranks)
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(20).backgroundColor($r('app.color.paper'))
+      Text(this.rows[this.rows.length - 1].term + ' → ' + this.rows[0].term +
+        '，缺失学期不补零。参评人数变化时排名不连线。').trendCaption()
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(22).backgroundColor($r('app.color.paper'))
   }
 
   @Builder
@@ -119,13 +118,14 @@ export struct SchoolTrends {
         Divider().color($r('app.color.rule'))
         Text(row.details).trendCaption().lineHeight(23)
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(20).backgroundColor($r('app.color.paper'))
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(22)
+      .backgroundColor(this.group === 'semester' && row.term === this.selected ? $r('app.color.foam') : $r('app.color.paper'))
   }
 
   build() {
     Column({ space: 10 }) {
       if (!this.allowed()) {
-        Text('已隐藏学分绩与排名').trendCaption()
+        Text(this.group === 'history' ? '已隐藏累计学分绩与排名' : '已隐藏学分绩与排名').trendCaption()
       } else {
         Scroll() {
           Row({ space: 6 }) {
@@ -135,12 +135,13 @@ export struct SchoolTrends {
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
         if (this.failed || !this.rows.length) {
-          Text(this.failed ? '学分绩记录无法解析，请重新读取' : '暂无该范围的学分绩记录').trendCaption()
+          Text(this.failed ? '学分绩记录无法解析，请重新读取' :
+            this.group === 'history' ? '暂无已核实的累计历史' : '暂无该范围的学分绩记录').trendCaption()
         } else {
-          if (this.group === 'semester') {
+          if (this.group === 'semester' && this.rows.length > 1) {
             this.graph()
           } else if (this.group === 'history') {
-            Text(this.rows.length === 1 ? '仅有一次累计记录，尚无法比较变化。' : '按核实时间倒序展示累计值的变化。').trendCaption()
+            Text(this.rows.length === 1 ? '仅有一次累计记录，尚无法比较变化。' : '按核实时间倒序展示累计值的变化。分学期排名请查看「分学期」。').trendCaption()
           }
           ForEach(this.rows.slice(0, this.limit), (row: GradeEntry) => {
             this.record(row)

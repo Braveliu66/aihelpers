@@ -6,6 +6,7 @@ export struct JournalCalendar {
   @Prop marked: string[] = []
   @Prop first: string = ''
   @Prop last: string = localDay()
+  review: boolean = false
   pick: (day: string) => void = () => {}
   @State private month: string = ''
 
@@ -33,23 +34,30 @@ export struct JournalCalendar {
   build() {
     Column({ space: 6 }) {
       Row() {
-        this.arrow('上年', -12)
+        if (!this.review) {
+          this.arrow('上年', -12)
+        }
         this.arrow('上月', -1)
-        Text(this.month.slice(0, 7)).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text(this.review ? this.month.slice(0, 4) + ' 年 ' + Number(this.month.slice(5, 7)) + ' 月' : this.month.slice(0, 7))
+          .fontWeight(this.review ? FontWeight.Normal : FontWeight.Bold).fontColor($r('app.color.ink'))
           .layoutWeight(1).textAlign(TextAlign.Center)
         this.arrow('下月', 1)
-        this.arrow('下年', 12)
+        if (!this.review) {
+          this.arrow('下年', 12)
+        }
       }.width('100%')
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(['一', '二', '三', '四', '五', '六', '日'], (label: string) => {
           Text(label).fontSize(13).height(28).fontColor($r('app.color.muted')).textAlign(TextAlign.Center).width('14.28%')
         })
         ForEach(monthCells(this.month), (day: string) => {
-          Text(day ? String(Number(day.slice(8))) : '').fontSize(15).height(38).width('14.28%')
-            .fontColor(day === this.selected ? $r('app.color.paper') : $r('app.color.ink'))
-            .backgroundColor(day === this.selected ? $r('app.color.teal') :
+          Text(day ? String(Number(day.slice(8))) : '').fontSize(this.review ? 13 : 15).width('14.28%')
+            .height(38)
+            .fontColor(!this.review && day === this.selected ? $r('app.color.paper') : $r('app.color.ink'))
+            .border({ width: this.review && day === this.selected ? 1 : 0, color: $r('app.color.teal') })
+            .backgroundColor(!this.review && day === this.selected ? $r('app.color.teal') :
               this.marked.includes(day) ? $r('app.color.foam') : Color.Transparent)
-            .textAlign(TextAlign.Center).borderRadius(15).opacity(this.allowed(day) ? 1 : 0.3)
+            .textAlign(TextAlign.Center).borderRadius(this.review ? 50 : 15).opacity(this.allowed(day) ? 1 : 0.3)
             .enabled(this.allowed(day)).onClick(() => this.pick(day))
         }, (day: string, i: number) => day + i.toString())
       }.width('100%')

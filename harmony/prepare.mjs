@@ -93,3 +93,7 @@ for (let i=0; i<4; i++) {
   frogLayer('face' + i, ['face' + i, ...(i === 1 ? [] : i === 2 ? ['leftEye'] : ['leftEye','rightEye'])])
   frogLayer('accessory' + (i+1), ['accessory' + (i+1)])
 }
+
+// Use the same lunisolar month lengths as Android TaskRules.
+const lunarYears = JSON.parse(readFileSync('../contracts/calendar/lunar-years.json', 'utf8'))
+writeFileSync('entry/src/main/ets/LunarYears.ets', 'export const lunarYears: string[] = ' + JSON.stringify(lunarYears) + '\n')

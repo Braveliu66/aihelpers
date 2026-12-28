@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
-const model = ['Timetable','RoomBoardData','ContentCache','ProfileData'].map(name=>readFileSync(new URL('../entry/src/main/ets/'+name+'.ets',import.meta.url),'utf8')
+const model = ['Timetable','RoomBoardData','ContentCache','ProfileData','TaskData'].map(name=>readFileSync(new URL('../entry/src/main/ets/'+name+'.ets',import.meta.url),'utf8')
   .replace(/^import .*$/gm,'').replaceAll('export ','')).join('\n')
 const code = model + '\n' + readFileSync(new URL('../entry/src/main/ets/Session.ets',import.meta.url),'utf8')
   .split('@Observed')[1].replace('export class','class').replace('export function','function')
@@ -11,6 +11,7 @@ const fixture = (request, refresh) => {
   const db = new DatabaseSync(':memory:')
   db.exec("CREATE TABLE tasks(owner TEXT,body TEXT,done INTEGER,PRIMARY KEY(owner,body)); INSERT INTO tasks VALUES('test/legacy','legacy',1)")
   const store = {
+    beginTransaction:()=>db.exec('BEGIN'),commit:()=>db.exec('COMMIT'),rollBack:()=>db.exec('ROLLBACK'),
     executeSync: (sql, values=[]) => db.prepare(sql).run(...values),
     querySqlSync: (sql, values=[]) => {
       const rows = db.prepare(sql).all(...values)
@@ -18,8 +19,8 @@ const fixture = (request, refresh) => {
       return {goToNextRow:()=> ++i < rows.length, getString:j=>Object.values(rows[i])[j], getBlob:j=>Object.values(rows[i])[j], getLong:j=>Object.values(rows[i])[j], close:()=>{}}
     }
   }
-  const Session = Function('cards','groups','PreviewSource','NavPathStack','endpoint','request','refreshAccount',
-    'logoutAccount', stripTypeScriptTypes(code)+'\nreturn Session')([], [['课程表']], class { page(){ return {rows:['demo']} } },
+  const Session = Function('util','lunarYears','cards','groups','PreviewSource','NavPathStack','endpoint','request','refreshAccount',
+    'logoutAccount', stripTypeScriptTypes(code)+'\nreturn Session')({generateRandomUUID:()=>crypto.randomUUID()},[],[], [['课程表']], class { page(){ return {rows:['demo']} } },
       class { clear(){} },'test',request,refresh,async()=>{})
   const s = new Session()
   s.busy = false
@@ -313,4 +314,60 @@ test('invalid partial room batches never replace a complete offline copy, jobs a
   reply='[{"state":"done","section":"progress"}]'
   assert.equal(await s.api('school/jobs'),reply)
   assert.equal(s.schoolCopy('school/jobs'),reply)
+})
+test('extended tasks keep the prior id, batch writes are atomic, old references cannot write across accounts',()=>{
+ const s=fixture()
+ s.accept({username:'legacy'})
+ const legacy=s.taskDocs[0]
+ const a={...legacy,title:'课题',done:false,legacy:'',repeat:'每天'}
+ const b={...a,id:'next',parents:[a.id]}
+ assert.equal(s.saveTasks([a,b]),true)
+ assert.equal(s.rows('待办清单').length,2)
+ assert.equal(s.rows('待办清单').map(r=>s.taskId(r)).includes('next'),true)
+ assert.equal(s.saveTasks([{...a,parents:['next']}]),false)
+ assert.equal(s.saveTasks([{...a,title:'不会写入'},{...b,title:''}]),false)
+ s.check(s.rows('待办清单').find(r=>s.taskId(r)===a.id))
+ assert.equal(s.taskFinishes().length,1)
+ const epoch=s.taskEpoch
+ s.accept({username:'other'})
+ assert.equal(s.saveTasks([b],epoch),false)
+ assert.deepEqual(s.taskDocs,[])
+ s.accept({username:'legacy'})
+ assert.equal(s.taskFinishes().length,1)
+ assert.equal(s.taskDocs.find(d=>d.id===a.id).title,'课题')
+ assert.ok(s.saveTasks([{...b,removed:123}]))
+ assert.equal(s.rows('待办清单').length,1)
+ assert.ok(s.purgeTasks(['next'],s.taskEpoch))
+ s.accept({username:'legacy'})
+ assert.equal(s.taskDocs.length,1)
+ assert.equal(s.taskDocs[0].id,legacy.id)
+})
+test('a storage conflict rolls back earlier rows and cannot silently replace an existing task',()=>{
+  const s=fixture()
+  s.accept({username:'legacy'})
+  const original=s.taskDocs[0]
+  const first={...original,id:'draft-1',legacy:'first',title:'first'}
+  const conflict={...original,id:'draft-2'}
+  assert.equal(s.saveTasks([first,conflict]),false)
+  assert.deepEqual(s.rows('待办清单'),['legacy'])
+  s.logout()
+  s.accept({username:'legacy'})
+  assert.deepEqual(s.rows('待办清单'),['legacy'])
+  assert.equal(s.taskDocs[0].id,original.id)
+})
+test('home excludes waiting and paused items, reopens the same journal link and preserves the time slot',()=>{
+  const s=fixture()
+  s.addTask('实验|2020-01-01 10:00–11:00 · 考试 2020-01-06','2019-12-31')
+  const d=s.taskDocs[0]
+  assert.deepEqual([d.start,d.end],['2020-01-01T10:00','2020-01-01T11:00'])
+  const next={...d,id:'next',title:'复盘',parents:[d.id],legacy:'',origin:''}
+  assert.ok(s.saveTasks([next,{...d,paused:true}]))
+  assert.equal(s.nextTasks().length,0)
+  assert.ok(s.saveTasks([d]))
+  assert.deepEqual(s.nextTasks(),[d.legacy])
+  s.check(d.legacy)
+  assert.equal(s.taskId(s.nextTasks()[0]),next.id)
+  s.accept({username:'other'})
+  s.logout()
+  assert.equal(s.taskDocs.find(t=>t.id===d.id).origin,'2019-12-31')
 })

@@ -122,7 +122,7 @@ export struct Home {
   }
 
   pending(): number {
-    return this.s.rows('待办清单').filter((r: string) => !this.s.done.includes(r)).length
+    return this.s.nextTasks().length
   }
 
   pairEmpty(): boolean {
@@ -164,7 +164,7 @@ export struct Home {
     if (this.pending() === 0) {
       Text('暂时没有可做事项').homeHint()
     } else if (!this.s.small.includes('待办清单')) {
-      ForEach(this.s.rows('待办清单').filter((r: string) => !this.s.done.includes(r)).slice(0, 3), (row: string) => {
+      ForEach(this.s.nextTasks().slice(0, 3), (row: string) => {
         Row({ space: 6 }) {
           Checkbox().select(this.s.done.includes(row)).selectedColor('#007786')
             .onChange((checked: boolean) => { if (checked !== this.s.done.includes(row)) this.s.check(row) })

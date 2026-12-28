@@ -1,3 +1,6 @@
+import { systemDateTime } from '@kit.BasicServicesKit'
+import { util } from '@kit.ArkTS'
+import { TaskDoc, TaskFinish, taskHistory, legacyTask, taskRow, copyTask, taskCycle, taskError, taskFilter, taskFinish } from './TaskData'
 import { restoreAppearance } from './ProfileData'
 import { ContentCache, CacheEntry, cacheModule, schoolResult, snapshotTag, changeTag } from './ContentCache'
 import { endpoint } from './Gateway'
@@ -51,7 +54,8 @@ export class Session implements LocalStore {
   pins: string[] = groups[0].slice(0, 4)
   done: string[] = []
   private failedReads: Set<string> = new Set()
-  private completions: Map<string, number> = new Map()
+  taskDocs: TaskDoc[] = []
+  taskEpoch: number = 0
   marked: string[] = []
   switches: string[] = ['触觉反馈']
   changes: Record<string, string[]> = {}
@@ -80,6 +84,8 @@ export class Session implements LocalStore {
   frog: string = ''
   look: number = 0
   avatar: number = 0
+  focusSession: string = util.generateRandomUUID()
+  uptime: () => number = () => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)
   remaining: number = 1500
   deadline: number = 0
 
@@ -305,7 +311,8 @@ export class Session implements LocalStore {
     this.messages = []
     this.marked = []
     this.done = []
-    this.completions.clear()
+    this.taskDocs = []
+    this.taskEpoch++
     this.failedReads.clear()
     this.layout = cards.slice()
     this.small = []
@@ -352,9 +359,11 @@ export class Session implements LocalStore {
       const columns = store.querySqlSync('PRAGMA table_info(tasks)')
       let timed = false
       let identified = false
+      let details = false
       try {
         while (columns.goToNextRow()) {
           if (columns.getString(1) === 'finished_ms') timed = true
+          if (columns.getString(1) === 'details') details = true
           if (columns.getString(1) === 'task_id') identified = true
         }
       } finally {
@@ -363,6 +372,8 @@ export class Session implements LocalStore {
       if (!timed) store.executeSync('ALTER TABLE tasks ADD COLUMN finished_ms INTEGER NOT NULL DEFAULT 0')
       if (!identified) store.executeSync('ALTER TABLE tasks ADD COLUMN task_id TEXT')
       store.executeSync('UPDATE tasks SET task_id=lower(hex(randomblob(16))) WHERE task_id IS NULL')
+      if (!details) store.executeSync("ALTER TABLE tasks ADD COLUMN details TEXT NOT NULL DEFAULT ''")
+      store.executeSync('CREATE UNIQUE INDEX IF NOT EXISTS task_identity ON tasks(owner,task_id)')
       store.executeSync('CREATE TABLE IF NOT EXISTS local_data (owner TEXT, name TEXT, body TEXT, PRIMARY KEY(owner,name))')
       this.store = store
       this.cache.attach(store)
@@ -413,98 +424,142 @@ export class Session implements LocalStore {
   }
 
   taskId(row: string): string {
-    if (!this.store || this.demo) return ''
-    try {
-      const result = this.store.querySqlSync('SELECT task_id FROM tasks WHERE owner=? AND body=?', [this.owner(), row])
-      try {
-        return result.goToNextRow() ? result.getString(0) : ''
-      } finally {
-        result.close()
-      }
-    } catch {
-      this.notify('无法读取待办')
-      return ''
-    }
+    return this.findTask(row)?.id ?? ''
+  }
+
+  findTask(row: string): TaskDoc | undefined {
+    return this.taskDocs.find((d:TaskDoc) => !d.removed && d.kind !== 'folder' && taskRow(d) === row)
   }
 
   finishedAt(row: string): number {
-    return this.completions.get(row) ?? 0
+    return this.findTask(row)?.finished ?? 0
+  }
+
+  taskFinishes(): TaskFinish[] {
+    return taskHistory(this.taskDocs)
+  }
+
+  nextTasks(): string[] {
+    if (this.demo) return this.rows('待办清单').filter((v:string) => !this.done.includes(v))
+    return taskFilter(this.taskDocs,'接下来','','',Date.now(),false).map(taskRow)
+  }
+
+  private publishTasks(docs: TaskDoc[]): void {
+    this.taskEpoch++
+    this.taskDocs = docs
+    const items = docs.filter((d:TaskDoc) => d.kind !== 'folder' && !d.removed && !d.abandoned)
+    this.replace('待办清单',items.map(taskRow))
+    this.done = items.filter((d:TaskDoc) => d.done).map(taskRow)
   }
 
   private loadTasks(): void {
     if (this.demo || !this.store) return
-    const rows: string[] = []
-    const done: string[] = []
+    const docs: TaskDoc[] = []
     try {
-      const result = this.store.querySqlSync('SELECT body,done,finished_ms FROM tasks WHERE owner=? ORDER BY rowid DESC', [this.owner()])
+      const result = this.store.querySqlSync('SELECT body,done,finished_ms,task_id,details FROM tasks WHERE owner=? ORDER BY rowid DESC', [this.owner()])
       try {
         while (result.goToNextRow()) {
-          const row = result.getString(0)
-          rows.push(row)
-          if (result.getLong(1)) {
-            done.push(row)
-            this.completions.set(row, result.getLong(2))
-          }
+          const details = result.getString(4)
+          const d = details ? JSON.parse(details) as TaskDoc :
+            legacyTask(result.getString(0),result.getString(3),!!result.getLong(1),result.getLong(2))
+          if (d.id !== result.getString(3) || !Array.isArray(d.history) || !Array.isArray(d.parents)) throw new Error('task')
+          docs.push(d)
         }
       } finally {
         result.close()
       }
-      this.replace('待办清单', rows)
-      this.done = done
+      this.publishTasks(docs.sort((a:TaskDoc,b:TaskDoc) => a.order-b.order))
     } catch {
+      this.failedReads.add('tasks')
       this.notify('本机待办加载失败')
     }
   }
 
-  private writeTask(sql: string, row: string, args: relationalStore.ValueType[] = []): boolean {
-    if (this.demo) return true
-    if (!this.store) { this.notify('本机存储暂不可用'); return false }
+  saveTasks(changes: TaskDoc[], epoch: number = this.taskEpoch): boolean {
+    return this.writeTasks(changes,[],epoch)
+  }
+
+  purgeTasks(ids: string[], epoch: number): boolean {
+    return this.writeTasks([],ids,epoch)
+  }
+
+  private writeTasks(changes: TaskDoc[], remove: string[], epoch: number): boolean {
+    const db = this.store
+    if (!db || this.demo || this.failedReads.has('tasks')) { this.notify('本机存储暂不可用'); return false }
+    if (epoch !== this.taskEpoch) { this.notify('待办已有变化，请重新打开'); return false }
+    const updates = new Map<string,TaskDoc>()
+    const docs: TaskDoc[] = []
+    for (const d of changes) {
+      const error = taskError(d)
+      if (error || !d.id || updates.has(d.id)) { this.notify(error || '请检查重复事项'); return false }
+      updates.set(d.id,d)
+    }
+    for (const d of this.taskDocs) {
+      if (!remove.includes(d.id)) docs.push(updates.get(d.id) ?? d)
+      updates.delete(d.id)
+    }
+    const next = Array.from(updates.values()).concat(docs)
+    if (taskCycle(next)) { this.notify('这次调整会形成循环，请检查前置事项或上级文件夹。'); return false }
+    const owner = this.owner()
     try {
-      this.store.executeSync(sql, args.concat([this.owner(), row]))
-      return true
+      db.beginTransaction()
+      try {
+        for (const id of remove) db.executeSync('DELETE FROM tasks WHERE owner=? AND task_id=?',[owner,id])
+        for (const d of changes) {
+          const row = d.removed || d.kind === 'folder' ? 'task:'+d.id : taskRow(d)
+          db.executeSync('INSERT INTO tasks(owner,body,done,finished_ms,task_id,details) VALUES(?,?,?,?,?,?) ' +
+            'ON CONFLICT(owner,task_id) DO UPDATE SET body=excluded.body,done=excluded.done,finished_ms=excluded.finished_ms,details=excluded.details',
+            [owner,row,d.done ? 1 : 0,d.finished,d.id,JSON.stringify(d)])
+        }
+        db.commit()
+      } catch (err) {
+        db.rollBack()
+        throw new Error('write tasks')
+      }
     } catch {
       this.notify('待办保存失败，请重试')
       return false
     }
+    this.publishTasks(next)
+    return true
   }
 
-  addTask(row: string): boolean {
-    const rows = this.rows('待办清单')
-    if (rows.includes(row) || !this.writeTask('INSERT INTO tasks(owner,body,done,task_id) VALUES(?,?,0,lower(hex(randomblob(16))))', row)) return false
-    this.replace('待办清单', [row].concat(rows))
-    return true
+  addTask(row: string, origin: string = ''): boolean {
+    if (this.rows('待办清单').includes(row)) return false
+    if (this.demo) { this.replace('待办清单',[row].concat(this.rows('待办清单'))); return true }
+    const doc = legacyTask(row,util.generateRandomUUID(),false,0)
+    doc.origin = origin
+    return this.saveTasks([doc])
   }
 
   editTask(row: string, updated: string): boolean {
-    const rows = this.rows('待办清单')
-    if (!rows.includes(row)) return false
+    const old = this.findTask(row)
+    if (!old) return false
     if (row === updated) return true
-    if (rows.includes(updated)) { this.notify('已有相同待办'); return false }
-    if (!this.writeTask('UPDATE tasks SET body=? WHERE owner=? AND body=?', row, [updated])) return false
-    this.replace('待办清单', rows.map((item: string) => item === row ? updated : item))
-    if (this.done.includes(row)) {
-      this.completions.set(updated, this.finishedAt(row))
-      this.completions.delete(row)
-      this.done = this.done.map((item: string) => item === row ? updated : item)
-    }
-    return true
+    if (this.findTask(updated)) { this.notify('已有相同待办'); return false }
+    const d = copyTask(old)
+    d.title = updated.split('|')[0]
+    d.legacy = updated
+    return this.saveTasks([d])
   }
 
   deleteTask(row: string): boolean {
-    if (!this.writeTask('DELETE FROM tasks WHERE owner=? AND body=?', row)) return false
-    this.completions.delete(row)
-    this.replace('待办清单', this.rows('待办清单').filter((v: string) => v !== row))
-    this.done = this.done.filter((v: string) => v !== row)
-    return true
+    const old = this.findTask(row)
+    if (!old) return false
+    const d = copyTask(old)
+    d.removed = Date.now()
+    return this.saveTasks([d])
   }
 
   check(row: string): void {
-    const at = this.done.includes(row) ? 0 : Date.now()
-    if (!this.demo && (!this.rows('待办清单').includes(row) ||
-      !this.writeTask('UPDATE tasks SET done=1-done,finished_ms=? WHERE owner=? AND body=?', row, [at]))) return
-    if (at) this.completions.set(row, at)
-    else this.completions.delete(row)
-    this.done = toggle(this.done, row)
+    if (this.demo) this.done = toggle(this.done,row)
+    else {
+      const d = this.findTask(row)
+      if (!d) return
+      try {
+        if (!this.saveTasks([taskFinish(d,false,Date.now())])) return
+      } catch { this.notify('请核对重复日期'); return }
+    }
     this.pulse()
   }
 }
