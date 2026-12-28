@@ -4,7 +4,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { curves } from '@kit.ArkUI'
 import { HomeSummary } from './HomeSummary'
 import { pressCurve } from './MintMotion'
-import { homeName, homeTarget, homeLibrary, dayOff, displayRows, flattenHome, courseFocus, splitHome, dropHome, nearestCard, CardRect } from './HomeLayout'
+import { homeName, homeTarget, homeLibrary, homeRowsForDay, displayRows, flattenHome, courseFocus, splitHome, placeHome, nearestCard, CardRect, homeDropZone, DropZone } from './HomeLayout'
 import { setHomeHidden } from './Important'
 import { visibleHighlights, Highlight } from './HomeLayout'
 import { Clock, remaining } from './FocusLogic'
@@ -46,6 +46,9 @@ export struct Home {
   @State selected:string = ''
   @State moving:string = ''
   @State hover:string = ''
+  @State zone:DropZone = 'move'
+  @State heights:Record<string,number> = {}
+  private held:string = ''
   @State dx:number = 0
   @State dy:number = 0
   private finishTimer:number = -1
@@ -237,8 +240,8 @@ export struct Home {
       k === '重要事情' && !this.s.demo ? this.highlights().length > 0 :
         (k !== '重要事情' && k !== 'AI 日报') || this.s.rows(k).length > 0)
     const count = !this.s.demo && this.s.school && this.s.scheduleReady ? this.s.lessons.length : -1
-    const plan = dayOff(available,this.s.small,count,!!this.note)
-    return displayRows(plan.order,plan.small,this.split,!this.completing && this.pending() === 0 && !this.s.rows('目标与规划').length)
+    const empty = !this.completing && this.pending() === 0 && !this.s.rows('目标与规划').length
+    return homeRowsForDay(available,this.s.small,this.split,empty,count,!!this.note,this.s.manualHome)
   }
 
   private wide(k:string):boolean {
@@ -330,7 +333,7 @@ export struct Home {
         HomeFrog({value:this.s.frog,moving:this.s.motion && !this.focused && !this.s.homeEditing})
           .accessibilityText('奶蛙工作台').onClick(() => this.open('奶蛙工作台'))
         Text('奶蛙建议').homeTitle().layoutWeight(1)
-        if (this.wide('奶蛙')) {
+if (this.wide('奶蛙')) {
           Button('AI 对话').fontSize(14).backgroundColor($r('app.color.teal')).onClick(() => this.open('聊一聊'))
 }
       }.width('100%')
@@ -561,8 +564,10 @@ export struct Home {
     if (!this.moving) {
       this.moving = k
       this.selected = k
-      this.grabX = this.fingerX-box.x-e.offsetX
-      this.grabY = this.fingerY-box.y-e.offsetY
+      if (this.held !== k) {
+        this.grabX = this.fingerX-box.x-e.offsetX
+        this.grabY = this.fingerY-box.y-e.offsetY
+      }
       this.edgeTimer = setInterval(() => {
         if (!this.s.homeEditing || !this.moving) { this.stopDrag(false); return }
         const y = this.fingerY-this.top
@@ -581,13 +586,23 @@ export struct Home {
     this.dx = this.fingerX-this.grabX-box.x
     this.dy = this.fingerY-this.grabY-box.y
     this.hover = nearestCard(this.draft,this.bounds,this.fingerX,this.fingerY)
+    const target = this.bounds[this.hover]
+    const zone = target ? homeDropZone(target,this.fingerX,this.fingerY,this.split) : 'move'
+    const detach = (zone === 'before' || zone === 'after') && Math.abs(this.dy) > 24 && !this.wide(this.moving)
+    this.zone = this.hover !== this.moving || detach ? zone : 'move'
   }
 
   private stopDrag(drop:boolean):void {
     clearInterval(this.edgeTimer)
     if (!this.moving) return
     this.change(() => {
-      if (drop && this.s.homeEditing) this.draft = dropHome(this.draft,this.small,this.moving,this.hover)
+      if (drop && this.s.homeEditing && this.hover && (this.moving !== this.hover || this.zone !== 'move')) {
+        const next = placeHome(this.draft,this.small,this.moving,this.hover,this.zone)
+        this.draft = next.order
+        this.small = next.small
+        this.s.pulse()
+      }
+      this.zone = 'move'
       this.moving = ''
       this.hover = ''
       this.dx = 0
@@ -595,53 +610,117 @@ export struct Home {
     })
   }
 
-  @Builder
-  editControls(k:string) {
-    if (this.s.homeEditing) {
-      Stack() {
-        Row().width('100%').height('100%').borderRadius(20)
-          .backgroundColor(this.hover === k ? '#2985CED1' : '#0A85CED1')
-          .border({width:this.selected === k ? 2 : 1,color:this.selected === k ? $r('app.color.teal') : $r('app.color.muted')})
-          .onClick(() => { this.selected = k })
-          .gesture(PanGesture().onActionUpdate((e:GestureEvent) => this.drag(k,e))
-            .onActionEnd(() => this.stopDrag(true)).onActionCancel(() => this.stopDrag(false)))
-        Button('−').fontSize(18).width(28).height(28).padding(0).backgroundColor($r('app.color.teal'))
-          .accessibilityText('移除'+homeName(k)).align(Alignment.TopStart).position({x:-6,y:-6})
-          .onClick(() => this.change(() => {
-            this.draft = this.draft.filter((id:string) => id !== k)
-            this.small = this.small.filter((id:string) => id !== k)
-            if (k === '快捷入口') this.links = []
-          }))
-        Button(this.small.includes(k) ? '↗' : '↙').fontSize(17).width(28).height(28).padding(0)
-          .backgroundColor($r('app.color.teal')).accessibilityText((this.small.includes(k) ? '放大' : '缩小')+homeName(k))
-          .position({x:'100%',y:'100%'}).translate({x:-22,y:-22})
-          .onClick(() => this.change(() => { this.selected = k; this.small = toggle(this.small,k) }))
-      }.width('100%').height('100%')
+  private beginHold(event:GestureEvent):void {
+    this.held = ''
+    const finger = event.fingerList[0]
+    if (!finger || this.s.homeEditing) return
+    for (const id of flattenHome(this.rows())) {
+      const rect = this.bounds[id]
+      if (rect && finger.globalX >= rect.x && finger.globalX <= rect.x+rect.w &&
+        finger.globalY >= rect.y && finger.globalY <= rect.y+rect.h) {
+        this.held = id
+        this.grabX = finger.globalX-rect.x
+        this.grabY = finger.globalY-rect.y
+        this.start(id)
+        return
+      }
     }
   }
 
+  private resize(k:string,half:boolean):void {
+    if (!this.s.homeEditing || !this.draft.includes(k) || this.small.includes(k) === half) return
+    this.s.pulse()
+    this.change(() => {
+      this.selected = k
+      this.small = toggle(this.small,k)
+    })
+  }
+
+  private editHint():string {
+    if (this.moving && this.hover && (this.hover !== this.moving || this.zone !== 'move')) {
+      if (this.zone === 'left') return '松手放在左半幅'
+      if (this.zone === 'right') return '松手放在右半幅'
+      if (this.zone === 'before') return '松手在上方独占一行'
+      if (this.zone === 'after') return '松手在下方独占一行'
+      return '松手调整顺序'
+    }
+    if (!this.split) return '当前屏宽或字号下以单列显示'
+    if (this.selected && this.small.includes(this.selected) && this.wide(this.selected)) {
+      return '暂时铺满整行，再选一张半幅即可并排'
+    }
+    return '拖到卡片两侧并排，拖到上下边缘独占一行'
+  }
+
+  private heightFor(k:string,peer:string):number {
+    return Math.max(this.heights[k] ?? 0,peer ? this.heights[peer] ?? 0 : 0)
+  }
+
   @Builder
-  tile(k:string) {
+  editControls(k:string,peer:string) {
+    Stack() {
+      Row().width('100%').height('100%').borderRadius(20)
+        .backgroundColor('#0A85CED1')
+        .border({width:this.selected === k ? 2 : 1,color:this.selected === k ? $r('app.color.teal') : $r('app.color.muted')})
+        .onClick(() => { this.selected = k })
+        .gesture(PanGesture().onActionUpdate((e:GestureEvent) => this.drag(k,e))
+          .onActionEnd(() => this.stopDrag(true)).onActionCancel(() => this.stopDrag(false)))
+      if (this.hover === k && this.moving && this.moving !== k) {
+        if (this.zone === 'before' || this.zone === 'after') {
+          Row().height(5).width('100%').borderRadius(3).backgroundColor($r('app.color.teal'))
+            .position({x:0,y:this.zone === 'before' ? 0 : this.heightFor(k,peer)-5}).hitTestBehavior(HitTestMode.None)
+        } else {
+          Row().height('100%').width(this.zone === 'move' ? '100%' : '50%')
+            .position({x:this.zone === 'right' ? '50%' : 0,y:0}).borderRadius(18)
+            .backgroundColor('#6685CED1').border({width:2,color:$r('app.color.teal')}).hitTestBehavior(HitTestMode.None)
+        }
+      }
+      Button('−').fontSize(18).width(30).height(30).padding(0).backgroundColor($r('app.color.teal'))
+        .accessibilityText('移除'+homeName(k)).position({x:0,y:0})
+        .onClick(() => this.change(() => {
+          this.draft = this.draft.filter((id:string) => id !== k)
+          this.small = this.small.filter((id:string) => id !== k)
+          if (k === '快捷入口') this.links = []
+          this.selected = ''
+        }))
+      Button(this.small.includes(k) ? '↗ 横幅' : '↙ 半幅').fontSize(13).height(32).width(72).padding(0)
+        .fontColor($r('app.color.paper')).backgroundColor($r('app.color.teal'))
+        .accessibilityText('将'+homeName(k)+'改为'+(this.small.includes(k) ? '横幅' : '半幅'))
+        .position({x:'100%',y:'100%'}).translate({x:-74,y:-34})
+        .onClick(() => this.resize(k,!this.small.includes(k)))
+        .gesture(PanGesture({direction:PanDirection.Horizontal,distance:8})
+          .onActionEnd((e:GestureEvent) => {
+            if (Math.abs(e.offsetX) >= 20) this.resize(k,e.offsetX < 0)
+          }))
+    }.width('100%').height(this.heightFor(k,peer))
+  }
+
+  @Builder
+  tile(k:string,peer:string) {
     Column() {
-      Column() {
-        Column() { this.card(k) }.width('100%').hitTestBehavior(this.s.homeEditing ? HitTestMode.None : HitTestMode.Default)
-      }.width('100%')
-        .overlay(this.editControls(k),{align:Alignment.Center})
+      Stack() {
+        Column() { this.card(k) }.width('100%')
+          .onSizeChange((_,size) => {
+            const height = Number(size.height ?? 0)
+            if (height > 0 && this.heights[k] !== height) {
+              const next:Record<string,number> = {}
+              Object.keys(this.heights).forEach((id:string) => next[id] = this.heights[id])
+              next[k] = height
+              this.heights = next
+            }
+          })
+          .hitTestBehavior(this.s.homeEditing ? HitTestMode.None : HitTestMode.Default)
+        if (this.s.homeEditing && this.heights[k]) { this.editControls(k,peer) }
+      }.width('100%').constraintSize({minHeight:peer ? this.heights[peer] ?? 0 : 0})
+        .borderRadius(20).backgroundColor(k === '今日课程' || this.featured(k) ? $r('app.color.foam') : $r('app.color.paper'))
         .scale({x:this.scaleOf(k),y:this.scaleOf(k)})
-        .opacity(this.moving === k ? 0.82 : 1)
+        .opacity(this.moving === k ? 0.72 : 1)
         .animation(this.s.motion ? pressCurve(this.pressed === k) : undefined)
         .translate({x:this.moving === k ? this.dx : 0,y:this.moving === k ? this.dy : 0})
-    }.width(this.wide(k) ? '100%' : 'calc(50% - 6vp)').margin({bottom:12})
-      .zIndex(this.moving === k ? 2 : 0)
+    }.layoutWeight(1).zIndex(this.moving === k ? 2 : 0)
       .onAreaChange((_:Area,r:Area) => {
         this.bounds[k] = {x:Number(r.globalPosition.x),y:Number(r.globalPosition.y),w:Number(r.width),h:Number(r.height)}
       })
       .onTouch((e:TouchEvent) => this.touch(e,k))
-      .parallelGesture(GestureGroup(GestureMode.Sequence,
-        LongPressGesture({duration:450}).onAction(() => this.start(k)),
-        PanGesture().onActionUpdate((e:GestureEvent) => this.drag(k,e))
-          .onActionEnd(() => this.stopDrag(true)).onActionCancel(() => this.stopDrag(false))
-      ).onCancel(() => this.stopDrag(false)))
   }
 
   @Builder
@@ -691,9 +770,20 @@ export struct Home {
             Button('已收起 1 条 · 撤销').fontColor($r('app.color.teal')).backgroundColor($r('app.color.foam'))
               .onClick(() => this.dismiss(this.undoKey,false))
           }
-          Flex({wrap:FlexWrap.Wrap,justifyContent:FlexAlign.SpaceBetween}) {
-            ForEach(flattenHome(this.rows()),(k:string) => { this.tile(k) },(k:string) => k)
+          Column({space:12}) {
+            ForEach(this.rows(),(row:string[]) => {
+              Row({space:12}) {
+                this.tile(row[0],row[1] ?? '')
+                if (row.length === 2) { this.tile(row[1],row[0]) }
+              }.width('100%').zIndex(row.includes(this.moving) ? 1 : 0)
+            },(row:string[]) => row.join('|'))
           }.width('100%').onAreaChange((_,area) => { this.split = splitHome(Number(area.width),this.fontScale()) })
+            .parallelGesture(GestureGroup(GestureMode.Sequence,
+              LongPressGesture({duration:450}).onAction((e:GestureEvent) => this.beginHold(e)),
+              PanGesture().onActionUpdate((e:GestureEvent) => { if (this.held) this.drag(this.held,e) })
+                .onActionEnd(() => { if (this.held) this.stopDrag(true); this.held = '' })
+                .onActionCancel(() => { if (this.held) this.stopDrag(false); this.held = '' })
+            ).onCancel(() => { if (this.held) this.stopDrag(false); this.held = '' }))
           if (this.rows().length === 0 && !this.s.homeEditing) {
             Button('＋ 添加首页卡片').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
               .onClick(() => { this.start(''); this.choosing = false; this.s.homePicker = true })
@@ -708,7 +798,10 @@ export struct Home {
         })
       if (this.s.homeEditing) {
         Row() {
-          Text('编辑首页').homeTitle().fontSize(21).layoutWeight(1)
+          Column({space:3}) {
+            Text('编辑首页').homeTitle().fontSize(21)
+            Text(this.editHint()).homeHint().fontSize(12)
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           Button('取消').backgroundColor(Color.Transparent).fontColor($r('app.color.teal')).onClick(() => this.finish(false))
         }.width('100%').padding({left:16,right:16,top:8,bottom:8}).backgroundColor($r('app.color.canvas'))
         Row({space:8}) {
