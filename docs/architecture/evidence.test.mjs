@@ -35,6 +35,8 @@ test('JUnit keeps order and duplicates, never guessing a missing or ambiguous te
     <testcase name="deniedSlow" classname="example.PolicyTest"><error/></testcase>
     <testcase name="skipped" classname="example.PolicyTest"><skipped/></testcase>
   </testsuite>`)
+  // A new report and its input may share the same fractional millisecond on Linux.
+  for (const file of [source,path,report]) utimesSync(join(root,file),10.0005,10.0005)
   assert.deepEqual(states(), ['passed','failed','failed','skipped','passed','unknown','unknown'])
   const names = ['refusingPreloadedFacts', 'refusingPreloadedFactsStopsBeforeRequest']
   const results = loadEvidence(root, names.map(name => ({ path, name })))

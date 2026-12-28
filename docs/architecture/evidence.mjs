@@ -47,7 +47,8 @@ function junit(root, testPath, className, stamp) {
   }
   if (cases.length !== Number(attr(suite, 'tests'))) return
   const ended = modified(join(root, report))
-  const when = Math.min(ended, Date.parse(attr(suite, 'timestamp') || new Date(ended).toISOString()))
+  const timestamp = attr(suite, 'timestamp')
+  const when = timestamp ? Math.min(ended,Date.parse(timestamp)) : ended
   const input = modified(join(root, testPath))
   return { report, cases, time: new Date(when).toISOString(), stale: !input || Math.max(input, stamp) > when }
 }
