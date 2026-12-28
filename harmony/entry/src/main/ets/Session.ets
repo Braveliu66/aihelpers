@@ -1,0 +1,413 @@
+import { endpoint } from './Gateway'
+import { preferences, relationalStore } from '@kit.ArkData'
+import { Account, restoreAccount, refreshAccount, logoutAccount } from './Account'
+import { LocalStore } from './FocusLogic'
+import { request, getPhoto } from './Transport'
+import { vibrator } from '@kit.SensorServiceKit'
+import { cards, groups, recordKey, DataSource, PreviewSource } from './Preview'
+
+export const frogs: Resource[] = [
+  $r('app.media.frog_0'), $r('app.media.frog_1'), $r('app.media.frog_2'),
+  $r('app.media.frog_3'), $r('app.media.frog_4'), $r('app.media.frog_5')
+]
+const icons: Record<string, Resource> = {
+  '首页': $r('app.media.mint_house'), '功能': $r('app.media.mint_layout_grid'), '我的': $r('app.media.mint_user_round'),
+  '课程表': $r('app.media.mint_calendar_days'), '考试安排': $r('app.media.mint_clock_3'),
+  '查成绩': $r('app.media.mint_graduation_cap'), '空闲教室': $r('app.media.mint_landmark'),
+  '教务个人数据': $r('app.media.mint_circle_user_round'), '待办清单': $r('app.media.mint_list_checks'),
+  '每日复盘': $r('app.media.mint_notebook_pen'), '目标与规划': $r('app.media.mint_target'),
+  '复习试排': $r('app.media.mint_book_open_check'), '消息中心': $r('app.media.mint_bell'),
+  '数据统计': $r('app.media.mint_chart_column'), '校园资讯': $r('app.media.mint_megaphone'),
+  '校招信息': $r('app.media.mint_briefcase_business'), '奶蛙工作台': $r('app.media.mint_sparkles'),
+  '闲置集市': $r('app.media.mint_shopping_bag'), '好物分享': $r('app.media.mint_gift'),
+  '经验分享': $r('app.media.mint_message_circle'), '同频交友': $r('app.media.mint_heart'),
+  '临时组队': $r('app.media.mint_users_round'), '番茄专注': $r('app.media.mint_timer'),
+  '个人知识库': $r('app.media.mint_folder_open'), '校园知识库': $r('app.media.mint_book_open'),
+  '活动日历': $r('app.media.mint_calendar_days'), 'AI 日报': $r('app.media.mint_newspaper'),
+  '重要事情': $r('app.media.mint_star'), '聊一聊': $r('app.media.mint_messages_square'),
+  '学分绩': $r('app.media.mint_chart_spline'), '学习进度': $r('app.media.mint_chart_no_axes_combined'),
+  '创新学分': $r('app.media.mint_badge_check'), '首页卡片': $r('app.media.mint_panels_top_left'),
+  '数据与同步': $r('app.media.mint_cloud'), '隐私与安全': $r('app.media.mint_shield_check'),
+  '账号登录': $r('app.media.mint_user_round'), '学校身份': $r('app.media.mint_badge_check'),
+  '外观与动效': $r('app.media.mint_eye'), '我的 AI 伙伴': $r('app.media.mint_sparkles'),
+  '记忆管理': $r('app.media.mint_bookmark'), '管理关注': $r('app.media.mint_heart'),
+  '联合规划': $r('app.media.mint_layout_grid'), '技能库': $r('app.media.mint_book_open'),
+  '奶蛙装扮': $r('app.media.mint_gift'), '模型与费用': $r('app.media.mint_chart_column'),
+  '交易消息': $r('app.media.mint_messages_square'), '我的活动': $r('app.media.mint_star'),
+  '消息通知': $r('app.media.mint_bell'), '设置': $r('app.media.mint_settings')
+}
+export function icon(name: string): Resource {
+  return icons[name] ?? $r('app.media.mint_sliders_horizontal')
+}
+
+@Observed
+export class Session implements LocalStore {
+  source: DataSource = new PreviewSource()
+  nav: NavPathStack = new NavPathStack()
+  layout: string[] = cards.slice()
+  small: string[] = []
+  pins: string[] = groups[0].slice(0, 4)
+  done: string[] = []
+  private failedReads: Set<string> = new Set()
+  private completions: Map<string, number> = new Map()
+  marked: string[] = []
+  switches: string[] = ['触觉反馈']
+  changes: Record<string, string[]> = {}
+  messages: string[] = []
+  name: string = ''
+  signedIn: boolean = false
+  school: boolean = false
+  demo: boolean = false
+  busy: boolean = true
+  scheduleReady: boolean = false
+  lessons: string[] = []
+  account: Account | undefined = undefined
+  prefs?: preferences.Preferences
+  private store?: relationalStore.RdbStore
+  refreshSchedule: () => void = () => {}
+  onIdentity: () => void = () => {}
+  browseCampus: () => void = () => {}
+  onLogin: () => void = () => {}
+  notify: (message: string) => void = () => {}
+  state: number = 0
+  frog: string = ''
+  look: number = 0
+  avatar: number = 0
+  remaining: number = 1500
+  deadline: number = 0
+
+  open(name: string, param: string = ''): void {
+    if (!this.demo && (name === '学校身份' || name === '账号资料')) {
+      name = name === '学校身份' ? '教务处登录' : '账号登录'
+    }
+    if (!this.demo && name === '校园知识库') {
+      this.browseCampus()
+      return
+    }
+    this.nav.pushPath({ name: name, param: param })
+  }
+
+  openRow(owner: string, row: string): void {
+    this.open('内容详情', recordKey(owner, row))
+  }
+
+  async restore(): Promise<void> {
+    try {
+      const account = await restoreAccount()
+      if (account) this.accept(account)
+      else this.reset(false)
+    } catch {
+      this.reset(false)
+      this.notify('无法恢复登录，请解锁设备后重试')
+    } finally {
+      this.busy = false
+    }
+  }
+
+  loadPreferences(): void {
+    if (!this.prefs || this.demo) return
+    try {
+      const options: string[] = []
+      groups.forEach((g: string[]) => options.push(...g))
+      this.pins = (this.prefs.getSync('pins', this.pins) as string[])
+        .filter((v: string, i: number, values: string[]) => options.includes(v) && values.indexOf(v) === i).slice(0, 4)
+      this.layout = (this.prefs.getSync('layout', this.layout) as string[]).filter((v: string) => cards.includes(v))
+      this.small = this.prefs.getSync('small', []) as string[]
+      this.switches = this.prefs.getSync('feedback', true) ? ['触觉反馈'] : []
+    } catch {
+      this.notify('无法读取本机布局')
+    }
+  }
+
+  savePreferences(): void {
+    if (this.demo) return
+    if (!this.prefs) { this.notify('本次布局仅在当前会话有效'); return }
+    try {
+      this.prefs.putSync('pins', this.pins)
+      this.prefs.putSync('layout', this.layout)
+      this.prefs.putSync('small', this.small)
+      this.prefs.putSync('feedback', this.switches.includes('触觉反馈'))
+      this.prefs.flush().catch(() => this.notify('布局保存失败'))
+    } catch {
+      this.notify('布局保存失败')
+    }
+  }
+
+  async api(path: string, method: string = 'GET', body: string = ''): Promise<string> {
+    return this.withToken<string>((token: string) => request(path, method, body, token))
+  }
+
+  async photo(path: string): Promise<ArrayBuffer> {
+    return this.withToken<ArrayBuffer>((token: string) => getPhoto(path, token))
+  }
+
+  private async withToken<T>(send: (token: string) => Promise<T>): Promise<T> {
+    const account = this.account
+    if (!account || this.demo) throw new Error('HTTP 401')
+    const token = account.token
+    let result: T
+    try {
+      result = await send(token)
+    } catch (e) {
+      if (this.account !== account || (e as Error).message !== 'HTTP 401') throw new Error((e as Error).message)
+      try {
+        if (account.token === token) {
+          const next = await refreshAccount(account)
+          if (this.account !== account) throw new Error('Session changed')
+          account.token = next.token
+          account.refreshToken = next.refreshToken
+        }
+        result = await send(account.token)
+      } catch (error) {
+        if (this.account === account && (error as Error).message === 'HTTP 401') {
+          this.logout()
+          this.notify('登录已过期，请重新登录')
+        }
+        throw new Error((error as Error).message)
+      }
+    }
+    if (this.account !== account) throw new Error('Session changed')
+    return result
+  }
+
+  accept(account: Account): void {
+    this.reset(false, account)
+    this.onLogin()
+    this.refreshSchedule()
+  }
+
+  enterDemo(): void {
+    if (!this.account && !this.busy) this.reset(true)
+  }
+
+  logout(): void {
+    const account = this.account
+    this.reset(false)
+    if (account) {
+      this.busy = true
+      logoutAccount(account).catch(() => this.notify('退出未完全确认，请检查网络和设备解锁状态'))
+        .finally(() => { this.busy = false })
+    }
+  }
+
+  switchIdentity(signedIn: boolean): void {
+    if (!this.demo) return
+    this.reset(true)
+    this.signedIn = signedIn
+  }
+
+  private reset(demo: boolean, account?: Account): void {
+    this.nav.clear()
+    this.account = account
+    this.demo = demo
+    this.signedIn = demo || account !== undefined
+    this.school = account?.schoolLogin ?? false
+    this.lessons = []
+    this.scheduleReady = false
+    this.state = 0
+    this.changes = {}
+    this.messages = []
+    this.marked = []
+    this.done = []
+    this.completions.clear()
+    this.failedReads.clear()
+    this.layout = cards.slice()
+    this.small = []
+    this.pins = groups[0].slice(0, 4)
+    this.switches = ['触觉反馈']
+    this.avatar = 0
+    this.look = 0
+    this.frog = this.account ? this.readLocal('frog') : ''
+    this.name = demo ? '小满' : (this.school ? '教务账号' : (account?.username ?? ''))
+    this.loadPreferences()
+    this.loadTasks()
+    this.onIdentity()
+    this.deadline = 0
+    this.remaining = 1500
+  }
+
+  rows(name: string): string[] {
+    return this.changes[name] ?? (this.demo ? this.source.page(name).rows : [])
+  }
+
+  replace(name: string, rows: string[]): void {
+    const next: Record<string, string[]> = {}
+    Object.keys(this.changes).forEach((key: string) => { next[key] = this.changes[key] })
+    next[name] = rows
+    this.changes = next
+  }
+
+  pulse(): void {
+    if (!this.switches.includes('触觉反馈')) return
+    try {
+      vibrator.startVibration({ type: 'time', duration: 12 }, { usage: 'touch' }).catch(() => {})
+    } catch {
+      // Haptics are optional on devices without a vibrator.
+    }
+  }
+
+  attachStore(store: relationalStore.RdbStore): void {
+    try {
+      store.executeSync('CREATE TABLE IF NOT EXISTS tasks (owner TEXT, body TEXT, done INTEGER, PRIMARY KEY(owner,body))')
+      const columns = store.querySqlSync('PRAGMA table_info(tasks)')
+      let timed = false
+      let identified = false
+      try {
+        while (columns.goToNextRow()) {
+          if (columns.getString(1) === 'finished_ms') timed = true
+          if (columns.getString(1) === 'task_id') identified = true
+        }
+      } finally {
+        columns.close()
+      }
+      if (!timed) store.executeSync('ALTER TABLE tasks ADD COLUMN finished_ms INTEGER NOT NULL DEFAULT 0')
+      if (!identified) store.executeSync('ALTER TABLE tasks ADD COLUMN task_id TEXT')
+      store.executeSync('UPDATE tasks SET task_id=lower(hex(randomblob(16))) WHERE task_id IS NULL')
+      store.executeSync('CREATE TABLE IF NOT EXISTS local_data (owner TEXT, name TEXT, body TEXT, PRIMARY KEY(owner,name))')
+      this.store = store
+    } catch {
+      this.notify('无法创建本机待办')
+    }
+  }
+
+  private owner(): string {
+    return this.account ? endpoint + '/' + this.account.username : 'guest'
+  }
+
+  readLocal(key: string): string {
+    if (!this.store || this.demo) return ''
+    try {
+      const result = this.store.querySqlSync('SELECT body FROM local_data WHERE owner=? AND name=?', [this.owner(), key])
+      try {
+        const value = result.goToNextRow() ? result.getString(0) : ''
+        this.failedReads.delete(key)
+        return value
+      } finally {
+        result.close()
+      }
+    } catch {
+      this.failedReads.add(key)
+      this.notify('无法读取本机记录')
+      return ''
+    }
+  }
+
+  saveLocal(key: string, value: string, secondKey: string = '', secondValue: string = ''): boolean {
+    if (this.demo) return false
+    if (!this.store) { this.notify('本机存储暂不可用'); return false }
+    if (this.failedReads.has(key) || this.failedReads.has(secondKey)) {
+      this.notify('读取失败，请重新打开页面再保存')
+      return false
+    }
+    try {
+      const values: string[] = [this.owner(), key, value]
+      if (secondKey) values.push(this.owner(), secondKey, secondValue)
+      this.store.executeSync('INSERT OR REPLACE INTO local_data(owner,name,body) VALUES(?,?,?)' +
+        (secondKey ? ',(?,?,?)' : ''), values)
+      return true
+    } catch {
+      this.notify('本机保存失败，请重试')
+      return false
+    }
+  }
+
+  taskId(row: string): string {
+    if (!this.store || this.demo) return ''
+    try {
+      const result = this.store.querySqlSync('SELECT task_id FROM tasks WHERE owner=? AND body=?', [this.owner(), row])
+      try {
+        return result.goToNextRow() ? result.getString(0) : ''
+      } finally {
+        result.close()
+      }
+    } catch {
+      this.notify('无法读取待办')
+      return ''
+    }
+  }
+
+  finishedAt(row: string): number {
+    return this.completions.get(row) ?? 0
+  }
+
+  private loadTasks(): void {
+    if (this.demo || !this.store) return
+    const rows: string[] = []
+    const done: string[] = []
+    try {
+      const result = this.store.querySqlSync('SELECT body,done,finished_ms FROM tasks WHERE owner=? ORDER BY rowid DESC', [this.owner()])
+      try {
+        while (result.goToNextRow()) {
+          const row = result.getString(0)
+          rows.push(row)
+          if (result.getLong(1)) {
+            done.push(row)
+            this.completions.set(row, result.getLong(2))
+          }
+        }
+      } finally {
+        result.close()
+      }
+      this.replace('待办清单', rows)
+      this.done = done
+    } catch {
+      this.notify('本机待办加载失败')
+    }
+  }
+
+  private writeTask(sql: string, row: string, args: relationalStore.ValueType[] = []): boolean {
+    if (this.demo) return true
+    if (!this.store) { this.notify('本机存储暂不可用'); return false }
+    try {
+      this.store.executeSync(sql, args.concat([this.owner(), row]))
+      return true
+    } catch {
+      this.notify('待办保存失败，请重试')
+      return false
+    }
+  }
+
+  addTask(row: string): boolean {
+    const rows = this.rows('待办清单')
+    if (rows.includes(row) || !this.writeTask('INSERT INTO tasks(owner,body,done,task_id) VALUES(?,?,0,lower(hex(randomblob(16))))', row)) return false
+    this.replace('待办清单', [row].concat(rows))
+    return true
+  }
+
+  editTask(row: string, updated: string): boolean {
+    const rows = this.rows('待办清单')
+    if (!rows.includes(row)) return false
+    if (row === updated) return true
+    if (rows.includes(updated)) { this.notify('已有相同待办'); return false }
+    if (!this.writeTask('UPDATE tasks SET body=? WHERE owner=? AND body=?', row, [updated])) return false
+    this.replace('待办清单', rows.map((item: string) => item === row ? updated : item))
+    if (this.done.includes(row)) {
+      this.completions.set(updated, this.finishedAt(row))
+      this.completions.delete(row)
+      this.done = this.done.map((item: string) => item === row ? updated : item)
+    }
+    return true
+  }
+
+  deleteTask(row: string): boolean {
+    if (!this.writeTask('DELETE FROM tasks WHERE owner=? AND body=?', row)) return false
+    this.completions.delete(row)
+    this.replace('待办清单', this.rows('待办清单').filter((v: string) => v !== row))
+    this.done = this.done.filter((v: string) => v !== row)
+    return true
+  }
+
+  check(row: string): void {
+    const at = this.done.includes(row) ? 0 : Date.now()
+    if (!this.demo && (!this.rows('待办清单').includes(row) ||
+      !this.writeTask('UPDATE tasks SET done=1-done,finished_ms=? WHERE owner=? AND body=?', row, [at]))) return
+    if (at) this.completions.set(row, at)
+    else this.completions.delete(row)
+    this.done = toggle(this.done, row)
+    this.pulse()
+  }
+}
+
+export function toggle(items: string[], value: string): string[] {
+  return items.includes(value) ? items.filter((v: string) => v !== value) : items.concat([value])
+}

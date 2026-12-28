@@ -1,0 +1,152 @@
+import { stripTypeScriptTypes } from 'node:module'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+const source = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/EventData.ets', import.meta.url), 'utf8'))
+const { dates, rangeQuery, beijingMinute, choices, filterChoices, fetchEvents, updateMark, markBody, mergeMarks, detailQuery } =
+  await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+
+const id = '00000000-0000-0000-0000-000000000001'
+const second = '00000000-0000-0000-0000-000000000002'
+const me = { college: '甲', grade: '2026' }
+const slot = { id: '1:morning', start: '2027-01-02T10:00', end: '2027-01-02T11:00', place: '大厅' }
+const event = { id, source: 'student', state: 'published', kind: '文化艺术', title: '新年音乐会',
+  eligible: { colleges: [], grades: [] }, nickname: '发布者', sessions: [slot], benefits: [], version: 1 }
+const page = (items, more = false) => ({ items, more, me, version: 'v' })
+const now = '2027-01-01T00:00'
+const mark = { id, session: slot.id, followed: true, registered: false }
+
+test('Beijing day and Monday-first 42-day month span cross New Year', () => {
+  assert.equal(beijingMinute(Date.parse('2026-12-31T16:00Z')), now)
+  const grid = dates('2027-01-31')
+  assert.equal(grid.length, 42)
+  assert.equal(grid[0], '2026-12-28')
+  assert.equal(rangeQuery('2027-01-01', true), 'from=2026-12-28&to=2027-02-07')
+  assert.equal(rangeQuery('2027-01-01', false), 'from=2027-01-01&to=2027-01-31')
+})
+
+test('home excludes full, started, restricted, unknown school and registered sessions and prefers verified entries', () => {
+  const school = { ...event, id: second, source: 'school' }
+  for (const unavailable of [school, { ...event, state: 'cancelled' },
+    { ...event, eligible: { colleges: ['乙'], grades: ['2026'] } },
+    ...[{ full: true }, { start: now }, { deadline: now }].map(changes => ({ ...event, sessions: [{ ...slot, ...changes }] }))]) {
+    assert.equal(choices(page([unavailable]), [], now)[0].primary, false)
+  }
+  const verified = { ...event, id: second, verified: true, source: 'org' }
+  assert.equal(choices(page([event, verified]), [], now)[0].event.id, second)
+  assert.ok(choices(page([event, verified]), [{ ...mark, registered: true }], now).every(c => !c.primary))
+})
+
+test('each session filters independently and school duplicate remains discoverable under 官网', () => {
+  const linked = { ...event, link: 'https://example.org', sessions: [slot, { ...slot, id: 'pm', start: '2027-01-02T15:00' }] }
+  const rows = choices(page([linked, { ...linked, id: second, source: 'school' }]), [], now)
+  const result = filterChoices(rows, ['全部类型', '全部认定', '官网', '明天', '下午'], '大厅', false, now.slice(0,10))
+  assert.deepEqual(result.map(r => r.slot.id), ['pm'])
+  assert.equal(result[0].event.id, id)
+})
+
+test('page offset, home early exit, identity and id checks', async () => {
+  const calls = []
+  const fetch = async path => {
+    calls.push(path)
+    return JSON.stringify(path.includes('offset') ? page([{ ...event, id: second }]) : page([event], true))
+  }
+  assert.equal((await fetchEvents(fetch, 'mine=true', [], false)).items.length, 2)
+  assert.deepEqual(calls, ['campus/events?mine=true','campus/events?mine=true&offset=1'])
+  assert.equal((await fetchEvents(fetch, 'from=2027-01-01&to=2027-01-31', [], true)).items.length, 1)
+  await assert.rejects(fetchEvents(async () => JSON.stringify(page([], true)), 'mine=true', [], false))
+  await assert.rejects(fetchEvents(async path => JSON.stringify(path.includes('offset') ?
+    { ...page([]), me: { grade: '2025' } } : page([event], true)), 'mine=true', [], false))
+  assert.throws(() => detailQuery('../x', false))
+  assert.equal(detailQuery(id, true), 'id=' + id + '&mine=true')
+})
+
+test('marks retain independent per-session flags, union on opt-in only and serialize exact Rust operation', () => {
+  const remote = { ...mark, followed: false, registered: true }
+  const merged = mergeMarks([mark], [remote])
+  assert.deepEqual(merged, [{ ...mark, registered: true }])
+  assert.deepEqual(JSON.parse(markBody(merged[0])), { op:'mark', ...mark, registered:true })
+  assert.deepEqual(updateMark(merged, { ...mark, followed:false }), [])
+  assert.deepEqual(updateMark([mark], { ...remote, session:'B' }).length, 2)
+})
+
+const service = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/EventService.ets', import.meta.url), 'utf8')
+  .replace(/^import .*$/gm, ''))
+const { loadEventCard, refreshEvents, setMark, setSync } = await import('data:text/javascript;base64,' +
+  Buffer.from(source + '\n' + service).toString('base64'))
+
+function session(api) {
+  const storage = new Map()
+  return {
+    account: {}, signedIn: true, demo: false, changes: {}, api,
+    readLocal(key) { return storage.get(key) || '' },
+    saveLocal(key, value) { storage.set(key, value); return true },
+    rows(key) { return this.changes[key] ?? [] },
+    replace(key, rows) { this.changes[key] = rows }
+  }
+}
+
+test('no requests for guest or demo, no personal sync before opt-in, no old card on access loss', async () => {
+  const requests = []
+  const future = { ...event, title: '活动|一', sessions: [{ ...slot, start: '2099-01-01T10:00' }] }
+  const s = session(async path => { requests.push(path); return JSON.stringify(page([future])) })
+  s.demo = true
+  await loadEventCard(s)
+  s.demo = false
+  s.signedIn = false
+  await loadEventCard(s)
+  s.signedIn = true
+  await setMark(s, mark)
+  assert.deepEqual(requests, [])
+  await loadEventCard(s)
+  assert.equal(requests.length, 1)
+  assert.match(requests[0], /^campus\/events\?from=/)
+  assert.deepEqual(s.rows('活动日历'), ['活动｜一|01-01 10:00'])
+  s.api = async () => { throw new Error('HTTP 403') }
+  await loadEventCard(s)
+  assert.deepEqual(s.rows('活动日历'), [])
+})
+
+test('opt-in merges independent flags, failed sync never claims success, opt-out stops requests', async () => {
+  const writes = []
+  const s = session(async (path, method, body) => {
+    if (method === 'POST') { writes.push(JSON.parse(body)); return '{}' }
+    assert.equal(path, 'campus/events/marks')
+    return JSON.stringify({ items: [{ ...mark, registered: true, followed: false }] })
+  })
+  await setMark(s, mark)
+  await setSync(s, true)
+  assert.deepEqual(writes, [{ op: 'mark', ...mark, registered: true }])
+  const before = s.readLocal('event-marks')
+  let calls = 0
+  s.api = async () => { calls++; throw new Error('HTTP 503') }
+  await assert.rejects(setMark(s, mark), /503/)
+  assert.equal(s.readLocal('event-marks'), before)
+  await setSync(s, false)
+  await setMark(s, mark)
+  assert.equal(calls, 1)
+})
+
+test('account changes invalidate pending events, writes and mark reads', async () => {
+  const s = session(async () => '{}')
+  const state = JSON.stringify({ sync: true, items: [] })
+  s.saveLocal('event-marks', state)
+  s.api = async () => { s.account = {}; return JSON.stringify({items: [mark]}) }
+  await assert.rejects(refreshEvents(s, 'mine=true', false, false), /Session changed/)
+  await assert.rejects(setMark(s, mark), /Session changed/)
+  assert.equal(s.readLocal('event-marks'), state)
+  await loadEventCard(s)
+  assert.deepEqual(s.rows('活动日历'), [])
+})
+
+test('registration marks respect opening, deadline and capacity, retained marks stay removable', () => {
+  const row = changes => choices(page([{ ...event, sessions: [{ ...slot, ...changes }] }]), [], now)[0]
+  assert.equal(row({ opens:now }).signup, true)
+  for (const condition of [{opens:'2027-01-01T10:00'}, {deadline:now}, {full:true}, {start:now}]) {
+    assert.equal(row(condition).signup, false)
+  }
+  const kept = choices(page([{ ...event, state:'cancelled' }]), [{ ...mark, registered:true }], now)[0]
+  assert.equal(kept.signup,false)
+  assert.equal(kept.mark.registered,true)
+  assert.deepEqual(updateMark([kept.mark], { ...kept.mark, registered:false }), [mark])
+})

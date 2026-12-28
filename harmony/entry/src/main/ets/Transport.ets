@@ -1,0 +1,65 @@
+import { util } from '@kit.ArkTS'
+import { http } from '@kit.NetworkKit'
+import { endpoint, ca } from './Gateway'
+
+export async function request(path: string, method: string = 'GET', body: string = '', token: string = ''): Promise<string> {
+  return await send(path, method, body, token, false) as string
+}
+
+interface PhotoPayload {
+  jpeg: string
+}
+
+export async function getPhoto(path: string, token: string): Promise<ArrayBuffer> {
+  if (!/^(market\/photo|experiences\/photos|shares\/photos|campus\/events\/photos)\/[a-f0-9-]{36}$/i.test(path)) {
+    throw new Error('Invalid photo path')
+  }
+  let bytes: Uint8Array
+  if (path.startsWith('campus/events/')) {
+    bytes = new Uint8Array(await send(path, 'GET', '', token, true) as ArrayBuffer)
+  } else {
+    const raw = JSON.parse(await request(path, 'GET', '', token)) as PhotoPayload
+    bytes = new util.Base64Helper().decodeSync(raw.jpeg)
+  }
+  if (bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) throw new Error('Invalid image')
+  return bytes.buffer as ArrayBuffer
+}
+
+async function send(path: string, method: string, body: string, token: string, binary: boolean): Promise<string | ArrayBuffer> {
+  if (!endpoint || !ca) throw new Error('Gateway not configured')
+  if (!/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)*(\?[^\s#]*)?$/.test(path) || !['GET', 'POST', 'PUT', 'DELETE'].includes(method)) {
+    throw new Error('Unsupported request')
+  }
+  const headers: Record<string, string> = { 'Accept': binary ? 'image/jpeg' : 'application/json' }
+  if (token) headers['Authorization'] = 'Bearer ' + token
+  const options: http.HttpRequestOptions = {
+    method: method === 'POST' ? http.RequestMethod.POST : method === 'PUT' ? http.RequestMethod.PUT :
+      method === 'DELETE' ? http.RequestMethod.DELETE : http.RequestMethod.GET,
+    header: headers, caData: ca, maxRedirects: 0, usingCache: false,
+    expectDataType: binary ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING, connectTimeout: 5000, readTimeout: 10000
+  }
+  if (method !== 'GET' && body.length > 0) {
+    headers['Content-Type'] = 'application/json'
+    options.extraData = body
+  }
+  const client = http.createHttp()
+  let response: http.HttpResponse
+  try {
+    response = await client.request('https://' + endpoint + '/student/api/v1/' + path, options)
+  } catch {
+    throw new Error('Network unavailable')
+  } finally {
+    client.destroy()
+  }
+  if (response.responseCode < 200 || response.responseCode >= 300) throw new Error('HTTP ' + response.responseCode)
+  return response.result as string | ArrayBuffer
+}
+
+export async function probe(): Promise<boolean> {
+  try {
+    await request('me')
+    return false
+  } catch (e) {
+    return (e as Error).message === 'HTTP 401'
+  }
+}

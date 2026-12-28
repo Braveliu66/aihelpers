@@ -1,0 +1,48 @@
+{
+  "color": [
+    {
+      "name": "canvas",
+      "value": "#F0F6F7"
+    },
+    {
+      "name": "paper",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ink",
+      "value": "#12363D"
+    },
+    {
+      "name": "muted",
+      "value": "#4F6B72"
+    },
+    {
+      "name": "teal",
+      "value": "#005E70"
+    },
+    {
+      "name": "foam",
+      "value": "#DBF2F1"
+    },
+    {
+      "name": "rule",
+      "value": "#E6EFF1"
+    },
+    {
+      "name": "warm",
+      "value": "#FFF1DA"
+    },
+    {
+      "name": "amber",
+      "value": "#905015"
+    },
+    {
+      "name": "lilac",
+      "value": "#F0EDFF"
+    },
+    {
+      "name": "violet",
+      "value": "#6C59A8"
+    }
+  ]
+}
