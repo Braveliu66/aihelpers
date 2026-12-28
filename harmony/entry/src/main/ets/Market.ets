@@ -1,8 +1,11 @@
+import { MarketPublish } from './MarketPublish'
+import { parseGoods } from './MarketData'
 import { Session } from './Session'
 import { RemotePhoto } from './RemotePhoto'
+import { MarketComposer } from './MarketComposer'
 import { MarketInbox } from './MarketInbox'
 import { MarketBox, MarketFilter, MarketItem, MarketPerson, MarketThread, identity, marketFavorite, marketPrice,
-  marketScope, marketTime, readGoods, readMarket, scopes } from './MarketData'
+  contactThread, marketScope, marketTime, readGoods, readMarket, scopes } from './MarketData'
 
 const sorts = ['最新发布', '价格从低到高', '价格从高到低']
 const periods = ['不限时间', '近 24 小时', '近 7 天', '近 30 天']
@@ -29,6 +32,7 @@ export struct Market {
   @State filter: MarketFilter = new MarketFilter()
   @State limit: number = 12
   @State filtering: boolean = false
+  @State asking: boolean = false
   @State profile: boolean = false
   @State sheet: boolean = false
   @State selected: MarketItem | undefined = undefined
@@ -71,12 +75,23 @@ export struct Market {
         this.filtering = false
         this.scope = next
       }
+      const saved = this.s.cache.preview('market/items?scope=' + next)
+      if (saved) {
+        try {
+          this.items = parseGoods(saved)
+          this.saved = this.items.filter((row: MarketItem) => row.favorite).map((row: MarketItem) => row.id)
+        } catch { this.items = [] }
+      }
       const items = await readGoods(this.s, next)
       if (version !== this.version || this.s.account !== owner) return
       this.items = items
       this.saved = items.filter((row: MarketItem) => row.favorite).map((row: MarketItem) => row.id)
     } catch (e) {
       if (version !== this.version || this.s.account !== owner) return
+      this.items = []
+      this.saved = []
+      this.selected = undefined
+      this.sheet = false
       this.error = (e as Error).message === 'HTTP 403' ?
         '本校集市权限已变化，请刷新。' : '暂时无法读取集市，请稍后重试。'
     } finally {
@@ -186,7 +201,25 @@ export struct Market {
       Text(identity(item.seller)).marketHint().fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(item.place).marketHint().fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
     }.width('48.7%').alignItems(HorizontalAlign.Start).padding(10).backgroundColor($r('app.color.paper'))
-      .borderRadius(18).margin({ bottom: 10 }).onClick(() => { this.selected = item; this.sheet = true })
+      .borderRadius(18).margin({ bottom: 10 }).enabled(!this.busy).onClick(() => { this.selected = item; this.sheet = true })
+  }
+
+  openTrade(thread: string): void {
+    this.sheet = false
+    this.s.open('交易消息', thread)
+  }
+
+  @Builder
+  contactSeller(item: MarketItem, box: MarketBox, thread: MarketThread | undefined) {
+    if (thread) {
+      Button('查看对话').marketLink().onClick(() => this.openTrade(thread.id))
+    } else if (item.reserved) {
+      Text('商品已预留，暂不能申请联系。').marketHint()
+    } else if (this.asking) {
+      MarketComposer({ s: this.s, item: item, me: box.me.id, sent: (key: string) => this.openTrade(key) })
+    } else {
+      Button('我想要 · 联系卖家').marketLink().enabled(!this.busy).onClick(() => { this.asking = true })
+    }
   }
 
   @Builder
@@ -206,9 +239,12 @@ export struct Market {
     Divider().color($r('app.color.rule'))
     Text(item.seller.name).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
     Text(identity(item.seller) + (item.seller.school ? ' · ' + item.seller.school : '')).marketHint()
-    if (this.box?.me.id !== item.seller.id) {
+    if (this.box && this.box.me.id !== item.seller.id) {
+      this.contactSeller(item, this.box, contactThread(this.box.threads, item))
       Button(this.saved.includes(item.id) ? '取消收藏' : '收藏').width('100%').height(46)
         .backgroundColor($r('app.color.teal')).enabled(!this.busy).onClick(() => this.favorite(item))
+    } else {
+      Button('查看购买申请与聊天').marketLink().onClick(() => this.openTrade(''))
     }
   }
 
@@ -233,7 +269,7 @@ export struct Market {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(rows.slice(0, this.limit), (item: MarketItem) => {
           this.card(item)
-        }, (item: MarketItem) => item.id)
+        }, (item: MarketItem) => JSON.stringify(item))
       }.width('100%')
       if (rows.length > this.limit) {
         Button('查看更多').marketLink().onClick(() => { this.limit += 12 })
@@ -261,6 +297,7 @@ export struct Market {
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(16).backgroundColor($r('app.color.paper')).borderRadius(18)
     }
+    MarketPublish({ s: this.s, onChanged: () => this.load() })
     this.filters(box.me)
     if (!this.busy || this.items.length) {
       this.goods(this.filter.apply(this.items, Date.now()))
@@ -275,10 +312,10 @@ export struct Market {
       } else if (this.box) {
         if (this.page === '交易消息') {
           Row() {
-            Text('只读查阅 · 不发送已读回执').marketHint().layoutWeight(1)
+            Text('交易对话').marketHint().layoutWeight(1)
             Button('刷新').marketLink().onClick(() => this.load())
           }.width('100%')
-          MarketInbox({ s: this.s, threads: this.box.threads, relationsList: this.box.relations,
+          MarketInbox({ s: this.s, me: this.box.me.id, initial: this.param, threads: this.box.threads, relationsList: this.box.relations,
             schoolsReady: this.box.schoolsReady })
         } else {
           this.browse(this.box)
@@ -295,7 +332,7 @@ export struct Market {
       }
     }.width('100%').bindSheet(this.sheet, this.details(), {
       backgroundColor: $r('app.color.paper'),
-      onDisappear: () => { this.sheet = false; this.selected = undefined }
+      onDisappear: () => { this.sheet = false; this.asking = false; this.selected = undefined }
     })
   }
 }

@@ -1,3 +1,29 @@
+export const textLimit = 256 * 1024
+
+export interface LibraryFile {
+  name: string
+  size: number
+  hash: string
+  text: string
+  pages: number
+}
+
+export function checkSource(name: string, size: number): void {
+  if (!name.trim() || name === '.' || name === '..' || Array.from(name).length > 255 ||
+    /[\\/\u0000]/.test(name)) throw new Error('文件名无效，请改名后重试，最多 255 字')
+  if (!Number.isInteger(size) || size <= 0) throw new Error('不能导入空文件')
+  if (size > 32 * 1024 * 1024) throw new Error('单个文件不能超过 32 MiB')
+}
+
+function checkFile(item: LibraryItem): void {
+  const file = item.file
+  if (item.kind !== 'file' && !file) return
+  if (item.kind !== 'file' || !file || !/^[a-f0-9]{64}$/.test(file.hash) ||
+    typeof file.text !== 'string' || file.text.length > textLimit || !Number.isInteger(file.pages) ||
+    file.pages < 0) throw new Error('文件信息无效')
+  checkSource(file.name, file.size)
+}
+
 export interface LibraryItem {
   id: string
   kind: string
@@ -7,6 +33,7 @@ export interface LibraryItem {
   url: string
   favorite: boolean
   deleted: boolean
+  file?: LibraryFile
 }
 
 const indexKey = 'library.index.v1'
@@ -28,35 +55,45 @@ export function normalise(source: LibraryItem, host: (address: string) => string
     }
     if (!fallback) throw new Error(invalid)
   }
+  checkFile(source)
+  if (source.file) fallback = source.file.name.slice(0, 200)
   const title = source.title.trim() || fallback
   if (!title) throw new Error('请填写标题或笔记正文')
   if (title.length > 200 || source.tags.length > 300 || source.note.length > 32000) {
     throw new Error('标题、标签和正文最多分别为 200、300 和 32000 字')
   }
   if ([title, address, source.tags, source.note].some((v: string) => v.includes('\u0000'))) throw new Error('请移除无效字符')
-  return { id: source.id, kind: source.kind, title: title, tags: source.tags.trim(), note: source.note,
+  const result: LibraryItem = { id: source.id, kind: source.kind, title: title, tags: source.tags.trim(), note: source.note,
     url: address, favorite: source.favorite, deleted: source.deleted }
+  if (source.file) result.file = source.file
+  return result
 }
 
 export function modifyItem(item: LibraryItem, action: string): LibraryItem {
-  return { id: item.id, kind: item.kind, title: item.title, tags: item.tags, note: item.note, url: item.url,
+  const result: LibraryItem = { id: item.id, kind: item.kind, title: item.title, tags: item.tags, note: item.note, url: item.url,
     favorite: action === 'favorite' ? !item.favorite : item.favorite,
     deleted: action === 'trash' || (item.deleted && action !== 'restore') }
+  if (item.file) result.file = item.file
+  return result
 }
 
 export function searchLibrary(items: LibraryItem[], query: string, tab: string): LibraryItem[] {
   const terms = query.trim().toLowerCase().split(/\s+/)
   return items.filter((item: LibraryItem) => {
     if (item.deleted !== (tab === '回收站') || (tab === '收藏' && !item.favorite) ||
-      (tab === '笔记' && item.kind !== 'note') || (tab === '链接' && item.kind !== 'link')) return false
+      (tab === '文件' && !item.file) || (tab === '笔记' && item.kind !== 'note') || (tab === '链接' && item.kind !== 'link')) return false
     if (!terms[0]) return true
-    const text = [item.title, item.tags, item.url, item.note].join('\n').toLowerCase()
+    const text = [item.title, item.tags, item.url, item.note, item.file?.name || '', item.file?.text || ''].join('\n').toLowerCase()
     return terms.every((word: string) => text.includes(word))
   })
 }
 
 export function snippet(item: LibraryItem, query: string): string {
-  const text = item.note || item.url
+  let text = item.note || item.url || item.file?.name || ''
+  if (item.file && query.trim()) {
+    const body = item.file.text.toLowerCase()
+    if (query.trim().toLowerCase().split(/\s+/).some((word: string) => body.includes(word))) text = item.file.text
+  }
   const lower = text.toLowerCase()
   const term = query.toLowerCase().trim().split(/\s+/).find((word: string) => lower.includes(word))
   const at = term ? lower.indexOf(term) : 0
@@ -69,15 +106,21 @@ export function loadLibrary(read: Reader): LibraryItem[] {
   return ids.map((id: string) => {
     if (!/^[\da-f-]{36}$/i.test(id)) throw new Error('Invalid ID')
     const item = JSON.parse(read(prefix + id)) as LibraryItem
-    if (item.id !== id || !['note', 'link'].includes(item.kind) || typeof item.deleted !== 'boolean' ||
+    if (item.id !== id || !['note', 'link', 'file'].includes(item.kind) || typeof item.deleted !== 'boolean' ||
       typeof item.favorite !== 'boolean' || [item.title, item.tags, item.note, item.url].some((v: string) =>
         typeof v !== 'string')) throw new Error('Invalid item')
+    checkFile(item)
     return item
   })
 }
 
 // One local database statement updates the newest-first index and the changed record.
 export function saveItem(items: LibraryItem[], item: LibraryItem, read: Reader, write: Writer): LibraryItem[] {
+  checkFile(item)
+  if (!item.deleted && items.some((other: LibraryItem) => !other.deleted && other.id !== item.id &&
+    ((item.file && other.file?.hash === item.file.hash) || (item.kind === 'link' && item.url === other.url)))) {
+    throw new Error('资料已在知识库里，可直接搜索打开')
+  }
   const previous = items.find((v: LibraryItem) => v.id === item.id)
   const key = prefix + item.id
   if ((read(indexKey) || '[]') !== JSON.stringify(items.map((v: LibraryItem) => v.id)) ||

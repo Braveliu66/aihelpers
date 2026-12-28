@@ -36,7 +36,9 @@ export struct Mine {
   @Builder
   profile() {
     Row({ space: 13 }) {
-      if (this.s.demo || this.s.avatar !== 0) {
+      if (this.s.profileAvatar) {
+        Image(this.s.profileAvatar).width(56).height(56).objectFit(ImageFit.Cover).borderRadius(28)
+      } else if (this.s.demo || this.s.avatar !== 0) {
         Image(frogs[this.s.avatar]).width(56).height(56)
       } else {
         Image(icon('我的')).colorFilter(this.tint(0)).width(56).height(56).padding(14).borderRadius(28).backgroundColor('#E3F4E3')
@@ -46,7 +48,7 @@ export struct Mine {
           .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.identity()).fontSize(14).fontColor($r('app.color.muted'))
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Text(this.s.demo ? '编辑' : (this.s.signedIn ? '切换账号' : '登录')).fontSize(14).fontColor($r('app.color.teal'))
+      Text(this.s.demo || this.s.signedIn ? '编辑' : '登录').fontSize(14).fontColor($r('app.color.teal'))
     }.width('100%').padding({ top: 2, bottom: 3 }).onClick(() => this.s.open('账号资料'))
     if (!this.s.demo && (!this.s.signedIn || !this.s.school)) {
       Row({ space: 10 }) {
@@ -92,7 +94,7 @@ export struct Mine {
             Text('奶蛙').fontSize(14).fontColor($r('app.color.muted'))
           }
           Image($r('app.media.mint_chevron_right')).width(16).height(16)
-        }.width('100%').constraintSize({ minHeight: 48 }).onClick(() => this.s.open(!this.s.demo && name === '我的 AI 伙伴' ? '奶蛙装扮' : name))
+        }.width('100%').constraintSize({ minHeight: 48 }).onClick(() => this.s.open(name))
       }, (name: string) => name)
     }.width('100%').padding({ left: 14, right: 14, top: 5, bottom: 5 }).backgroundColor($r('app.color.paper'))
       .borderRadius(20)

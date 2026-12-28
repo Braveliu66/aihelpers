@@ -58,9 +58,19 @@ export async function loadImportant(s: Session): Promise<Highlights> {
   const current = (): boolean => turn === sequence && owner === s.account && !s.demo
   const now = Date.now()
   const items: Highlight[] = []
+  const revision = s.schoolRevision
   if (owner.schoolLogin || s.school) {
     try {
-      const exams = cardsFor('exams', JSON.parse(await s.api('school/exams')) as SchoolRow[], now)
+      const saved = s.schoolCopy('school/exams')
+      let raw = saved
+      if (!saved || !s.cache.currentDay('school/exams')) {
+        try { raw = await s.api('school/exams') } catch (e) {
+          if (!saved || revision !== s.schoolRevision || (e as Error).message !== 'Network unavailable') throw new Error('Exams')
+          result.issue = true
+        }
+      }
+      if (!current() || revision !== s.schoolRevision) return new Highlights()
+      const exams = cardsFor('exams', JSON.parse(raw) as SchoolRow[], now)
       for (const exam of exams) {
         if (exam.group !== '待考试') continue
         items.push({ key: messageKey('exam:' + exam.title + ':' + exam.note), title: exam.title + ' · 考试',
@@ -92,6 +102,15 @@ export async function loadImportant(s: Session): Promise<Highlights> {
     result.issue = true
   }
   if (!current()) return new Highlights()
+  if (revision !== s.schoolRevision) return new Highlights()
+  if (s.school) {
+    const schedule = s.cache.changeTime('school/schedule/snapshot')
+    const grades = s.gradesHidden ? 0 : s.cache.changeTime('school/scores')
+    if (schedule) items.push({ key: 'schedule:' + schedule, title: '近期课表有调整', subtitle: '请核对课程时段和上课地点',
+      page: '课程表', param: '', due: 0, changed: schedule })
+    if (grades) items.push({ key: 'grades:' + grades, title: '成绩有更新', subtitle: '点开查看本人课程成绩',
+      page: '查成绩', param: '', due: 0, changed: grades })
+  }
   result.items = rank(items, now)
   preview(s, result.items, JSON.parse(s.readLocal('important.hidden') || '[]') as string[])
   return result
@@ -132,7 +151,8 @@ export struct Important {
   }
 
   private list(archive: boolean): Highlight[] {
-    return this.highlights.items.filter((n: Highlight) => this.hidden.includes(n.key) === archive)
+    return this.highlights.items.filter((n: Highlight) => this.hidden.includes(n.key) === archive &&
+      (n.page === '资讯正文' || this.s.school && !(this.s.gradesHidden && n.page === '查成绩')))
   }
 
   build() {

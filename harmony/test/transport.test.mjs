@@ -13,7 +13,7 @@ const http = {
     request: async (url, options) => {
       calls.push({url, ...options})
       if (!status) throw Error('private transport failure')
-      return {responseCode:status, result:payload}
+      return {responseCode:status, result:payload, header:{etag:'"demo"'}}
     },
     destroy: () => closed++
   })
@@ -69,4 +69,17 @@ test('authorized JPEG endpoints have separate binary and JSON formats',async()=>
   const count=calls.length
   await assert.rejects(getPhoto('me','test'))
   assert.equal(calls.length,count)
+})
+test('unchanged pages reuse original data only with a matching conditional request', async()=>{
+  status=200
+  payload='{"items":[]}'
+  const check={tag:'',body:''}
+  check.body=await request('shares','GET','','t',check)
+  assert.equal(check.received,'"demo"')
+  check.tag=check.received
+  status=304
+  payload=''
+  assert.equal(await request('shares','GET','','t',check),'{"items":[]}')
+  assert.equal(calls.at(-1).header['If-None-Match'],'"demo"')
+  await assert.rejects(request('shares'),/304/)
 })

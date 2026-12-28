@@ -19,7 +19,7 @@ test('today then next 48 hours, newest update then earliest deadline',()=>{
   assert.deepEqual(rank(items,0).map(i=>i.due),[23*hour,36*hour,0,50*hour])
 })
 test('no guest or stale highlights, versioned dismissal, failure per source',async()=>{
-  const s={signedIn:false,account:undefined,rows:[],replace:(_,rows)=>s.rows=rows,readLocal:()=>'',api:()=>{throw Error()}}
+  const s={signedIn:false,account:undefined,rows:[],replace:(_,rows)=>s.rows=rows,readLocal:()=>'',schoolCopy:()=>'',api:()=>{throw Error()}}
   await loadImportant(s)
   s.account={schoolLogin:true}
   s.signedIn=true
@@ -35,4 +35,13 @@ test('no guest or stale highlights, versioned dismissal, failure per source',asy
   assert.deepEqual(s.rows,[])
   s.api=async()=>{s.account=undefined;return JSON.stringify({items:[]})}
   assert.equal((await loadImportant(s)).items.length,0)
+})
+test('hidden grades remove both the card and alert, unmasked alerts contain no score',async()=>{
+  const s={signedIn:true,school:true,account:{schoolLogin:true},replace:(_,rows)=>s.rows=rows,readLocal:()=>'',schoolCopy:()=>'[]',
+    cache:{currentDay:()=>true,changeTime:p=>p==='school/scores'?12345:0},api:async()=>JSON.stringify({items:[]})}
+  assert.equal((await loadImportant(s)).items[0].title,'成绩有更新')
+  assert.deepEqual(s.rows,['成绩有更新|点开查看本人课程成绩'])
+  s.gradesHidden=true
+  assert.deepEqual((await loadImportant(s)).items,[])
+  assert.deepEqual(s.rows,[])
 })

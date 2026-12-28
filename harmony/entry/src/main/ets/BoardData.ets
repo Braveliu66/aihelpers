@@ -84,6 +84,9 @@ export function postPath(exp: boolean, param: string): string {
 }
 
 interface Reply {
+  owned?: boolean
+  liked?: boolean
+  likes?: number
   id: string
   author: string
   body: string
@@ -94,6 +97,8 @@ interface Reply {
 }
 
 interface Payload {
+  tab: string
+  conversion?: Object
   id: string
   title: string
   body: string
@@ -133,6 +138,10 @@ interface Page {
 }
 
 export interface Comment {
+  id: string
+  owned: boolean
+  liked: boolean
+  likes: number
   author: string
   date: string
   body: string
@@ -148,6 +157,9 @@ function stamp(seconds?: number): string {
 const states: Record<string, string> = { 'pending': '待审核', 'approved': '审核通过', 'returned': '已退回' }
 
 export class BoardPost {
+  row: Payload
+  exp: boolean
+  editable: boolean
   id: string
   title: string
   author: string
@@ -166,6 +178,9 @@ export class BoardPost {
   comments: Comment[] = []
 
   constructor(p: Payload, exp: boolean) {
+    this.row = p
+    this.exp = exp
+    this.editable = p.owned && (!exp || (!p.conversion && (p.state === 'published' || p.state === 'returned')))
     this.id = checkedId(p.id)
     this.title = p.title
     this.author = p.author
@@ -193,9 +208,70 @@ export class BoardPost {
     replies.forEach((r: Reply) => authors.set(r.id, r.author))
     this.comments = replies.map((r: Reply): Comment => {
       const parent = exp ? r.parent : r.replyTo
-      return { author: r.author, body: r.body, date: stamp(exp ? r.created : r.createdAt),
+      return { id: checkedId(r.id), owned: !!r.owned, liked: !!r.liked, likes: r.likes ?? 0,
+        author: r.author, body: r.body, date: stamp(exp ? r.created : r.createdAt),
         replyTo: parent ? authors.get(parent) ?? '原评论' : '', accepted: exp && p.accepted === r.id }
     })
+  }
+  action(op: string, text: string = '', target: string = ''): BoardCall {
+    const reply = this.comments.find((r: Comment) => r.id === target)
+    const path = 'shares/' + this.id
+    const data: Interaction = { op: op, id: this.id }
+    if (target && !reply || this.draft && op !== 'withdraw') throw new Error('当前内容不可操作')
+    if (reply) data.reply = reply.id
+    if (op === 'withdraw' && this.row.owned && !reply) {
+      if (!this.exp) return new BoardCall(path, 'DELETE')
+    } else if (op === 'remove' && this.exp && reply?.owned) {
+      data.reply = reply.id
+    } else if (op === 'solve' && this.help && this.row.owned && !reply?.replyTo) {
+      data.enabled = reply ? !reply.accepted : !this.row.solved
+      if (!data.enabled) data.reply = undefined
+    } else if ((op === 'favorite' && !reply) ||
+      (op === 'like' && (this.help ? reply && !reply.replyTo : !reply))) {
+      data.enabled = op === 'favorite' ? !this.row.favorited : reply ? !reply.liked : !this.row.liked
+      if (!this.exp) {
+        const toggle: Toggle = { enabled: data.enabled }
+        return new BoardCall(path + '/' + op, 'PUT', JSON.stringify(toggle))
+      }
+    } else if (op === 'reply' || (op === 'report' && (reply ? this.exp && !reply.owned : !this.row.owned))) {
+      const body = text.trim()
+      if (!body || body.length > (this.exp && op === 'reply' ? 5000 : 500)) throw new Error('请检查输入内容')
+      data.body = body
+      if (!this.exp) {
+        const comment: ShareComment = { body: body, replyTo: reply?.id }
+        return new BoardCall(path + (op === 'reply' ? '/comments' : '/reports'), 'POST', JSON.stringify(comment))
+      }
+    } else throw new Error('当前内容不可操作')
+    return new BoardCall('experiences', 'POST', JSON.stringify(data))
+  }
+}
+
+interface Interaction {
+  id: string
+  op: string
+  enabled?: boolean
+  body?: string
+  reply?: string
+}
+
+interface Toggle {
+  enabled: boolean
+}
+
+interface ShareComment {
+  body: string
+  replyTo?: string
+}
+
+export class BoardCall {
+  path: string
+  method: string
+  body: string
+
+  constructor(path: string, method: string, body: string = '') {
+    this.path = path
+    this.method = method
+    this.body = body
   }
 }
 
@@ -221,4 +297,98 @@ export function detailPost(raw: string, exp: boolean, param: string): BoardPost 
     throw new Error('HTTP 404')
   }
   return new BoardPost(row, exp)
+}
+
+interface Submission {
+  title: string
+  body: string
+  photos: string[]
+}
+
+interface Story extends Submission {
+  op: string
+  id?: string
+  kind: string
+  categories: string[]
+  colleges: string[]
+}
+
+interface Share extends Submission {
+  tab: string
+  category: string
+  priceType: string
+  cents: number
+  place: string
+  tried: boolean
+  link: string
+}
+
+export class BoardDraft {
+  tab: string
+  id: string = ''
+  title: string = ''
+  body: string = ''
+  categories: string[] = []
+  colleges: string[] = []
+  photos: string[] = []
+  price: string = ''
+  person: boolean = false
+  place: string = ''
+  tried: boolean = false
+  link: string = ''
+
+  constructor(tab: string, post?: BoardPost) {
+    this.tab = tab
+    if (!post) return
+    if (!post.editable) throw new Error('当前帖子不可编辑')
+    const p = post.row
+    this.id = post.id
+    this.title = post.title
+    this.body = post.body
+    this.photos = p.photos.slice()
+    if (post.exp) {
+      this.tab = post.help ? '求助' : '看经验'
+      this.categories = p.categories.slice()
+      this.colleges = p.colleges.slice()
+    } else {
+      this.tab = p.tab === 'food' ? '美食' : '好物'
+      this.categories = [p.category]
+      this.price = (p.cents / 100).toString()
+      this.person = p.priceType === 'person'
+      this.place = p.place
+      this.tried = p.tried
+      this.link = p.link
+    }
+  }
+
+  publish(): BoardCall {
+    const filter = new BoardFilter(this.tab)
+    const exp = filter.experience()
+    const title = this.title.trim()
+    const body = this.body.trim()
+    if (!title || title.length > (exp ? 120 : 80)) throw new Error('请检查标题')
+    if (!this.categories.length || !this.categories.every((c: string) => filter.options().includes(c))) {
+      throw new Error('请选择分类')
+    }
+    if (this.photos.length > 9 || (!exp && !this.photos.length)) throw new Error('请添加 1～9 张图片')
+    if (exp) {
+      if (!body || body.length > 20000) throw new Error('请检查正文')
+      const story: Story = { op: 'submit', id: this.id || undefined, kind: this.tab === '求助' ? 'help' : 'story',
+        title: title, body: body, categories: this.categories, colleges: this.colleges, photos: this.photos }
+      return new BoardCall('experiences', 'POST', JSON.stringify(story))
+    }
+    const link = this.link.trim()
+    const place = this.place.trim()
+    const meal = this.tab === '美食'
+    if (!link && (!meal || !place)) throw new Error(meal ? '请填写位置或链接' : '请填写商品链接')
+    if (link && (link.length > 2048 || !/^https?:\/\/[^/@\\?#\s]+([/?#][^\s\\]*)?$/i.test(link))) {
+      throw new Error('请输入不含账号密码的网页链接')
+    }
+    if (this.tried && !body) throw new Error('亲测分享请填写实际体验')
+    if (body.length > 2000 || place.length > 160) throw new Error('推荐理由或位置过长')
+    const share: Share = { tab: meal ? 'food' : 'goods', category: this.categories[0], title: title,
+      priceType: meal && this.person ? 'person' : 'item', cents: priceCents(this.price), tried: this.tried,
+      place: place, body: body, link: link, photos: this.photos }
+    return new BoardCall(this.id ? 'shares/' + this.id : 'shares', this.id ? 'PUT' : 'POST', JSON.stringify(share))
+  }
 }

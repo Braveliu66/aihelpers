@@ -101,7 +101,7 @@ export struct Home {
       Column({ space: 6 }) {
         Row({ space: 6 }) {
           Circle().width(7).height(7).fill('#85CED1')
-          Text('今日课表').homeTitle().fontSize(13).fontColor('#005E70')
+          Text(this.s.offlineSchedule ? '今日课表 · 本机副本' : '今日课表').homeTitle().fontSize(13).fontColor('#005E70')
         }
         Text(this.courseTitle()).homeTitle().fontSize(24).fontColor('#0E2731').maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('76%')
@@ -133,6 +133,15 @@ export struct Home {
   visible(): string[] {
     const list = this.s.layout.filter((name: string) =>
       (name !== '重要事情' && name !== 'AI 日报') || this.s.rows(name).length > 0)
+    if (this.s.scheduleReady && !this.s.lessons.length && !this.s.demo && list.includes('今日课程')) {
+      const index = list.indexOf('今日课程')
+      const replacement = ['重要事情', '奶蛙', '待办清单'].find((name: string) =>
+        list.includes(name) && (name === '奶蛙' || (name === '待办清单' ? this.pending() > 0 : this.s.rows(name).length > 0)))
+      if (replacement) {
+        list.splice(list.indexOf(replacement), 1)
+        list.splice(list.indexOf('今日课程'), 1, replacement)
+      } else list.splice(index, 1)
+    }
     if (this.pairEmpty()) {
       const last = Math.max(list.indexOf('待办清单'), list.indexOf('目标与规划'))
       const first = Math.min(list.indexOf('待办清单'), list.indexOf('目标与规划'))

@@ -38,7 +38,12 @@ struct Index {
       if (this.s.layout.includes('重要事情')) loadImportant(this.s).catch(() => {})
       if (this.s.layout.includes('奶蛙')) loadEventCard(this.s).catch(() => {})
       if (this.s.layout.includes('AI 日报')) loadDailyCard(this.s).catch(() => {})
-      loadToday(this.s).catch(() => this.s.notify('未能读取今日课程'))
+      const owner = this.s.account
+      loadToday(this.s).then(() => {
+        if (owner && owner === this.s.account && this.s.school && !this.s.offlineSchedule) {
+          this.s.prepareSchool().catch(() => {})
+        }
+      }).catch(() => this.s.notify('未能读取今日课程'))
     }
     if (host) {
       relationalStore.getRdbStore(host, { name: 'planner.db', encrypt: true, securityLevel: relationalStore.SecurityLevel.S3 })

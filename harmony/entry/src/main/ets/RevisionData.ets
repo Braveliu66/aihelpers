@@ -21,7 +21,7 @@ export class Availability {
   }
 }
 
-export class Slot {
+export class Slot implements Busy {
   name: string
   exam: string
   date: string
@@ -89,20 +89,20 @@ function existing(rows: string[]): Slot[] {
   return slots
 }
 
-interface Window {
+export interface Busy {
   date: string
   start: number
   end: number
 }
 
-function available(p: Availability, today: string, minute: number, existing: Slot[]): Window[] {
-  const windows: Window[] = []
+function available(p: Availability, today: string, minute: number, existing: Busy[]): Busy[] {
+  const windows: Busy[] = []
   const from = readTime(p.start)
   for (let i = 0; i < p.days; i++) {
     const date = datePlus(p.first, i)
     const end = from + p.daily
     let start = date === today ? Math.max(from, minute) : from
-    const busy = existing.filter((row: Slot) => row.date === date).sort((a: Slot, b: Slot) => a.start - b.start)
+    const busy = existing.filter((row: Busy) => row.date === date).sort((a: Busy, b: Busy) => a.start - b.start)
     for (const slot of busy) {
       const limit = Math.min(end, slot.start - p.rest)
       if (start < limit) windows.push({ date: date, start: start, end: limit })
@@ -113,10 +113,10 @@ function available(p: Availability, today: string, minute: number, existing: Slo
   return windows
 }
 
-function allocate(p: Availability, work: Exam, reserve: Exam[], free: Window[], result: Trial): void {
+function allocate(p: Availability, work: Exam, reserve: Exam[], free: Busy[], result: Trial): void {
   let budget = work.minutes
   if (p.split && reserve.length) {
-    const capacity = free.reduce((total: number, w: Window) => total + Math.max(0, w.end - w.start), 0)
+    const capacity = free.reduce((total: number, w: Busy) => total + Math.max(0, w.end - w.start), 0)
     const share = Math.floor((capacity - reserve.length * p.rest) / (1 + reserve.length))
     const base = reserve.reduce((total: number, e: Exam) => total + Math.min(15, e.minutes) + p.rest, 0)
     if (share > 0) budget = Math.min(budget, Math.max(share, capacity - base))
@@ -133,11 +133,11 @@ function allocate(p: Availability, work: Exam, reserve: Exam[], free: Window[], 
   }
 }
 
-export function trial(p: Availability, exams: Exam[], rows: string[], today: string, minute: number): Trial {
+export function trial(p: Availability, exams: Exam[], rows: string[], today: string, minute: number, school: Busy[] = []): Trial {
   if (!validWindow(p, today, minute)) throw new Error('invalid time window')
   const result = new Trial()
   const prior = existing(rows)
-  const free = available(p, today, minute, prior)
+  const free = available(p, today, minute, school.concat(prior))
   const work: Exam[] = []
   for (const exam of exams) {
     if (!validExam(exam, today)) throw new Error('invalid exam')

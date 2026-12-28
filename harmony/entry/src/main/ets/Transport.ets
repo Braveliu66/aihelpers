@@ -1,9 +1,10 @@
+import { CacheEntry } from './ContentCache'
 import { util } from '@kit.ArkTS'
 import { http } from '@kit.NetworkKit'
 import { endpoint, ca } from './Gateway'
 
-export async function request(path: string, method: string = 'GET', body: string = '', token: string = ''): Promise<string> {
-  return await send(path, method, body, token, false) as string
+export async function request(path: string, method: string = 'GET', body: string = '', token: string = '', check?: CacheEntry): Promise<string> {
+  return await send(path, method, body, token, false, check) as string
 }
 
 interface PhotoPayload {
@@ -25,13 +26,14 @@ export async function getPhoto(path: string, token: string): Promise<ArrayBuffer
   return bytes.buffer as ArrayBuffer
 }
 
-async function send(path: string, method: string, body: string, token: string, binary: boolean): Promise<string | ArrayBuffer> {
+async function send(path: string, method: string, body: string, token: string, binary: boolean, check?: CacheEntry): Promise<string | ArrayBuffer> {
   if (!endpoint || !ca) throw new Error('Gateway not configured')
   if (!/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)*(\?[^\s#]*)?$/.test(path) || !['GET', 'POST', 'PUT', 'DELETE'].includes(method)) {
     throw new Error('Unsupported request')
   }
   const headers: Record<string, string> = { 'Accept': binary ? 'image/jpeg' : 'application/json' }
   if (token) headers['Authorization'] = 'Bearer ' + token
+  if (check && check.tag && check.body) headers['If-None-Match'] = check.tag
   const options: http.HttpRequestOptions = {
     method: method === 'POST' ? http.RequestMethod.POST : method === 'PUT' ? http.RequestMethod.PUT :
       method === 'DELETE' ? http.RequestMethod.DELETE : http.RequestMethod.GET,
@@ -50,6 +52,12 @@ async function send(path: string, method: string, body: string, token: string, b
     throw new Error('Network unavailable')
   } finally {
     client.destroy()
+  }
+  if (response.responseCode === 304 && check && check.tag && check.body) return check.body
+  if (check && response.header) {
+    const fields = response.header as Record<string, string>
+    const tag = fields['etag'] ?? fields['ETag'] ?? ''
+    if (typeof tag === 'string' && /^(W\/)?"[^"\r\n]+"$/.test(tag)) check.received = tag
   }
   if (response.responseCode < 200 || response.responseCode >= 300) throw new Error('HTTP ' + response.responseCode)
   return response.result as string | ArrayBuffer

@@ -46,12 +46,18 @@ export struct Campus {
     }
     try {
       const path = detail ? detailPath(this.param) : articlePath(jobs, this.channel, this.search, this.active, this.cursor)
+      const saved = more ? '' : this.s.cache.preview(path)
+      if (saved) {
+        try {
+          this.items = detail ? [readDetail(saved, this.param)] : readFeed(saved, []).items
+        } catch { this.items = [] }
+      }
       const raw = await this.s.api(path)
       if (this.s.account !== owner || this.sequence !== seq || this.s.demo || !this.s.signedIn) return
       if (detail) {
         this.items = [readDetail(raw, this.param)]
       } else {
-        const result = readFeed(raw, this.items)
+        const result = readFeed(raw, more ? this.items : [])
         this.items = result.items
         this.cursor = result.nextCursor
         if (!this.items.length) {
@@ -66,7 +72,7 @@ export struct Campus {
     } catch (error) {
       if (this.sequence !== seq || this.s.account !== owner) return
       const message = (error as Error).message
-      if (message === 'HTTP 401' || message === 'HTTP 403' || message === 'HTTP 404') {
+      if (!more || message === 'HTTP 401' || message === 'HTTP 403' || message === 'HTTP 404') {
         this.items = []
         this.cursor = ''
       }
@@ -174,7 +180,9 @@ export struct Campus {
           this.filters()
         }
         ForEach(this.items, (item: Article) => {
-          this.article(item)
+          Column() {
+            this.article(item)
+          }.width('100%').enabled(!this.loading)
         }, (item: Article) => item.id + ':' + item.revision)
         if (this.loading) {
           LoadingProgress().width(32).height(32).color($r('app.color.teal'))

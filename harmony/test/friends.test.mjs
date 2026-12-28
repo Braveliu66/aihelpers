@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 const source = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/FriendsData.ets', import.meta.url), 'utf8'))
-const { readFriends, friendError } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const { readFriends, friendError, FriendDraft, loadEditor, submitFriend, preferredGender } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 
 const check = 'school/profile/verification'
 const current = 'friendship/status'
@@ -84,4 +84,118 @@ test('account changes stop every subsequent call and discard even a late final r
     await assert.rejects(readFriends(fetcher(calls), () => calls.length < step), /Session changed/)
     assert.equal(calls.length, step)
   }
+})
+
+const profile = { nickname: '测试', avatar: 'avatar_01', intro: '', showCollege: false, showGrade: false,
+  showInterests: false, paused: false, interests: ['散步'], revision: 3, review: 'pending' }
+const activity = { id: 'walk', slots: ['any'], level: 2, desiredLevel: 0, goal: '散步', frequency: 2, longTerm: true }
+function editor(changes = {}) {
+  const calls = []
+  const data = { ...replies, 'friendship/profile': profile,
+    'friendship/questions': { tags: ['散步'], version: 1, items: [], weeklyQuestion: '', weeklyOptions: [],
+      activities: [{ id: 'walk', name: '散步' }] },
+    'friendship/portrait': { revision: 7 }, 'friendship/answers': { version: 1, answers: {} },
+    'friendship/activities': { activities: [activity] }, ...changes }
+  const send = async (path, method, body) => {
+    calls.push([path, method, body ? JSON.parse(body) : null])
+    return JSON.stringify(method === 'GET' ? data[path] : path === check ? JSON.parse(body) : { ok: true })
+  }
+  return { send, calls, data }
+}
+const active = () => true
+const round = '2027-01-01'
+test('registration requires current display consent and sends only confirmed versions and activities', async () => {
+  const { send, calls } = editor()
+  const draft = await loadEditor('register', round, send, active)
+  assert.equal(draft.mode, 'combined')
+  assert.equal(draft.display, false)
+  await assert.rejects(submitFriend(draft, send, active))
+  assert.ok(calls.every(c => c[1] === 'GET'))
+  draft.display = true
+  await submitFriend(draft, send, active)
+  assert.deepEqual(calls.at(-1), [mine, 'PUT', { mode: 'combined', targetGender: 'any', allowLowerScore: true,
+    profileRevision: 3, portraitRevision: 7, activityIds: ['walk'], weeklyAnswer: '散步',
+    confirmDisplay: true, confirmThree: true }])
+  assert.ok(calls.every(([path]) => !/generate|candidates|messages/.test(path)))
+  assert.equal(preferredGender('combined', 'male'), 'female')
+  assert.equal(preferredGender('partner', 'female'), 'female')
+  assert.equal(preferredGender('friendship', 'female'), 'any')
+})
+
+test('stale date, pause, lost eligibility, missing activity or account change stop before writes', async () => {
+  for (const patch of [{ roundId: '2027-01-08' }, { paused: true }, { eligible: false }, { cutoffAt: 1 }]) {
+    const { data, send, calls } = editor()
+    const draft = await loadEditor('register', round, send, active)
+    draft.display = true
+    data[current] = { ...data[current], ...patch }
+    await assert.rejects(submitFriend(draft, send, active))
+    assert.ok(calls.every(c => c[1] === 'GET'))
+  }
+  const { send, calls } = editor({ 'friendship/activities': { activities: [] } })
+  const draft = await loadEditor('register', round, send, active)
+  draft.display = true
+  await assert.rejects(submitFriend(draft, send, active))
+  await assert.rejects(loadEditor('profile', round, send, () => false))
+  assert.ok(calls.every(c => c[1] === 'GET'))
+})
+
+test('profile update retains revision and excludes moderation and other server fields', async () => {
+  const { send, calls } = editor()
+  const draft = await loadEditor('profile', round, send, active)
+  draft.card.nickname = '  测试  '
+  draft.card.paused = true
+  await submitFriend(draft, send, active)
+  const { review, ...allowed } = profile
+  assert.deepEqual(calls.at(-1), ['friendship/profile', 'PUT', { ...allowed, paused: true }])
+  assert.ok(calls.every(c => !/portrait|answers|activities/.test(c[0])))
+})
+
+test('exit, revoke, authorize and cancel are independent explicit writes', async () => {
+  for (const [action, path, method, body] of [['exit', 'friendship/profile', 'DELETE', null],
+    ['cancel', mine, 'DELETE', null], ['authorize', check, 'PUT', { authorized: true }],
+    ['revoke', check, 'PUT', { authorized: false }]]) {
+    const { send, calls } = editor()
+    const draft = new FriendDraft(action, round)
+    await assert.rejects(submitFriend(draft, send, active))
+    draft.confirmed = true
+    await submitFriend(draft, send, active)
+    assert.deepEqual(calls.filter(c => c[1] !== 'GET'), [[path, method, body]])
+  }
+})
+
+test('answers and activity preferences are separate from registration and require valid times', async () => {
+  const { send, calls } = editor()
+  const questions = await loadEditor('answers', round, send, active)
+  await submitFriend(questions, send, active)
+  assert.deepEqual(calls.at(-1), ['friendship/answers', 'PUT', { version: 1, answers: {} }])
+  const prefs = await loadEditor('activities', round, send, active)
+  await submitFriend(prefs, send, active)
+  assert.deepEqual(calls.at(-1), ['friendship/activities', 'PUT', { activities: [activity] }])
+  prefs.activities[0].slots = []
+  await assert.rejects(submitFriend(prefs, send, active))
+  assert.equal(calls.filter(c => c[1] === 'PUT').length, 2)
+})
+
+test('direct verification needs a valid student number, revocation omits credentials, failed responses never succeed', async () => {
+  const { send, calls } = editor()
+  const d = new FriendDraft('authorize', '')
+  d.confirmed = true
+  const key = 'a'.repeat(64)
+  await assert.rejects(submitFriend(d, send, active, '', key))
+  assert.equal(calls.length, 0)
+  await submitFriend(d, send, active, '12345', key)
+  assert.deepEqual(calls.at(-1), [check, 'PUT', { authorized: true, student: '12345', deviceKey: key }])
+  d.action = 'revoke'
+  await submitFriend(d, send, active, '12345', key)
+  assert.deepEqual(calls.at(-1), [check, 'PUT', { authorized: false }])
+  d.action = 'exit'
+  await assert.rejects(submitFriend(d, async () => '{"ok":false}', active))
+})
+
+test('a changed session during status recheck prevents a pending save', async () => {
+  const { send, calls } = editor()
+  const d = await loadEditor('profile', round, send, active)
+  const until = calls.length + 1
+  await assert.rejects(submitFriend(d, send, () => calls.length < until), /Session changed/)
+  assert.ok(calls.every(c => c[1] === 'GET'))
 })

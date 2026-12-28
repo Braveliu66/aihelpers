@@ -1,5 +1,6 @@
 import { Session } from './Session'
-import { MarketThread, MarketMessage, MarketRelation, marketGroups, marketHeading, marketTime,
+import { MarketComposer } from './MarketComposer'
+import { TradeActions, tradeHistory, combineMessages, readMarket, MarketThread, MarketMessage, MarketRelation, marketGroups, marketHeading, marketTime,
   pendingPage, matchesTab, identity } from './MarketData'
 
 @Extend(Text)
@@ -10,9 +11,12 @@ function tradeHint() {
 @Component
 export struct MarketInbox {
   @ObjectLink s: Session
+  me: string = ''
+  initial: string = ''
   @Prop threads: MarketThread[] = []
   @Prop relationsList: MarketRelation[] = []
   @Prop schoolsReady: boolean = false
+  @State zoom: string = ''
   @State tab: number = 0
   @State expanded: string = ''
   @State requests: boolean = false
@@ -20,11 +24,48 @@ export struct MarketInbox {
   @State relations: boolean = false
   @State sheet: boolean = false
   @State selected: MarketThread | undefined = undefined
+  @State incoming: MarketMessage[] = []
   @State messages: MarketMessage[] = []
   @State busy: boolean = false
   @State after: string = ''
   @State error: string = ''
   private version: number = 0
+
+  aboutToAppear(): void {
+    const row = this.threads.find((r: MarketThread) => r.id === this.initial)
+    if (row) this.preview(row, '')
+  }
+
+  async update(row: MarketThread, op: string = ''): Promise<void> {
+    const owner = this.s.account
+    if (!owner || this.busy || this.s.demo || !this.sheet) return
+    const version = ++this.version
+    this.busy = true
+    let refresh: MarketThread | undefined = undefined
+    try {
+      const actions = new TradeActions(this.s, this.me, () => version === this.version)
+      if (op === 'ack') await actions.receive(row, this.incoming)
+      else if (op) await actions.act(op, row)
+      if (version !== this.version || owner !== this.s.account) return
+      const box = await readMarket(this.s, false)
+      if (version !== this.version || owner !== this.s.account) return
+      if (!box || box.me.id !== this.me) throw new Error('Unavailable')
+      this.threads = box.threads
+      this.relationsList = box.relations
+      this.schoolsReady = box.schoolsReady
+      if (op !== 'finish' && op !== 'ignore') refresh = box.threads.find((r: MarketThread) => r.id === row.id)
+      if (!refresh) this.clearPreview()
+    } catch {
+      if (version !== this.version || owner !== this.s.account) return
+      this.incoming = []
+      this.messages = []
+      this.after = ''
+      this.error = '请刷新确认最新对话和联系权限。'
+    } finally {
+      if (version === this.version) this.busy = false
+    }
+    if (refresh) this.preview(refresh, '')
+  }
 
   aboutToDisappear(): void {
     this.clearPreview()
@@ -33,8 +74,10 @@ export struct MarketInbox {
   clearPreview(): void {
     this.version++
     this.sheet = false
+    this.incoming = []
     this.messages = []
     this.selected = undefined
+    this.zoom = ''
     this.after = ''
     this.error = ''
     this.busy = false
@@ -51,12 +94,14 @@ export struct MarketInbox {
     try {
       const page = await pendingPage(this.s, row, cursor, () => version === this.version && this.sheet)
       if (version !== this.version || owner !== this.s.account) return
-      this.messages = page.messages
+      this.incoming = page.messages
+      this.messages = combineMessages(cursor ? this.messages : tradeHistory(this.s, this.me, row.id), page.messages)
       this.after = page.messages.length && (page.more || page.messages.length === 100) ?
         page.messages[page.messages.length - 1].id : ''
       if (page.partial) this.error = '部分消息暂时无法获取。'
     } catch {
       if (version !== this.version || owner !== this.s.account) return
+      this.incoming = []
       this.messages = []
       this.after = ''
       this.error = '暂时无法查阅，请返回后刷新。'
@@ -66,21 +111,56 @@ export struct MarketInbox {
   }
 
   @Builder
+  controls(row: MarketThread) {
+    Row({ space: 8 }) {
+      Button('刷新对话').fontSize(14).onClick(() => this.update(row))
+      if (row.unread && row.lastId) {
+        Button('标记已读').fontSize(14).onClick(() => this.update(row, 'read'))
+      }
+      if (row.state === 'accepted' && !row.folded && row.lastId) {
+        Button('收起整组').fontSize(14).onClick(() => this.update(row, 'finish'))
+      }
+    }.enabled(!this.busy)
+    if (this.incoming.length) {
+      Button('本批 ' + this.incoming.length + ' 条保存到本机并确认收妥').enabled(!this.busy)
+        .onClick(() => this.update(row, 'ack'))
+      Text('收妥后中转件会清除，其他设备将无法再领取。').tradeHint()
+    }
+    if (!this.error) {
+      if (row.state === 'accepted') {
+        MarketComposer({ s: this.s, me: this.me, row: row, sent: () => this.update(row) }).enabled(!this.busy)
+      } else if (row.selling) {
+        Row({ space: 10 }) {
+          Button('忽略申请').onClick(() => this.update(row, 'ignore'))
+          Button('接受并聊天').backgroundColor($r('app.color.teal')).onClick(() => this.update(row, 'accept'))
+        }.enabled(!this.busy)
+      } else {
+        Text('联系申请已发送，等待卖家接受。').tradeHint()
+      }
+    }
+  }
+
+  @Builder
   previewPanel() {
     Scroll() {
       Column({ space: 12 }) {
         Text(this.selected?.peer.name ?? '').fontColor($r('app.color.ink')).fontSize(20).fontWeight(FontWeight.Bold)
-        Text('只读预览 · 仅显示近 72 小时仍待接收的对方消息，不会标为已读或确认收妥。').tradeHint()
+        Text('显示本机记录和近 72 小时仍待接收的消息。请勿提前转账。').tradeHint()
+        if (this.selected) {
+          Text(marketHeading(this.selected)).tradeHint()
+        }
         ForEach(this.messages, (message: MarketMessage) => {
           Column({ space: 5 }) {
-            Text(marketTime(message.at)).tradeHint().fontSize(12)
+            Text((message.mine ? '我 · ' : '') + marketTime(message.at)).tradeHint().fontSize(12)
             if (message.photo) {
-              Image('data:image/jpeg;base64,' + message.photo).width('100%').height(200)
+              Image('data:image/jpeg;base64,' + message.photo).width('100%').height(this.zoom === message.id ? 480 : 200)
                 .objectFit(ImageFit.Contain).borderRadius(12).accessibilityText('交易消息图片')
+                .onClick(() => { this.zoom = this.zoom === message.id ? '' : message.id })
             } else {
               Text(message.text).fontSize(16).lineHeight(23).fontColor($r('app.color.ink'))
             }
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor($r('app.color.canvas')).borderRadius(16)
+          }.width('100%').alignItems(message.mine ? HorizontalAlign.End : HorizontalAlign.Start).padding(14)
+            .backgroundColor(message.mine ? $r('app.color.foam') : $r('app.color.canvas')).borderRadius(16)
         }, (message: MarketMessage) => message.id)
         if (this.error) {
           Text(this.error).tradeHint()
@@ -93,6 +173,9 @@ export struct MarketInbox {
           })
         } else if (!this.messages.length && !this.error) {
           Text('当前没有待接收消息，已收妥的记录请在原设备查看。').tradeHint()
+        }
+        if (this.selected) {
+          this.controls(this.selected)
         }
       }.padding({ top: 32, bottom: 42, left: 18, right: 18 }).width('100%').alignItems(HorizontalAlign.Start)
     }

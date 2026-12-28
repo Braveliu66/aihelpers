@@ -1,3 +1,9 @@
+import { AssistantDesk } from './AssistantDesk'
+import { ModelPanel } from './ModelPanel'
+import { FollowPanel } from './FollowPanel'
+import { ProfilePanel } from './ProfilePanel'
+import { CacheSettings } from './CacheSettings'
+import { TimetableView, sampleWeeks } from './TimetableView'
 import { Wardrobe } from './Frog'
 import { Friends } from './Friends'
 import { Revision } from './Revision'
@@ -592,6 +598,14 @@ export struct Detail {
           Favorites({ s: this.s })
         } else if (!this.s.demo && this.accounts.includes(this.page)) {
           SignIn({ s: this.s, page: this.page })
+        } else if (this.s.demo && this.page === '课程表' && !this.s.state) {
+          TimetableView({ s: this.s, weeks: sampleWeeks() })
+        } else if (!this.s.demo && this.page === '账号资料') {
+          ProfilePanel({ s: this.s })
+        } else if (!this.s.demo && this.page === '管理关注') {
+          FollowPanel({ s: this.s })
+        } else if (!this.s.demo && this.page === '数据与同步') {
+          CacheSettings({ s: this.s })
         } else if (!this.s.demo && this.academic.includes(this.page)) {
           Academic({ s: this.s, page: this.page })
         } else if (!this.s.demo && ['校园资讯', '校招信息', '资讯正文'].includes(this.page)) {
@@ -616,8 +630,27 @@ export struct Detail {
           Friends({ s: this.s, page: this.page, param: this.param })
         } else if (!this.s.demo && this.page === '奶蛙装扮') {
           Wardrobe({ s: this.s })
+        } else if (!this.s.demo && ['奶蛙工作台', '我的 AI 伙伴', '记忆管理', '技能库'].includes(this.page)) {
+          AssistantDesk({ s: this.s, page: this.page })
+        } else if (!this.s.demo && ['模型与 API', '模型与费用', '聊一聊'].includes(this.page)) {
+          ModelPanel({ s: this.s, page: this.page, param: this.param })
+        } else if (!this.s.demo && this.page === '隐私与安全') {
+          Column({ space: 12 }) {
+            Text('账号与凭据').heading()
+            Text(this.s.account ? '退出将清除本机登录凭据、教务副本与浏览缓存。' :
+              '访客模式不读取本人教务资料，待办与登录账号分开保存。').hint()
+            this.primary(this.s.account ? '账号资料与学籍核验' : '登录问小懂', () => this.s.open('账号资料'))
+          }.panel()
+          if (this.s.account) {
+            Row({ space: 10 }) {
+              Text('隐藏成绩与排名').heading().layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.s.gradesHidden })
+                .onChange((on: boolean) => this.s.setGradesHidden(on))
+            }.panel()
+            this.links(['数据与同步', '管理关注', '模型与 API', '记忆管理'])
+          }
         } else if (!this.s.demo && this.page === '设置') {
-          ForEach(['账号资料', '外观与动效', '首页卡片', '常用功能', '通知设置'], (name: string) => {
+          ForEach(['账号资料', '外观与动效', '首页卡片', '常用功能', '通知设置', '数据与同步', '隐私与安全', '模型与 API'], (name: string) => {
             Row({ space: 12 }) {
               Image(icon(name)).width(22).height(22)
               Text(name).fontColor($r('app.color.ink')).layoutWeight(1)
