@@ -1,5 +1,5 @@
 import { Session } from './Session'
-import { EventPage, Mark, Choice, choices, fetchEvents, rangeQuery, beijingMinute, mergeMarks, updateMark, markBody } from './EventData'
+import { Activity, Benefit, Block, EventPrefs, draftProblem, detailQuery, EventPage, Mark, Choice, choices, fetchEvents, rangeQuery, beijingMinute, mergeMarks, updateMark, markBody } from './EventData'
 
 interface Saved {
   sync: boolean
@@ -34,14 +34,20 @@ export async function refreshEvents(s: Session, query: string, home: boolean, hi
   const owner = s.account
   const request = guarded(s)
   const state = saved(s)
-  if (owner && !s.demo && !s.rows(key).length) s.replace(key, [JSON.stringify(state)])
+  if (owner && !s.demo && s.signedIn) {
+    if (!s.rows(key).length) s.replace(key, [JSON.stringify(state)])
+    if (!s.rows('event-preferences').length) s.replace('event-preferences', [JSON.stringify(eventPreferences(s))])
+  }
   if (state.sync) {
     const remote = JSON.parse(await request(root + '/marks')) as Saved
     if (!Array.isArray(remote.items)) throw new Error('Invalid marks')
     if (s.account !== owner) throw new Error('Session changed')
     if (JSON.stringify(saved(s)) === JSON.stringify(state) && JSON.stringify(remote.items) !== JSON.stringify(state.items)) {
-      state.items = remote.items
-      store(s, state)
+      const merged = mergeMarks(state.items, remote.items, false)
+      if (JSON.stringify(merged) !== JSON.stringify(state.items)) {
+        state.items = merged
+        store(s, state)
+      }
     }
   }
   return fetchEvents(request, query, saved(s).items, home, history)
@@ -56,7 +62,7 @@ export async function setSync(s: Session, enable: boolean): Promise<void> {
     const remote = JSON.parse(await request(root + '/marks')) as Saved
     state.items = mergeMarks(state.items, remote.items)
     for (const m of state.items) {
-      if (!remote.items.some((r: Mark) => r.id === m.id && r.session === m.session &&
+      if ((m.followed || m.registered) && !remote.items.some((r: Mark) => r.id === m.id && r.session === m.session &&
         r.followed === m.followed && r.registered === m.registered)) {
         await request(root, markBody(m))
       }
@@ -70,7 +76,10 @@ export async function setMark(s: Session, mark: Mark): Promise<void> {
   const owner = s.account
   if (!owner || s.demo) return
   const state = saved(s)
-  if (state.sync) await guarded(s)(root, markBody(mark))
+  const old = state.items.find((item: Mark) => mark.id === item.id && mark.session === item.session)
+  if (state.sync && (!!old?.followed !== mark.followed || !!old?.registered !== mark.registered)) {
+    await guarded(s)(root, markBody(mark))
+  }
   if (owner !== s.account) return
   store(s, { sync: state.sync, items: updateMark(state.items, mark) })
 }
@@ -84,7 +93,8 @@ export async function loadEventCard(s: Session): Promise<void> {
     const now = beijingMinute(Date.now())
     const page = await refreshEvents(s, rangeQuery(now.slice(0, 10), false), true, false)
     if (owner !== s.account || pending !== s.changes['活动日历']) return
-    const item = choices(page, saved(s).items, now).find((c: Choice) => c.primary && !c.folded)
+    const prefs = eventPreferences(s)
+    const item = choices(page, saved(s).items, now, prefs, eventBlocks(s, prefs)).find((c: Choice) => c.primary && !c.folded)
     if (item) {
       const title = item.event.title.replace(/\|/g, '｜')
       const stamp = item.slot.start.slice(5, 16).replace('T', ' ')
@@ -93,4 +103,58 @@ export async function loadEventCard(s: Session): Promise<void> {
   } catch {
     // No unverified recommendation when the current identity or page cannot be confirmed.
   }
+}
+
+export function eventPreferences(s: Session): EventPrefs {
+  const raw = s.rows('event-preferences')[0] || s.readLocal('event-preferences')
+  return raw ? JSON.parse(raw) as EventPrefs : new EventPrefs()
+}
+
+export function eventBlocks(s: Session, prefs: EventPrefs): Block[] {
+  const blocks: Block[] = []
+  if (prefs.tasks) {
+    for (const task of s.taskDocs) {
+      if (task.kind !== 'task' || task.done || task.abandoned || task.paused || task.removed) continue
+      const start = Date.parse(task.start)
+      const end = Date.parse(task.end)
+      const due = Date.parse(task.deadline)
+      if (task.start.includes('T') && Number.isFinite(start)) blocks.push({ label: '待办', start: beijingMinute(start),
+        end: task.end.includes('T') && end > start ? beijingMinute(end) : '' })
+      if (task.deadline.includes('T') && Number.isFinite(due)) blocks.push({ label: '待办截止', start: beijingMinute(due) })
+    }
+  }
+  return blocks
+}
+
+interface Submitted {
+  id: string
+  version: number
+  state: string
+}
+
+export async function submitEvent(s: Session, draft: Activity, images: Record<string, string>): Promise<string> {
+  const problem = draftProblem(draft)
+  if (problem) throw new Error(problem)
+  if (draft.id) detailQuery(draft.id, true)
+  const body = JSON.stringify({
+    op: 'submit', id: draft.id || undefined, version: draft.id ? draft.version : undefined,
+    orgId: draft.orgId ?? '', nickname: draft.nickname.trim(), title: draft.title.trim(), kind: draft.kind,
+    host: draft.host?.trim() ?? '', summary: draft.summary?.trim() ?? '', link: draft.link?.trim() ?? '',
+    avatar: images['avatar'], poster: images['poster'], qr: images['qr'],
+    visible: draft.visible, eligible: draft.eligible, sessions: draft.sessions,
+    benefits: draft.benefits.map((b: Benefit): Benefit => ({ type: b.type, amount: b.amount ?? '',
+      unit: b.unit ?? '', label: b.label ?? '', condition: b.condition ?? '', scope: b.scope ?? draft.eligible }))
+  })
+  const reply = JSON.parse(await guarded(s)(root, body)) as Submitted
+  if (!reply.id || !['pending', 'published'].includes(reply.state)) throw new Error('Invalid reply')
+  return reply.state
+}
+
+export async function eventAction(s: Session, event: Activity, cancel: boolean, note: string): Promise<void> {
+  detailQuery(event.id, cancel)
+  if (cancel ? (!event.owned || event.state === 'cancelled') : (event.owned || !note.trim() || note.length > 500)) {
+    throw new Error('Invalid action')
+  }
+  await guarded(s)(root, JSON.stringify({ op: cancel ? 'cancel' : 'report', id: event.id,
+    version: event.version, note: cancel ? undefined : note.trim() }))
 }

@@ -1,4 +1,6 @@
 import { MarketPublish } from './MarketPublish'
+import { MarketTools } from './MarketTools'
+import { Account } from './Account'
 import { parseGoods } from './MarketData'
 import { Session } from './Session'
 import { RemotePhoto } from './RemotePhoto'
@@ -30,6 +32,7 @@ export struct Market {
   @State items: MarketItem[] = []
   @State saved: string[] = []
   @State filter: MarketFilter = new MarketFilter()
+  @State draft: MarketFilter = new MarketFilter()
   @State limit: number = 12
   @State filtering: boolean = false
   @State asking: boolean = false
@@ -39,19 +42,22 @@ export struct Market {
   @State busy: boolean = false
   @State error: string = ''
   private version: number = 0
+  private owner?: Account
 
   aboutToAppear(): void {
+    this.owner = this.s.account
     this.load()
   }
 
   aboutToDisappear(): void {
     this.version++
+    this.owner = undefined
     this.sheet = false
   }
 
   async load(enter: boolean = false, area: string = ''): Promise<void> {
     const owner = this.s.account
-    if (!owner || this.s.demo || this.busy) return
+    if (!owner || this.owner !== owner || this.s.demo || this.busy) return
     const version = ++this.version
     this.error = ''
     this.busy = true
@@ -102,10 +108,15 @@ export struct Market {
   async favorite(item: MarketItem): Promise<void> {
     const owner = this.s.account
     const version = this.version
-    if (!owner || this.s.demo || !this.box || item.seller.id === this.box.me.id || this.busy) return
+    if (!owner || this.owner !== owner || this.s.demo || !this.box || item.seller.id === this.box.me.id || this.busy) return
     const add = !this.saved.includes(item.id)
     this.busy = true
     try {
+      const fresh = await readGoods(this.s, this.scope)
+      if (version !== this.version || owner !== this.s.account || !this.sheet) return
+      if (!fresh.some((r: MarketItem) => r.id === item.id && r.seller.id === item.seller.id && r.favorite !== add)) {
+        throw new Error('HTTP 409')
+      }
       await marketFavorite(this.s, item.id, add)
       if (version !== this.version || owner !== this.s.account) return
       this.saved = add ? this.saved.concat([item.id]) : this.saved.filter((key: string) => key !== item.id)
@@ -135,7 +146,7 @@ export struct Market {
         ForEach(options, (name: string) => {
           Button(name).fontSize(14).backgroundColor(selected() === name ? $r('app.color.teal') : $r('app.color.paper'))
             .fontColor(selected() === name ? Color.White : $r('app.color.ink')).onClick(() => {
-              this.limit = 12
+              if (!this.filtering) this.limit = 12
               choose(name)
             })
         }, (name: string) => name)
@@ -153,25 +164,55 @@ export struct Market {
     Row({ space: 8 }) {
       Search({ value: this.filter.term, placeholder: '搜闲置、描述或面交地点' }).height(42).layoutWeight(1)
         .backgroundColor($r('app.color.paper')).onChange((v: string) => { this.filter.term = v; this.limit = 12 })
-      Button(this.filtering ? '收起' : '筛选').marketLink().onClick(() => { this.filtering = !this.filtering })
+      Button(this.filter.count() ? '筛选 · ' + this.filter.count() : '筛选').marketLink().onClick(() => {
+        this.draft = this.filter.copy()
+        this.filtering = true
+      }).bindSheet(this.filtering, this.advanced(), {
+        backgroundColor: $r('app.color.canvas'), onDisappear: () => { this.filtering = false }
+      })
     }.width('100%')
     this.choices(['全部', '教材', '数码', '出行', '生活', '服饰', '运动', '娱乐', '其他'],
       () => this.filter.category || '全部', (name: string) => this.filter.category = name === '全部' ? '' : name)
-    if (this.filtering) {
-      this.choices(sorts, () => sorts[this.filter.sort], (name: string) => this.filter.sort = sorts.indexOf(name))
-      Row({ space: 8 }) {
-        TextInput({ text: this.filter.min, placeholder: '最低价（元）' }).layoutWeight(1).maxLength(10)
-          .type(InputType.NUMBER_DECIMAL).onChange((v: string) => { this.filter.min = v })
-        TextInput({ text: this.filter.max, placeholder: '最高价（元）' }).layoutWeight(1).maxLength(10)
-          .type(InputType.NUMBER_DECIMAL).onChange((v: string) => { this.filter.max = v })
-      }.width('100%')
-      this.choices(['全部成色', '全新', '几乎全新', '轻微使用', '明显使用', '需维修'],
-        () => this.filter.condition || '全部成色', (name: string) => this.filter.condition = name === '全部成色' ? '' : name)
-      this.choices(periods, () => periods[this.filter.period], (name: string) => this.filter.period = periods.indexOf(name))
-      this.choices(['全部学校'].concat(Array.from(new Set<string>(this.items.map((row: MarketItem) =>
-        row.seller.school).filter((name: string) => !!name)))), () => this.filter.school || '全部学校',
-        (name: string) => this.filter.school = name === '全部学校' ? '' : name)
-      Button('清空条件').marketLink().onClick(() => { this.filter = new MarketFilter(); this.limit = 12 })
+  }
+
+  @Builder
+  advanced() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Text('筛选闲置').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text('排序').marketHint()
+        this.choices(sorts, () => sorts[this.draft.sort], (name: string) => this.draft.sort = sorts.indexOf(name))
+        Row({ space: 8 }) {
+          TextInput({ text: this.draft.min, placeholder: '最低价（元）' }).layoutWeight(1).maxLength(10)
+            .type(InputType.NUMBER_DECIMAL).onChange((v: string) => { this.draft.min = v })
+          TextInput({ text: this.draft.max, placeholder: '最高价（元）' }).layoutWeight(1).maxLength(10)
+            .type(InputType.NUMBER_DECIMAL).onChange((v: string) => { this.draft.max = v })
+        }.width('100%')
+        if (!this.draft.valid()) {
+          Text('请检查价格范围，金额最多保留两位小数。').marketHint().fontColor($r('app.color.amber'))
+        }
+        Text('成色').marketHint()
+        this.choices(['全部成色', '全新', '几乎全新', '轻微使用', '明显使用', '需维修'],
+          () => this.draft.condition || '全部成色', (name: string) => this.draft.condition = name === '全部成色' ? '' : name)
+        Text('发布时间').marketHint()
+        this.choices(periods, () => periods[this.draft.period], (name: string) => this.draft.period = periods.indexOf(name))
+        this.choices(['全部学校'].concat(Array.from(new Set<string>(this.items.map((row: MarketItem) =>
+          row.seller.school).filter((name: string) => !!name)))), () => this.draft.school || '全部学校',
+          (name: string) => this.draft.school = name === '全部学校' ? '' : name)
+        Row({ space: 8 }) {
+          Button('取消').marketLink().onClick(() => { this.filtering = false })
+          Button('清空条件').marketLink().onClick(() => {
+            this.filter = new MarketFilter()
+            this.limit = 12
+            this.filtering = false
+          })
+          Button('应用').backgroundColor($r('app.color.teal')).layoutWeight(1).enabled(this.draft.valid()).onClick(() => {
+            this.filter = this.draft.copy()
+            this.limit = 12
+            this.filtering = false
+          })
+        }.width('100%')
+      }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 36, left: 18, right: 18, bottom: 42 })
     }
   }
 
@@ -188,7 +229,7 @@ export struct Market {
   @Builder
   card(item: MarketItem) {
     Column({ space: 8 }) {
-      if (item.photo) {
+      if (item.photo && !this.busy) {
         RemotePhoto({ s: this.s, path: 'market/photo/' + item.id, photoHeight: 124 })
       } else {
         Stack() {
@@ -240,10 +281,12 @@ export struct Market {
     Text(item.seller.name).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
     Text(identity(item.seller) + (item.seller.school ? ' · ' + item.seller.school : '')).marketHint()
     if (this.box && this.box.me.id !== item.seller.id) {
+      MarketTools({ s: this.s, me: this.box.me.id, peer: item.seller, item: item, changed: () => this.load() })
       this.contactSeller(item, this.box, contactThread(this.box.threads, item))
       Button(this.saved.includes(item.id) ? '取消收藏' : '收藏').width('100%').height(46)
         .backgroundColor($r('app.color.teal')).enabled(!this.busy).onClick(() => this.favorite(item))
-    } else {
+    } else if (this.box) {
+      MarketTools({ s: this.s, me: this.box.me.id, item: item, changed: () => this.load() })
       Button('查看购买申请与聊天').marketLink().onClick(() => this.openTrade(''))
     }
   }
@@ -252,7 +295,7 @@ export struct Market {
   details() {
     Scroll() {
       Column({ space: 12 }) {
-        if (this.selected && this.s.account) {
+        if (this.selected && this.s.account && this.s.account === this.owner) {
           this.detail(this.selected)
         }
       }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 36, left: 18, right: 18, bottom: 42 })
@@ -294,6 +337,15 @@ export struct Market {
           Text('临时权限仅限集市，不含教务权限。').marketHint()
         } else if (!box.me.student) {
           Text('未关联本校身份，可浏览威海同城和我的收藏。').marketHint()
+        } else {
+          Text('身份来自教务关联').marketHint()
+        }
+        Row({ space: 6 }) {
+          if (box.me.student) {
+            Button('我的发布').marketLink().onClick(() => this.load(false, 'mine'))
+          }
+          Button('我的收藏').marketLink().onClick(() => this.load(false, 'favorites'))
+          Button('屏蔽与黑名单').marketLink().onClick(() => this.openTrade('relations'))
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(16).backgroundColor($r('app.color.paper')).borderRadius(18)
     }
@@ -306,7 +358,7 @@ export struct Market {
 
   build() {
     Column({ space: 12 }) {
-      if (!this.s.account || this.s.demo) {
+      if (!this.s.account || this.s.demo || this.owner !== this.s.account) {
         Text('登录后查看闲置和交易消息。').marketHint()
         Button('账号登录').marketLink().onClick(() => this.s.open('账号登录'))
       } else if (this.box) {
@@ -315,8 +367,9 @@ export struct Market {
             Text('交易对话').marketHint().layoutWeight(1)
             Button('刷新').marketLink().onClick(() => this.load())
           }.width('100%')
-          MarketInbox({ s: this.s, me: this.box.me.id, initial: this.param, threads: this.box.threads, relationsList: this.box.relations,
-            schoolsReady: this.box.schoolsReady })
+          MarketInbox({ s: this.s, me: this.box.me.id, name: this.box.me.name, initial: this.param,
+            threads: this.box.threads, restricted: this.box.restricted, relationsList: this.box.relations, schoolsReady: this.box.schoolsReady,
+            reload: () => this.load() })
         } else {
           this.browse(this.box)
         }

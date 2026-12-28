@@ -35,5 +35,5 @@ test('unavailable sources are distinct from empty results and scoped by channel'
   const data = JSON.stringify({ items: [{ channel: 'job', state: 'disabled' }, { channel: 'lecture', state: 'failed' }] })
   assert.equal(sourceHint(data, true, ''), '就业信息 · 未启用')
   assert.equal(sourceHint(data, false, 'notice'), '')
-  assert.equal(sourceHint(data, false, 'lecture'), '学术讲座 · 更新失败')
+  assert.equal(sourceHint(data, false, 'lecture'), '学术讲座 · 部分更新失败')
 })

@@ -68,6 +68,10 @@ export class Session implements LocalStore {
   busy: boolean = true
   cache: ContentCache = new ContentCache()
   gradesHidden: boolean = false
+  inboxUnread: number = 0
+  inboxEpoch: number = 0
+  onTaskChange: () => void = () => {}
+  onForgetSchool: () => void = () => {}
   schoolRevision: number = 0
   offlineSchedule: boolean = false
   scheduleReady: boolean = false
@@ -174,6 +178,7 @@ export class Session implements LocalStore {
   clearCache(module: string = ''): boolean {
     if (module === 'school') {
       this.schoolRevision++
+      this.onForgetSchool()
       this.lessons = []
       this.scheduleReady = false
       this.offlineSchedule = false
@@ -521,6 +526,7 @@ export class Session implements LocalStore {
       return false
     }
     this.publishTasks(next)
+    this.onTaskChange()
     return true
   }
 

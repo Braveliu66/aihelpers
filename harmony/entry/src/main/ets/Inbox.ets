@@ -1,11 +1,13 @@
-import { messageKey } from './ContentKey'
-import { Account } from './Account'
 import { Session, icon } from './Session'
-import { InboxRow, Change, changes, filtered, syncInbox } from './InboxModel'
+import { Account } from './Account'
+import { usage } from './StatsUsage'
+import { InboxRow, Change, changes, filtered, inboxTabs, noticeTarget, messageCategory } from './InboxModel'
+import { refreshInbox, inboxRows, localAction, checkLocal } from './InboxService'
+import { InboxSettings } from './InboxSettings'
 
 function messageTime(created: number): string {
   const date = new Date(created)
-  return new Date(created - date.getTimezoneOffset() * 60000).toISOString().slice(5, 16).replace('T', ' ')
+  return new Date(created - date.getTimezoneOffset()*60000).toISOString().slice(5,16).replace('T',' ')
 }
 
 @Extend(Text)
@@ -17,227 +19,282 @@ function inboxCaption() {
 export struct Inbox {
   @ObjectLink s: Session
   page: string = ''
-  param: string = ''
-  private owner: Account | undefined = undefined
+  private owner?: Account
+  private timer: number = -1
+  private version: number = -1
   @State rows: InboxRow[] = []
   @State busy: boolean = false
-  @State error: string = ''
+  @State problem: string = ''
   @State tab: string = '全部'
   @State unread: boolean = false
-  @State limit: number = 25
   @State detail: string = ''
-  @State sheet: boolean = false
   @State settings: boolean = false
   @State targeting: boolean = false
+  @State ready: boolean = false
+  @State selected: string[] = []
 
-  aboutToAppear(): void {
+  aboutToAppear():void {
     this.owner = this.s.account
     this.settings = this.page !== '消息中心'
-    this.refresh()
+    if (!this.active()) return
+    checkLocal(this.s)
+    this.reload()
+    this.refresh([],true)
+    this.timer = setInterval(() => {
+      if (this.active() && !this.busy && this.version !== this.s.inboxEpoch) this.reload()
+    },1500)
   }
 
-  aboutToDisappear(): void {
+  aboutToDisappear():void {
     this.owner = undefined
-    this.sheet = false
     this.rows = []
+    clearInterval(this.timer)
   }
 
-  private active(): boolean {
-    return !!this.owner && this.owner === this.s.account && this.s.signedIn
+  private active():boolean {
+    return !!this.owner && this.owner === this.s.account && this.s.signedIn && !this.s.demo && this.owner.expiresAt*1000 > Date.now()
   }
 
-  private async refresh(requests: Change[] = [], openKey: string = ''): Promise<void> {
+  private back():boolean {
+    if (this.settings && this.page === '消息中心') this.settings = false
+    else if (this.detail) this.detail = ''
+    else if (this.selected.length) this.selected = []
+    else return false
+    return true
+  }
+
+  private reload():void {
+    try {
+      this.version = this.s.inboxEpoch
+      this.rows = inboxRows(this.s,this.ready)
+      this.selected = this.selected.filter((key:string) => this.rows.some((m:InboxRow) => m.key === key))
+    } catch { this.rows = []; this.problem = '本机消息暂时无法读取' }
+  }
+
+  private async refresh(requests:Change[]=[],full:boolean=false):Promise<void> {
     if (this.busy || !this.active()) return
     this.busy = true
-    this.error = ''
+    this.problem = ''
     const owner = this.owner
-    const current = (): boolean => this.active() && this.owner === owner
     try {
-      const state = await syncInbox(requests,
-        (path: string, method: string, body: string) => this.s.api(path, method, body), current, messageKey)
-      if (!current()) return
-      this.rows = state.rows
-      this.targeting = state.targeting
-      if (openKey) {
-        this.detail = openKey
-        this.sheet = true
-      }
-      if (this.sheet && !this.rows.some((m: InboxRow) => m.key === this.detail)) {
-        this.sheet = false
-        this.s.notify('此消息已删除、撤回或过期')
-      }
+      const target = await refreshInbox(this.s,requests,full)
+      if (!this.active() || this.owner !== owner) return
+      this.targeting = target
+      this.ready = true
     } catch (e) {
-      if (!current()) return
-      this.sheet = false
-      this.rows = []
-      const status = (e as Error).message
-      this.error = status === 'HTTP 401' ? '登录已失效，请重新登录' :
-        status === 'HTTP 403' ? '此账号暂时无法查看消息' :
-          requests.length ? '操作结果尚未确认，请刷新核对。' : '暂时无法读取消息，请稍后重试。'
+      if (!this.active() || this.owner !== owner) return
+      this.ready = false
+      const message = (e as Error).message
+      this.problem = message === 'HTTP 401' ? '登录已失效，请重新登录' :
+        message === 'HTTP 403' ? '此账号暂时无法查看消息' :
+        requests.length ? '操作结果尚未确认，请联网刷新核对。' : '部分消息尚未更新，联网后可重试。'
     } finally {
-      if (current()) this.busy = false
+      if (this.active() && this.owner === owner) {
+        this.busy = false
+        this.reload()
+      }
     }
   }
 
-  private confirmChange(title: string, message: string, rows: InboxRow[], action: string): void {
-    const owner = this.owner
-    this.getUIContext().showAlertDialog({
-      title: title,
-      message: message,
-      primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '确认', action: () => {
-        if (owner === this.owner && this.active()) this.refresh(changes(rows, action))
-      } }
-    })
+  private visible():InboxRow[] {
+    if (!this.active()) return []
+    return filtered(this.rows,this.tab,this.unread).filter((m:InboxRow) =>
+      (this.s.school || (messageCategory(m.type) !== '教务' && !m.id.startsWith('article:') && !m.id.startsWith('conflict:'))) &&
+      !(this.s.gradesHidden && m.type === 'grade'))
   }
 
-  private remove(rows: InboxRow[]): void {
-    this.confirmChange('删除 ' + rows.length + ' 条消息？', '其他设备也会移除这些消息。原始业务内容会保留。', rows, 'delete')
+  private current():InboxRow[] {
+    if (!this.active()) return []
+    return this.rows.filter((m:InboxRow) => m.key === this.detail && !(this.s.gradesHidden && m.type === 'grade') &&
+      (this.s.school || (messageCategory(m.type) !== '教务' && !m.id.startsWith('article:') && !m.id.startsWith('conflict:'))))
+  }
+
+  private toggle(key:string):void {
+    this.selected = this.selected.includes(key) ? this.selected.filter((v:string) => v !== key) : this.selected.concat([key])
+  }
+
+  private openRow(row:InboxRow):void {
+    if (this.selected.length) { this.toggle(row.key); return }
+    this.detail = row.key
+    if (!row.read || row.admin && !row.receipt) this.act([row],'read')
+  }
+
+  private act(rows:InboxRow[],action:string):void {
+    if (this.busy || !this.active() || !rows.length) return
+    const requests = changes(rows,action)
+    if (!localAction(this.s,rows,action)) { this.problem = '本机消息保存失败，请重试'; return }
+    this.selected = []
+    if (action === 'delete') this.detail = ''
+    this.reload()
+    if (requests.length) this.refresh(requests)
+  }
+
+  private remove(rows:InboxRow[]):void {
+    if (!rows.length) return
+    this.getUIContext().showAlertDialog({title:'删除 '+rows.length+' 条消息？',
+      message:'原始内容和个人计划会保留。已同步的消息也会从其他设备移除。',
+      primaryButton:{value:'取消',action:() => {}},
+      secondaryButton:{value:'删除',action:() => this.act(rows,'delete')}})
   }
 
   @Builder
-  chip(label: string, selected: boolean, action: () => void) {
-    Text(label).fontColor(selected ? Color.White : $r('app.color.teal')).fontSize(14)
-      .padding({ left: 13, right: 13, top: 9, bottom: 9 }).borderRadius(20)
-      .backgroundColor(selected ? '#005E70' : $r('app.color.foam')).enabled(!this.busy).onClick(action)
+  action(label:string,run:()=>void) {
+    Text(label).fontSize(14).fontColor($r('app.color.teal')).fontWeight(FontWeight.Medium)
+      .padding(9).constraintSize({minHeight:42}).onClick(run)
   }
 
   @Builder
-  settingsPanel() {
-    Column({ space: 14 }) {
-      Text('按学籍接收定向通知').fontColor($r('app.color.ink')).fontSize(18).fontWeight(FontWeight.Bold)
-      Text('使用已授权的学校、学院、年级和专业匹配通知。关闭后仍可收到全体公告和指定账号通知。').inboxCaption()
-      Text('管理员可查看通知送达和阅读回执时间。').inboxCaption()
-      this.chip(this.targeting ? '已开启 · 点击关闭' : '已关闭 · 点击开启', this.targeting, () => {
-        this.confirmChange(this.targeting ? '关闭定向通知？' : '开启定向通知？',
-          this.targeting ? '停止按已授权的学籍信息匹配通知。' : '允许平台根据已授权的学籍信息匹配通知。',
-          [], this.targeting ? 'targeting-off' : 'targeting-on')
+  chip(label:string,value:boolean,run:()=>void) {
+    Text(label).fontSize(14).fontWeight(value ? FontWeight.Bold : FontWeight.Medium)
+      .fontColor(value ? $r('app.color.teal') : $r('app.color.ink')).borderRadius(12)
+      .padding({left:14,right:14,top:9,bottom:9})
+      .backgroundColor(value ? $r('app.color.foam') : $r('app.color.paper')).onClick(run)
+  }
+
+  @Builder
+  titleBar() {
+    Stack() {
+      Text(this.settings ? '消息通知' : this.detail ? '消息详情' : '消息中心').fontSize(19)
+        .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      Row() {
+        Image($r('app.media.mint_chevron_left')).width(40).height(40).padding(9).borderRadius(20)
+          .backgroundColor($r('app.color.paper')).accessibilityText('返回').onClick(() => { if (!this.back()) this.s.nav.pop() })
+        Blank()
+        if (!this.detail && !this.settings && this.active()) {
+          this.action('刷新',() => { checkLocal(this.s); this.refresh([],true) })
+          Image($r('app.media.mint_settings')).width(40).height(40).padding(9).borderRadius(20)
+            .backgroundColor($r('app.color.paper')).accessibilityText('通知设置').onClick(() => this.settings = true)
+        }
+      }.width('100%')
+    }.width('100%').height(56)
+  }
+
+  @Builder
+  detailView() {
+    Scroll() {
+      Column({space:12}) {
+        if (!this.current().length) {
+          Text('消息已撤回、过期或暂不可用。').inboxCaption().padding(18)
+        }
+        ForEach(this.current(),(m:InboxRow) => {
+          Column({space:12}) {
+            Text(m.label+'  ·  '+messageTime(m.created)).fontColor($r('app.color.teal')).fontSize(13)
+            Text(m.title).fontSize(23).fontWeight(FontWeight.Bold).lineHeight(31).fontColor($r('app.color.ink'))
+            if (m.admin) {
+              Text('管理员可查看本通知的送达和阅读时间。').inboxCaption()
+            }
+            if (m.body.trim()) {
+              Divider().color($r('app.color.rule'))
+              Text(m.body).fontSize(16).lineHeight(27).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+            }
+          }.padding(18).alignItems(HorizontalAlign.Start).width('100%').borderRadius(20).backgroundColor($r('app.color.paper'))
+          if (noticeTarget(m).page) {
+            Button('打开 '+noticeTarget(m).page).width('100%').backgroundColor('#005E70')
+              .onClick(() => { const dest = noticeTarget(m); this.s.open(dest.page,dest.param) })
+          }
+          Row() {
+            this.action(m.favorite ? '取消收藏' : '收藏',() => this.act([m],m.favorite ? 'unfavorite' : 'favorite'))
+            Blank()
+            this.action('删除',() => this.remove([m]))
+          }.enabled(!this.busy).width('100%')
+        })
+      }.alignItems(HorizontalAlign.Start).width('100%')
+    }.width('100%').layoutWeight(1).align(Alignment.Top)
+  }
+
+  @Builder
+  list(items:InboxRow[]) {
+    Scroll() {
+      Row({space:8}) {
+        ForEach(inboxTabs,(t:string) => {
+          this.chip(t,this.tab === t,() => { this.tab = t; this.selected = [] })
+        })
+      }
+    }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+    Scroll() {
+      Row({space:6}) {
+        if (!this.selected.length) {
+          this.chip('只看未读',this.unread,() => this.unread = !this.unread)
+          this.action('全部已读',() => this.act(items.filter((m:InboxRow) => !m.read),'mark'))
+          this.action('清理当前列表',() => this.remove(items))
+        } else {
+          this.action('取消 '+this.selected.length,() => this.selected = [])
+          this.action('全选',() => this.selected = items.map((m:InboxRow) => m.key))
+          this.action('已读',() => this.act(items.filter((m:InboxRow) => this.selected.includes(m.key)),'mark'))
+          this.action('删除',() => this.remove(items.filter((m:InboxRow) => this.selected.includes(m.key))))
+        }
+      }
+    }.enabled(!this.busy).width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+    Text('长按多选。管理员可查看所发通知的送达及首次打开时间。批量标记已读不会发送阅读回执。').inboxCaption()
+    List({space:10}) {
+      if (!items.length && !this.busy) {
+        ListItem() {
+          Column({space:12}) {
+            Image(this.tab === '收藏' ? $r('app.media.mint_star') : icon('消息中心')).width(32).height(32)
+            Text(this.unread ? '当前没有未读消息' : '暂无消息').inboxCaption()
+          }.width('100%').padding(48)
+        }
+      }
+      ForEach(items,(m:InboxRow) => {
+        ListItem() {
+          Column({space:6}) {
+            Row({space:7}) {
+              if (this.selected.includes(m.key)) {
+                Text('✓').fontColor($r('app.color.teal')).accessibilityText('已选择')
+              } else if (!m.read) {
+                Circle().width(8).height(8).fill($r('app.color.teal')).accessibilityText('未读')
+              }
+              Text(m.label).fontColor(m.read ? $r('app.color.muted') : $r('app.color.teal')).fontSize(13).layoutWeight(1)
+              if (m.favorite) {
+                Image($r('app.media.mint_star')).width(16).height(16).accessibilityText('已收藏')
+              }
+              Text(messageTime(m.created)).inboxCaption()
+            }.width('100%')
+            Text(m.title).fontSize(17).fontWeight(m.read ? FontWeight.Medium : FontWeight.Bold).fontColor($r('app.color.ink'))
+            if (m.body.trim()) {
+              Text(m.body).fontColor($r('app.color.muted')).fontSize(14).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+            }
+          }.width('100%').padding(16).borderRadius(18).alignItems(HorizontalAlign.Start)
+            .backgroundColor(this.selected.includes(m.key) ? $r('app.color.foam') : $r('app.color.paper'))
+            .gesture(GestureGroup(GestureMode.Exclusive,LongPressGesture().onAction(() => this.toggle(m.key)),
+              TapGesture().onAction(() => this.openRow(m))))
+        }
       })
-    }.padding(18).width('100%').borderRadius(20).backgroundColor($r('app.color.paper'))
-      .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  meta(item: InboxRow) {
-    Row({ space: 7 }) {
-      if (!item.read) {
-        Circle().width(8).height(8).fill($r('app.color.teal')).accessibilityText('未读')
-      }
-      Text(item.label).fontColor(item.read ? $r('app.color.muted') : $r('app.color.teal')).fontSize(13).layoutWeight(1)
-      if (item.favorite) {
-        Image($r('app.media.mint_star')).width(16).height(16).accessibilityText('已收藏')
-      }
-      Text(messageTime(item.created)).inboxCaption()
-    }.width('100%')
-  }
-
-  @Builder
-  detailPanel() {
-    Scroll() {
-      Column({ space: 18 }) {
-        Text('消息详情').fontColor($r('app.color.ink')).fontSize(18).fontWeight(FontWeight.Bold)
-        if (this.active()) {
-          ForEach(this.rows.filter((m: InboxRow) => m.key === this.detail), (item: InboxRow) => {
-            this.meta(item)
-            Text(item.title).fontColor($r('app.color.ink')).fontSize(23).fontWeight(FontWeight.Bold)
-            if (item.admin) {
-              Text(item.receipt ? '已发送阅读回执' : '发送回执后，管理员可查看送达及阅读时间。').inboxCaption()
-            }
-            Divider().color($r('app.color.rule'))
-            Text(item.body).fontSize(16).lineHeight(27).fontColor($r('app.color.ink'))
-            if (item.admin && !item.receipt) {
-              this.chip(item.read ? '发送阅读回执' : '标为已读并发送回执', true,
-                () => this.refresh(changes([item], 'read')))
-            } else if (!item.read) {
-              this.chip('标为已读', true, () => this.refresh(changes([item], 'read')))
-            }
-            Row({ space: 12 }) {
-              this.chip(item.favorite ? '取消收藏' : '收藏', false,
-                () => this.refresh(changes([item], item.favorite ? 'unfavorite' : 'favorite')))
-              this.chip('删除', false, () => this.remove([item]))
-            }
-          })
-        }
-        if (this.busy) {
-          LoadingProgress().width(28).height(28).color($r('app.color.teal'))
-        }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 22, bottom: 48, left: 22, right: 22 })
-    }.width('100%').align(Alignment.Top)
-  }
-
-  @Builder
-  messageList(list: InboxRow[], pending: InboxRow[]) {
-    Scroll() {
-      Row({ space: 7 }) {
-        this.chip('未读 ' + pending.length, this.unread, () => { this.unread = !this.unread; this.limit = 25 })
-        if (pending.length) {
-          this.chip('全部已读', false, () => {
-            this.confirmChange('标记 ' + pending.length + ' 条未读消息？',
-              '当前筛选下的所有未读消息都会同步为已读，包含未展开的消息。不会发送管理员阅读回执。', pending, 'mark')
-          })
-        }
-        if (list.length) {
-          this.chip('清理当前列表', false, () => this.remove(list))
-        }
-      }
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-    Text('批量标记不发送回执。可在管理员通知详情里选择发送阅读回执。').inboxCaption()
-    if (!list.length) {
-      Column({ space: 10 }) {
-        Image(icon('消息中心')).width(36).height(36)
-        Text(this.unread ? '当前没有未读消息' : '暂无消息').inboxCaption()
-      }.width('100%').padding(32)
-    }
-    ForEach(list.slice(0, this.limit), (item: InboxRow) => {
-      Column({ space: 7 }) {
-        this.meta(item)
-        Text(item.title).fontColor($r('app.color.ink')).fontSize(17)
-          .fontWeight(item.read ? FontWeight.Medium : FontWeight.Bold)
-        if (item.body) {
-          Text(item.body).inboxCaption().maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(16).borderRadius(18)
-        .backgroundColor($r('app.color.paper')).enabled(!this.busy)
-        .onClick(() => this.refresh([], item.key))
-    })
-    if (list.length > this.limit) {
-      this.chip('查看更多', false, () => this.limit += 25)
-    }
+    }.layoutWeight(1).width('100%').enabled(!this.busy)
   }
 
   build() {
-    Column({ space: 12 }) {
-      if (!this.active()) {
-        this.chip('登录后查看', true, () => this.s.open('账号登录'))
-      } else {
-        Row({ space: 8 }) {
-          Text(this.settings ? '通知设置' : this.busy || this.error ? '消息列表' :
-            '未读 ' + this.rows.filter((m: InboxRow) => !m.read).length)
-            .fontColor($r('app.color.ink')).fontSize(18).fontWeight(FontWeight.Bold).layoutWeight(1)
-          this.chip('刷新', false, () => this.refresh())
-          this.chip(this.settings ? '消息列表' : '通知设置', false, () => this.settings = !this.settings)
-        }.width('100%')
-        if (this.busy) {
-          LoadingProgress().width(32).height(32).color($r('app.color.teal'))
-        } else if (this.error) {
-          Text(this.error).inboxCaption()
-        } else if (this.settings) {
-          this.settingsPanel()
+    NavDestination() {
+      Column({space:8}) {
+        this.titleBar()
+        if (!this.active()) {
+          Column({space:18}) {
+            Image(icon('消息中心')).width(68).height(68).padding(19).backgroundColor($r('app.color.foam')).borderRadius(34)
+            Text('登录后使用消息中心和通知设置。').inboxCaption()
+            Button('登录后查看').backgroundColor('#005E70').onClick(() => this.s.open('账号登录'))
+          }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
         } else {
-          Scroll() {
-            Row({ space: 7 }) {
-              ForEach(['全部', '互动', '系统', '收藏'], (name: string) => {
-                this.chip(name, this.tab === name, () => { this.tab = name; this.limit = 25 })
-              })
-            }
-          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-          this.messageList(filtered(this.rows, this.tab, this.unread), filtered(this.rows, this.tab, true))
+          if (this.busy) {
+            Progress({value:0,type:ProgressType.Linear}).width('100%').height(3).style({enableScanEffect:true})
+          }
+          if (this.problem) {
+            Row() {
+              Text(this.problem).inboxCaption().layoutWeight(1)
+              this.action('重试',() => this.refresh([],true))
+            }.width('100%')
+          }
+          if (this.settings) {
+            InboxSettings({s:this.s,ready:this.ready && !this.busy,targeting:this.targeting,
+              target:() => this.refresh(changes([],this.targeting ? 'targeting-off' : 'targeting-on'))})
+          } else if (this.detail) {
+            this.detailView()
+          } else {
+            this.list(this.visible())
+          }
         }
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start)
-      .bindSheet(this.sheet, this.detailPanel(), {
-        backgroundColor: $r('app.color.paper'),
-        onDisappear: () => { this.sheet = false; this.detail = '' }
-      })
+      }.width('100%').height('100%').constraintSize({maxWidth:660}).alignItems(HorizontalAlign.Start)
+        .padding({left:16,right:16,bottom:8})
+    }.onShown(() => usage.page(this.page)).hideTitleBar(true).backgroundColor($r('app.color.canvas'))
+      .onBackPressed(() => this.back())
   }
 }

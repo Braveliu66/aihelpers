@@ -1,3 +1,4 @@
+import { parseLeads } from './InboxRules'
 import { Session } from './Session'
 import { TaskDoc, TaskEvent, taskRepeats, taskToday, copyTask, taskUndo, taskFinish, taskActive, taskChecklist, taskTags } from './TaskData'
 
@@ -15,16 +16,22 @@ export struct TaskEditor {
   @State private choosing: string = ''
   @State private search: string = ''
   @State private preview: boolean = false
+  @State private leads: string = ''
   private epoch: number = 0
 
   aboutToAppear(): void {
     this.d = copyTask(this.initial)
+    this.leads = this.d.alerts?.join(',') ?? ''
     this.epoch = this.s.taskEpoch
   }
 
   private save(): void {
     const item = copyTask(this.d)
     item.title = item.title.trim()
+    if (this.leads.trim()) {
+      item.alerts = parseLeads(this.leads)
+      if (!item.alerts) { this.s.notify('提醒时间请填非负整数，用逗号分隔'); return }
+    }
     if (item.title !== this.initial.title || item.date !== this.initial.date ||
       item.deadline !== this.initial.deadline || item.repeat !== this.initial.repeat) item.legacy = ''
     if (this.s.saveTasks([item],this.epoch)) this.close()
@@ -126,6 +133,13 @@ export struct TaskEditor {
     this.dateField('截止时间',this.d.deadline,true,(v:string) => this.d.deadline = v)
     TextInput({text:this.d.minutes ? String(this.d.minutes) : '',placeholder:'预计耗时（分钟）'})
       .type(InputType.Number).maxLength(5).onChange((v:string) => this.d.minutes = Number(v))
+    TextInput({text:this.leads,placeholder:'提醒 · 提前分钟数，逗号分隔'})
+      .onChange((v:string) => { this.leads = v; this.d.alerts = undefined })
+    Row() {
+      Text(this.leads ? '0 表示到时提醒' : this.d.alerts ? '已关闭提醒' : '默认提前并在截止时提醒').taskLabel().layoutWeight(1)
+      this.action('默认', () => { this.leads = ''; this.d.alerts = undefined })
+      this.action('关闭', () => { this.leads = ''; this.d.alerts = [] })
+    }.width('100%')
     Row() {
       Text('重复').taskLabel().layoutWeight(1)
       Select(taskRepeats.map((v:string): SelectOption => ({value:v}))).value(this.d.repeat || '不重复')

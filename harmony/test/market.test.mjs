@@ -1,11 +1,12 @@
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 
 const source = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/MarketData.ets', import.meta.url), 'utf8'))
 const { MarketFilter, cents, marketPrice, marketTime, marketGroups, marketHeading, readMarket, marketScope, readGoods,
-  marketFavorite, pendingPage, TradeActions, tradeHistory, contactThread } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+  marketMeeting, marketInvitation, marketFavorite, pendingPage, TradeActions, tradeHistory, contactThread } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const id = n => '00000000-0000-0000-0000-' + String(n).padStart(12, '0')
 const now = Date.parse('2026-12-31T16:02:03Z')
 const me = { id: id(1), name: '测试', school: '甲校', label: '本校学生', student: true }
@@ -173,6 +174,7 @@ function channel(row = thread) {
   s.reply = { ok: true, thread: thread.id, id: id(66), at: now }
   s.api = async (path, method, body) => {
     if (path === 'market/inbox') return JSON.stringify({ me, threads: [s.row], relations: [] })
+    if (path === 'market/items?scope=campus') return JSON.stringify({ items: s.stock ?? [book] })
     assert.equal(path, 'market/action')
     assert.equal(method, 'POST')
     s.post.push(JSON.parse(body))
@@ -306,4 +308,163 @@ test('an old item page cannot contact a seller muted elsewhere or a different ac
     await assert.rejects(new TradeActions(s, me.id).send('hi', id(1), undefined, book))
     assert.equal(s.post.length, 0)
   }
+})
+
+test('Beijing meeting picker checks actual calendar days, future minutes and trimmed place', () => {
+  assert.equal(marketMeeting('2027-01-01 00:03', ' 校门 ', now), '2027-01-01 00:03 · 校门')
+  assert.equal(marketMeeting('2028-02-29 23:59', '校门', now), '2028-02-29 23:59 · 校门')
+  for (const when of ['2027-01-01 00:02', '2027-02-29 00:01', '2027-12-29 24:10', 'bad']) {
+    assert.equal(marketMeeting(when, '校门', now), '')
+  }
+  for (const place of [' ', '啊'.repeat(81), 'a\nb']) assert.equal(marketMeeting('2027-01-02 12:00', place, now), '')
+})
+
+test('only latest incoming invitation may be answered while the item is active', async () => {
+  const detail = '2027-01-01 00:03 · 校门'
+  const invitation = { id: thread.lastId, thread: thread.id, text: '面交邀请 · ' + detail, at: now }
+  assert.equal(marketInvitation(thread, invitation, now), detail)
+  for (const change of [{ mine: true }, { id: id(50) }, { thread: id(20) }, { text: '面交邀请 · 假消息' }]) {
+    assert.equal(marketInvitation(thread, { ...invitation, ...change }, now), '')
+  }
+  assert.equal(marketInvitation({ ...thread, ended: 'sold' }, invitation, now), '')
+  const s = channel({ ...thread, lastId: id(21) })
+  await assert.rejects(new TradeActions(s, me.id).send('确认面交 · ' + detail, id(9), thread))
+  s.row = { ...thread, ended: 'sold' }
+  await assert.rejects(new TradeActions(s, me.id).send('面交邀请 · ' + detail, id(9), thread))
+  assert.deepEqual(s.post, [])
+})
+
+test('chat details resolve only the current seller listing, stop on closed contact or account change', async () => {
+  const s = session()
+  const buying = { ...thread, selling: false }
+  const api = s.api
+  s.api = async path => path === 'market/inbox' ? JSON.stringify({ me, threads: [buying] }) : api.call(s, path)
+  const actions = new TradeActions(s, me.id)
+  assert.deepEqual(await actions.item(buying), book)
+  await assert.rejects(actions.item(thread))
+  s.api = async path => {
+    if (path === 'market/inbox') return JSON.stringify({ me, threads: [buying] })
+    s.account = {}
+    return JSON.stringify({ items: [book] })
+  }
+  await assert.rejects(actions.item(buying))
+})
+
+test('report and relationship changes bind exactly one current target to explicit user action', async () => {
+  const s = session()
+  const a = new TradeActions(s, me.id)
+  await a.moderate('reportItem', seller, 'normal', ' 描述问题 ', book)
+  await a.moderate('report', seller, 'normal', ' 骚扰 ', undefined, thread)
+  await a.moderate('mute', seller, 'normal', '', undefined, thread)
+  const posted = s.calls.filter(c => c[1] === 'POST').map(c => JSON.parse(c[2]))
+  assert.deepEqual(posted, [{ op: 'report', item: book.id, reason: '描述问题' },
+    { op: 'report', peer: seller.id, reason: '骚扰' }, { op: 'relation', peer: seller.id, mode: 'mute' }])
+  for (const reason of ['', 'a'.repeat(301)]) await assert.rejects(a.moderate('report', seller, 'normal', reason, book))
+  await assert.rejects(a.moderate('block', me, 'normal', '', book))
+  await assert.rejects(a.moderate('normal', seller, 'mute', ''))
+  await assert.rejects(a.moderate('mute', seller, 'normal', '', { ...book, id: id(98) }))
+  assert.equal(s.calls.filter(c => c[1] === 'POST').length, 3)
+})
+
+test('muted peers can be unmuted only when the fresh directory still matches', async () => {
+  const s = channel()
+  const api = s.api
+  s.api = async (...args) => args[0] === 'market/inbox' ?
+    JSON.stringify({me, threads: [], relations: [{peer: seller, mode: 'mute'}]}) : api(...args)
+  const a = new TradeActions(s, me.id)
+  await assert.rejects(a.moderate('normal', seller, 'block', ''))
+  await a.moderate('normal', seller, 'mute', '')
+  assert.deepEqual(s.post, [{op: 'relation', peer: seller.id, mode: 'normal'}])
+})
+
+test('stale item removal, reservation or seller change blocks a new request before saving a draft', async () => {
+  const s = channel()
+  for (const stock of [[], [{...book, reserved: true}], [{...book, seller: me}]]) {
+    s.stock = stock
+    await assert.rejects(new TradeActions(s, me.id).send('你好', id(1), undefined, book))
+  }
+  assert.deepEqual(s.local, {})
+  assert.deepEqual(s.post, [])
+})
+
+test('restricted chat records stay separate from visible groups and unread counts', async () => {
+  const s = session()
+  const muted = { ...thread, id: id(6), mode: 'mute' }
+  const blocked = { ...thread, id: id(7), blocked: true }
+  s.api = async () => JSON.stringify({ me, threads: [thread, muted, blocked, {...thread, state:'closed'}], relations: [] })
+  const box = await readMarket(s, true)
+  assert.deepEqual(box.threads, [thread])
+  assert.deepEqual(box.restricted, [muted, blocked])
+  assert.deepEqual(marketGroups(box.restricted, 0), [])
+})
+
+test('preview verifies expected market profile before fetching a single message', async () => {
+  const s = session()
+  await assert.rejects(pendingPage(s, thread, '', () => true, seller.id))
+  assert.deepEqual(s.calls.map(c => c[0]), ['market/inbox'])
+})
+
+test('a storage layer accepting a write without retaining its body cannot acknowledge a page', async () => {
+  const s = channel()
+  s.saveLocal = () => true
+  await assert.rejects(new TradeActions(s, me.id).receive(thread, [{ id: id(1), thread: thread.id, text: 'hi', at: now }]))
+  assert.equal(s.post.length, 0)
+})
+
+test('advanced filters use an independent draft and count the price range once', () => {
+  const original = Object.assign(new MarketFilter(), { category: '教材', term: '校门', min: '1', max: '2' })
+  const draft = original.copy()
+  assert.equal(draft.count(), 1)
+  assert.equal(draft.category, '教材')
+  assert.equal(draft.term, '校门')
+  Object.assign(draft, { period: 1, sort: 2, condition: '全新', school: '甲校', max: '0' })
+  assert.equal(draft.count(), 5)
+  assert.equal(draft.valid(), false)
+  assert.equal(original.count(), 1)
+  assert.equal(original.valid(), true)
+})
+
+const composerSource = readFileSync(new URL('../entry/src/main/ets/MarketComposer.ets', import.meta.url), 'utf8')
+const composerMethods = stripTypeScriptTypes('class Composer {\n' + composerSource.slice(
+  composerSource.indexOf('  aboutToAppear()'), composerSource.indexOf('  @Builder')) + '\n}')
+function composer(s) {
+  const Composer = runInNewContext(composerMethods + '\nComposer', {
+    TradeActions, util: { generateRandomUUID: () => id(77) }
+  })
+  const view = Object.assign(new Composer(), {
+    s, me: me.id, row: thread, sent() { this.confirmed = true }, confirmed: false
+  })
+  view.aboutToAppear()
+  return view
+}
+
+test('meeting quick actions never auto-send, preserve unsent input, and post once even on a double tap', async () => {
+  const s = channel()
+  const view = composer(s)
+  view.text = '草稿'
+  assert.deepEqual(s.post, [])
+  const invite = '面交邀请 · 2028-02-29 23:59 · 校门'
+  await Promise.all([view.submit(invite), view.submit(invite)])
+  assert.deepEqual(s.post, [{op: 'send', thread: thread.id, text: invite, clientId: id(77)}])
+  assert.equal(view.text, '草稿')
+  assert.equal(view.confirmed, true)
+  view.aboutToDisappear()
+  await view.submit(invite)
+  assert.equal(s.post.length, 1)
+})
+
+test('a failed meeting quick reply remains an explicit retry, including after reopening', async () => {
+  const s = channel()
+  s.fail = true
+  const view = composer(s)
+  const reply = '这个安排不方便，暂不接受面交邀请。'
+  await view.submit(reply)
+  assert.equal(view.retry, true)
+  view.aboutToDisappear()
+  const restored = composer(s)
+  assert.equal(restored.text, reply)
+  assert.equal(s.post.length, 1)
+  s.fail = false
+  await restored.submit()
+  assert.deepEqual(s.post, [s.post[0], s.post[0]])
 })

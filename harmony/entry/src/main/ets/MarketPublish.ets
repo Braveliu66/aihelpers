@@ -1,4 +1,5 @@
 import { Account } from './Account'
+import { restoreAppearance } from './ProfileData'
 import { Session } from './Session'
 import { pickJpeg } from './BoardPhoto'
 import { MarketItem, MarketThread, marketPrice, marketTime } from './MarketData'
@@ -28,6 +29,7 @@ export struct MarketPublish {
   @State error: string = ''
   @State draft: ListingDraft = new ListingDraft()
   @State name: string = ''
+  @State nickname: string = ''
   @State gender: string = ''
   @State show: boolean = false
   @State expanded: string = ''
@@ -182,6 +184,11 @@ export struct MarketPublish {
   profile() {
     Text('保存后，集市里的其他用户会看到你的昵称。').sellerNote()
     TextInput({ text: this.name, placeholder: '集市昵称' }).maxLength(20).onChange((v: string) => { this.name = v })
+    if (this.nickname) {
+      Button('使用我的昵称').sellerLink().enabled(this.name !== this.nickname)
+        .onClick(() => { this.name = this.nickname })
+      Text('只填入当前草稿，保存资料后才在集市公开。').sellerNote()
+    }
     if (this.gender) {
       Row({ space: 8 }) {
         Text('在集市公开性别 · ' + this.gender).sellerNote().layoutWeight(1)
@@ -289,7 +296,10 @@ export struct MarketPublish {
   build() {
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(['发布闲置', '我的商品', '编辑资料'], (label: string) => {
-        Button(label).sellerLink().margin({ right: 6, bottom: 4 }).onClick(() => this.open(label))
+          Button(label).sellerLink().margin({ right: 6, bottom: 4 }).onClick(() => {
+            if (label === '编辑资料') this.nickname = restoreAppearance(this.s.readLocal('appearance')).nickname
+            this.open(label)
+          })
       })
     }.width('100%').bindSheet(this.sheet, this.contents(), {
       backgroundColor: $r('app.color.paper'), onDisappear: () => this.dismiss()

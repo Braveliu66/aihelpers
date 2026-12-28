@@ -32,6 +32,7 @@ export class TaskDoc {
   course: string = ''
   priority: number = 1
   order: number = 0
+  alerts?: number[]
   minutes: number = 0
   date: string = ''
   deadline: string = ''
