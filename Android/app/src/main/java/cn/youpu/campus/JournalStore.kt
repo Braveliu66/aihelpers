@@ -266,6 +266,9 @@ internal class JournalStore(context: Context, val owner: String) : SQLiteOpenHel
             arrayOf(id,date.toString(),seal(id,title.trim()),origin?.toString(),deadline))
     }
 
+    fun importTeam(id: String, title: String, day: LocalDate) =
+        addFrom("teams:$id",title,day) != null
+
     fun importInvitation(invitation: String, title: String, day: LocalDate): Boolean =
         addFrom(invitationOrigin(invitation), title, day) != null
 

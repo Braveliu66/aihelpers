@@ -37,7 +37,7 @@ internal fun expiresAt(path: String, created: Long): Long {
     }
 }
 
-internal fun memoryOnly(path: String) = path.startsWith("friendship/") ||
+internal fun memoryOnly(path: String) = path.startsWith("teams?") || path.startsWith("friendship/") ||
     path.startsWith("market/inbox") || path.startsWith("notices") || path.startsWith("message-states")
 
 internal data class ContentPage(val tag: String, val body: String, val created: Long = System.currentTimeMillis()) {
@@ -76,6 +76,7 @@ internal fun contentModule(path: String): String? {
     val route = path.substringBefore('?')
     return when {
         route == "market/items" || route == "market/inbox" -> "market"
+        path.startsWith("teams?kind=") -> "teams"
         route == "shares" || route.matches(Regex("shares/[^/]+")) -> "shares"
         route == "experiences" || route == "experiences/me" -> "experiences"
         route.startsWith("campus/") -> "campus"

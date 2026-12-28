@@ -40,9 +40,9 @@ pub fn routes() -> Router<Accounts> {
 }
 
 // A dedicated key is supplied by the operator. Missing keys must never fall back to plaintext.
-struct Vault(LessSafeKey);
+pub(crate) struct Vault(LessSafeKey);
 impl Vault {
-    fn load() -> ResultCode<Self> {
+    pub(crate) fn load() -> ResultCode<Self> {
         let mut key = [0; 32];
         hex::decode_to_slice(std::env::var("YOUPU_TASK_KEY").map_err(|_| DOWN)?, &mut key)
             .map_err(|_| DOWN)?;
@@ -50,7 +50,7 @@ impl Vault {
             UnboundKey::new(&AES_256_GCM, &key).map_err(|_| DOWN)?,
         )))
     }
-    fn seal(&self, context: String, mut data: Vec<u8>) -> ResultCode<Vec<u8>> {
+    pub(crate) fn seal(&self, context: String, mut data: Vec<u8>) -> ResultCode<Vec<u8>> {
         let mut nonce = [0; 12];
         OsRng.fill_bytes(&mut nonce);
         self.0
@@ -63,7 +63,7 @@ impl Vault {
         data.extend_from_slice(&nonce);
         Ok(data)
     }
-    fn open(&self, context: String, mut data: Vec<u8>) -> ResultCode<Vec<u8>> {
+    pub(crate) fn open(&self, context: String, mut data: Vec<u8>) -> ResultCode<Vec<u8>> {
         if data.len() < 28 {
             return Err(DOWN);
         }

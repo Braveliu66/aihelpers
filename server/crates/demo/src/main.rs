@@ -4,6 +4,7 @@ mod browse;
 mod campus;
 mod daily;
 mod experience;
+mod teams;
 mod friendship;
 mod library;
 mod library_web;
@@ -188,6 +189,9 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
         .fetch_one(&mut *tx).await? {
         sqlx::raw_sql(include_str!("../../../migrations/031_tasks.sql")).execute(&mut *tx).await?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('teams.room') IS NOT NULL").fetch_one(&mut *tx).await? {
+        sqlx::raw_sql(include_str!("../../../migrations/033_teams.sql")).execute(&mut *tx).await?;
+    }
     tx.commit().await
 }
 
@@ -207,15 +211,16 @@ fn api_with_market(accounts: auth::Accounts, market: market::Market, paired: boo
         Router::new().route("/api/v1/auth/register", post(auth::register))
     };
     let private = routes.merge(library::routes()).merge(library_web::routes());
-    shared_api(accounts, market, private)
+    shared_api(accounts, market, private, true)
 }
 
 fn shared_api(
     accounts: auth::Accounts,
     market: market::Market,
     routes: Router<auth::Accounts>,
+    enable_teams: bool,
 ) -> Router {
-    routes
+    let routes = routes
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/refresh", post(auth::refresh))
         .route("/api/v1/auth/school-session", post(auth::school_session))
@@ -254,7 +259,14 @@ fn shared_api(
         .merge(tasks::routes())
         .merge(notices::routes())
         .merge(shares::routes())
-        .merge(experience::routes())
+        .merge(experience::routes());
+    // 单独控制学生入口，组队头像沿用组队路由自己的请求大小上限。
+    let routes = if enable_teams {
+        routes.merge(teams::routes())
+    } else {
+        routes
+    };
+    routes
         .with_state(accounts.clone())
         .merge(friendship::routes(market.clone()))
         .merge(market.routes())
@@ -263,11 +275,11 @@ fn shared_api(
         .layer(middleware::from_fn(monitor))
 }
 
-fn student_api(accounts: auth::Accounts, market: market::Market) -> Router {
+fn student_api(accounts: auth::Accounts, market: market::Market, enable_teams: bool) -> Router {
     let routes = Router::new()
         .route("/api/v1/health", get(paired::health))
         .route("/api/v1/auth/register", post(auth::register));
-    let app = shared_api(accounts, market, routes);
+    let app = shared_api(accounts, market, routes, enable_teams);
     Router::new().nest("/student", app)
 }
 
@@ -288,6 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let market = market::Market::start(db.clone()).await?;
         friendship::start(market.clone());
         friendship::worker(db.clone());
+        tokio::spawn(teams::sweep(db.clone()));
         metrics::start(db.clone(), container).await?;
         // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
         tokio::spawn(youpu_school::campus::run(db.clone()));
@@ -301,8 +314,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app = api_with_market(accounts.clone(), market.clone(), true);
         let gateway = paired::Gateway {
             tls: axum_server::tls_rustls::RustlsAcceptor::new(tls),
-            students: paired::students_enabled(container)
-                .then(|| student_api(accounts.clone(), market.clone())),
+            students: paired::students_enabled(container).then(|| {
+                let teams = std::env::var("YOUPU_STUDENT_TEAMS").as_deref() == Ok("1");
+                student_api(accounts.clone(), market.clone(), teams)
+            }),
         };
         let serve = axum_server::bind(addr)
             .acceptor(gateway)

@@ -8,7 +8,7 @@ use std::io::Cursor;
 
 const PHOTO_PREFIX: &str = "data:image/jpeg;base64,";
 
-fn clean_avatar(value: &str) -> Api<String> {
+pub(crate) fn clean_avatar(value: &str) -> Api<String> {
     let encoded = value.strip_prefix(PHOTO_PREFIX).ok_or(INVALID)?;
     let bytes = STANDARD.decode(encoded).map_err(|_| INVALID)?;
     let mut decoder = JpegDecoder::new(Cursor::new(bytes)).map_err(|_| INVALID)?;

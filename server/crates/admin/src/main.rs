@@ -104,21 +104,35 @@ async fn write(
     }
     outcome.map(|r| Json(r).into_response())
 }
+#[tokio::test]
+async fn deployed_admin_includes_team_moderation() {
+    let response = asset(Path("app.js".to_owned()))
+        .await
+        .map_err(|e| e.0)
+        .unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 2_000_000)
+        .await
+        .unwrap();
+    assert!(std::str::from_utf8(&body).unwrap().contains("临时组队"));
+}
+
 async fn asset(Path(file): Path<String>) -> Result<Response> {
-    let (path, kind) = match file.as_str() {
-        "style.css" => ("server/crates/admin/web/style.css", "text/css"),
-        "app.js" => ("server/crates/admin/web/app.js", "text/javascript"),
-        "friendship.js" => ("server/crates/admin/web/friendship.js", "text/javascript"),
-        "notices.js" => ("server/crates/admin/web/notices.js", "text/javascript"),
-        "charts.js" => ("server/crates/admin/web/charts.js", "text/javascript"),
-        "echarts.js" => (
-            ".local/admin-tools/node_modules/echarts/dist/echarts.min.js",
-            "text/javascript",
-        ),
+    // 审核入口和样式与服务端 API 同步发布，不能随启动目录切换。
+    let (content, kind) = match file.as_str() {
+        "style.css" => (include_str!("../web/style.css"), "text/css"),
+        "app.js" => (include_str!("../web/app.js"), "text/javascript"),
+        "friendship.js" => (include_str!("../web/friendship.js"), "text/javascript"),
+        "notices.js" => (include_str!("../web/notices.js"), "text/javascript"),
+        "charts.js" => (include_str!("../web/charts.js"), "text/javascript"),
+        "echarts.js" => {
+            let bytes = tokio::fs::read(".local/admin-tools/node_modules/echarts/dist/echarts.min.js")
+                .await
+                .map_err(|_| UNAVAILABLE)?;
+            return Ok(([(header::CONTENT_TYPE, "text/javascript")], bytes).into_response());
+        }
         _ => return Err(INVALID),
     };
-    let bytes = tokio::fs::read(path).await.map_err(|_| UNAVAILABLE)?;
-    Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response())
+    Ok(([(header::CONTENT_TYPE, kind)], content).into_response())
 }
 fn router(s: App) -> Router {
     Router::new().route("/",get(||async{axum::response::Html(include_str!("../web/index.html"))}))

@@ -30,6 +30,7 @@ pub fn conditional(p: &str) -> bool {
         "market/items"
             | "market/inbox"
             | "shares"
+            | "teams"
             | "experiences"
             | "experiences/me"
             | "notices"

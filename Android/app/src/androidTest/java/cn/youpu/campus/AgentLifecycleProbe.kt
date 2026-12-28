@@ -12,7 +12,11 @@ import java.util.UUID
 
 // 只由测试 APK 启动。模拟器上使用真实 SQLite 和 AndroidKeyStore，不读取或切换当前会话。
 class AgentLifecycleProbe : Instrumentation() {
+    private var teamPreview = false
+    private var teamRole: String? = null
     override fun onCreate(arguments: Bundle?) {
+        teamPreview = arguments?.getString("teams") == "preview"
+        teamRole = arguments?.getString("teams")?.takeIf { it=="captain" || it=="member" }
         super.onCreate(arguments)
         start()
     }
@@ -21,6 +25,8 @@ class AgentLifecycleProbe : Instrumentation() {
         val result = runCatching {
             check(BuildConfig.DEBUG && Build.HARDWARE in setOf("goldfish","ranchu") &&
                 (Build.FINGERPRINT.contains("sdk_gphone") || Build.PRODUCT.startsWith("sdk_")))
+            if (teamPreview) return@runCatching previewTeams()
+            teamRole?.let { return@runCatching verifyTeamDevices(it) }
             isolatedOwner { first ->
                 isolatedOwner { second ->
                     assignments(first,second)
@@ -34,7 +40,7 @@ class AgentLifecycleProbe : Instrumentation() {
         }
         val error = result.exceptionOrNull()
         val line = error?.stackTrace?.firstOrNull { it.fileName == "AgentLifecycleProbe.kt" }?.lineNumber
-        val message = if (error == null) "AGENT_LIFECYCLE_OK claims cancellation revocation isolation partial rollback undo cleanup"
+        val message = if (teamRole!=null && error==null) "TEAM_DEVICE_OK" else if (error == null && teamPreview) "TEAMS_PREVIEW_OK" else if (error == null) "AGENT_LIFECYCLE_OK claims cancellation revocation isolation partial rollback undo cleanup"
             else "AGENT_LIFECYCLE_FAILED ${error.javaClass.simpleName} at line $line"
         finish(if (error == null) Activity.RESULT_OK else Activity.RESULT_CANCELED,
             Bundle().apply { putString(REPORT_KEY_STREAMRESULT,"\n$message\n") })
