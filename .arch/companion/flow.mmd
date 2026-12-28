@@ -1,9 +1,15 @@
 ---
 title: 陪伴与委托 · 从候选建议到触达
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AgentCoordinator.kt Android/app/src/main/java/cn/youpu/campus/AgentWork.kt Android/app/src/main/java/cn/youpu/campus/InterventionPolicy.kt Android/app/src/main/java/cn/youpu/campus/AgentTaskStore.kt Android/app/src/main/java/cn/youpu/campus/PlanFeedbackStore.kt
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AgentCoordinator.kt Android/app/src/main/java/cn/youpu/campus/AgentWork.kt Android/app/src/main/java/cn/youpu/campus/InterventionPolicy.kt Android/app/src/main/java/cn/youpu/campus/AgentTaskStore.kt Android/app/src/main/java/cn/youpu/campus/PlanFeedbackStore.kt harmony/entry/src/main/ets/FollowData.ets
+%% @test Android/app/src/test/java/cn/youpu/campus/AgentWorkTest.kt | pressureDefersBackgroundAndRecoversAtNextDispatch | 资源紧张时延后后台任务
+%% @test harmony/test/follow.test.mjs | home advice only uses opted-in local sources, respects exams, dismissal, expiry and withdrawal | 鸿蒙首页建议只使用已关注的本机记录，过期、忽略或撤权后失效
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
+%% @adr docs/decisions/ADR-0010-智能陪伴与滚动规划.md
+%% @adr docs/decisions/ADR-0012-奶蛙工作台与联合规划.md
 flowchart TD
-    Trigger["用户委托或已开启的主动分析"] --> Task["检查当前身份、任务版本与可用来源"]
+    Home["鸿蒙首页已关注的本机记录"] -->|当前授权和时效有效| Card["本机生成建议，允许查看与忽略，不调用模型"]
+    Trigger["Android 用户委托或已开启的主动分析"] --> Task["检查当前身份、任务版本与可用来源"]
     Task -->|本机可完成| Advice["生成候选建议"]
     Task -->|需要后台模型| Budget{"已单独授权且预算允许？"}
     Budget -->|否| Stop["跳过后台调用"]

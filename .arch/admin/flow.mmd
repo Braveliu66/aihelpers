@@ -2,6 +2,7 @@
 title: 本机管理 · 管理身份与学生身份分开
 ---
 %% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml
+%% @test server/crates/admin/src/event_tests.rs | events_require_admin_session_and_same_origin | 管理审核需要管理会话与同源请求
 flowchart TD
     Local["本机管理页面"] --> Login["独立登录与验证器核验"]
     Login --> Session{"管理会话有效？"}

@@ -2,6 +2,7 @@
 title: 服务端公共缓存的准入与回查
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/browse.rs server/crates/demo/src/events.rs
+%% @test server/crates/demo/src/events_tests.rs | student_and_device_require_auth_even_with_an_etag | 条件请求仍须通过身份检查
 flowchart TD
     A["查询请求"] --> B{"允许共享的栏目与请求？"}
     B -->|否| P["由业务单独核验，含个人活动页"]

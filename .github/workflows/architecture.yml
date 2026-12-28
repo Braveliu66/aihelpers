@@ -1,0 +1,42 @@
+name: Architecture
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  workbench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 校验图源、关联证据与变更范围
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node --test docs/architecture/*.test.mjs
+          if git rev-parse --verify --quiet --end-of-options "$BASE^{commit}" >/dev/null; then
+            node docs/architecture/build.mjs --check --base "$BASE"
+          else
+            node docs/architecture/build.mjs --check
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 本地构建并逐图验证
+        run: |
+          npm install --prefix .local/arch-preview --no-save --ignore-scripts --no-audit --no-fund mermaid@11.17.2
+          python -m pip install playwright==1.50.0
+          python -m playwright install --with-deps chromium
+          node docs/architecture/build.mjs
+          python docs/architecture/smoke.py

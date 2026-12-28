@@ -2,6 +2,7 @@
 title: 业务依赖 · 箭头从使用方指向能力提供方
 ---
 %% 核对依据（仓库根目录） docs/02-系统架构.md server/crates/demo/src/main.rs contracts/openapi/aihelper.yaml contracts/openapi/admin.yaml
+%% @test harmony/test/friendSocial.test.mjs | explicit task import checks confirmation, end, revision, epoch and unique origin including trashed tasks | 鸿蒙交友邀约需确认后才写入本机待办
 flowchart TB
     subgraph personal["个人学习"]
         Planning["目标与规划"] --> Tasks["待办与日程"]
@@ -40,8 +41,11 @@ flowchart TB
     Assistant -->|选择资料| Library
     Home --> Tasks
     Home --> Academic
+    Home -->|已授权的本机建议| Companion
+    Home -->|活动场次| Events
     Events -->|派生场次| Campus
     Friendship -->|核验资格| Access
+    Friendship -->|本人确认导入邀约| Tasks
     Teams --> Access
     Campus --> Browse
     Admin -->|审核投稿| Events

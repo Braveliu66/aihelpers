@@ -2,6 +2,8 @@
 title: 配对资料库 · 权限与同步边界
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/library/pairing.rs server/crates/demo/src/library.rs Android/app/src/main/java/cn/youpu/campus/LibrarySync.kt server/crates/demo/library/library.js
+%% @test server/crates/demo/src/library_tests.rs | library_pairing_exchanges_once_and_never_opens_other_apis | 配对只兑换一次且不能访问其他业务接口
+%% @test server/crates/demo/src/library_tests.rs | library_sync_uses_versions_and_validated_account_scoped_files | 同步核对条目版本和文件所属账号
 sequenceDiagram
     participant A as 手机
     participant P as 个人服务

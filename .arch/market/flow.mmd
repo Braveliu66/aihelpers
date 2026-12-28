@@ -2,11 +2,19 @@
 title: 闲置集市 · 商品与聊天的生命周期
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/market/listings.rs server/crates/demo/src/market/chat.rs server/crates/demo/src/market/inbox.sql Android/app/src/main/java/cn/youpu/campus/MarketClient.kt web/src/TradeMessages.tsx harmony/entry/src/main/ets/MarketInbox.ets
+%% @test server/crates/demo/src/market/tests.rs | cross_school_inbox_uses_the_original_seller_route_even_after_deletion | 商品移除后仍用原卖方学校的消息路由
+%% @test harmony/test/market.test.mjs | meeting quick actions never auto-send, preserve unsent input, and post once even on a double tap | 鸿蒙面交快捷入口不自动发送，双击不重复提交
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
+%% @pattern 消息收妥 | 鸿蒙手动确认本批消息，回读成功后回执，中转件随后清理
+%% @platform Android | 按账号和会话落盘，核验后确认收取
+%% @platform 鸿蒙 | 由本人选择本批收妥，保存核验后再回执
+%% @platform 学生 Web | 在页面前台轮询会话，切回后核对
 flowchart TD
     Publish["卖家发布闲置物品"] --> Offer["核对发布资格并固定卖方学校"]
     Offer --> List["展示商品与可用操作"]
     List --> Contact["买家申请联系"]
     Contact -->|同意联系| Chat["在对应会话发送和收取消息"]
+    Chat -->|鸿蒙预览待收批次| Ack["本人选择收妥，落盘核验后才回执"]
     Chat --> Meet["双方自行约定面交"]
     List -->|卖家操作| Reserve["预留或恢复可售"]
     Reserve --> List

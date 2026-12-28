@@ -5,7 +5,7 @@
 续谈先读流沙停手现场及对应专题，无法读取时说明缺口。再看[当前状态](docs/00-当前项目状态.md)、[研发规范](docs/guides/研发管理规范.md)，按[六步流程](CONTRIBUTING.md)工作。通过[首页](README.md)定位需求、架构、数据库、模块与已接受决策，里程碑查[路线图](docs/04-开发路线图.md)，验收查[测试与验收](docs/05-测试与验收.md)，区分已确认、待讨论、待验证和规划。
 
 - 简单任务直接做。其他任务先按[工作流程](docs/guides/按需协作.md#工作流程)选技能并读 SKILL.md，用户点名的技能直接读取并遵循。
-- 查架构按[业务入口](docs/02-系统架构.md)只读相关主流程和必要的机制图，再查图中列出的源码证据。跨域时补看[业务依赖](.arch/domains.mmd)。按[架构图维护规则](docs/guides/按需协作.md#架构图维护)核对现状和变更。
+- 查架构先运行 `node docs/architecture/build.mjs --context "<业务名或文件>"`，按需读图、源码与测试。未命中时查[业务入口](docs/02-系统架构.md)。交付前运行 `node docs/architecture/build.mjs --check`，按[架构图维护规则](docs/guides/按需协作.md#架构图维护)复核影响与验证缺口。
 - 选方案、分工或开发前必读[工程开发](docs/guides/按需协作.md#工程开发)，逐项记录方案差异、理由和收益，尽早报告更简单的选择。从最新稳定 main 开短分支，遵循主线交付流程。
 - 遵守产品授权、隐私、[校方提示](docs/modules/学校接入/哈尔滨工业大学威海.md)及 [OpenAPI](contracts/openapi/aihelper.yaml)。来源逐栏核实、默认关闭，开发、测试、压测库隔离，禁止对学校压测。工程检查用 verify-aihelper，审查用 review-aihelper。
 - 每轮收尾必读并执行[交付](docs/guides/按需协作.md#交付)。实际开发核对本地归档，讨论查重后更新流沙和下次首问。

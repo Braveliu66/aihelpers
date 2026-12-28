@@ -1,0 +1,77 @@
+# 架构工作台 2.0
+
+[系统架构](../02-系统架构.md)按业务组织正文和图入口。[系统边界](../../.arch/context.mmd)标出访问入口与外部服务，[业务依赖](../../.arch/domains.mmd)的箭头从使用方指向能力提供方。按图核对实现，再从 Git 变更反查遗漏。沿用[六步流程](../../CONTRIBUTING.md)和[架构图维护规则](../guides/按需协作.md#架构图维护)。
+
+## 打开与更新
+
+在 Git 工作树根目录使用 Node.js 22.13 或更新版本。Windows 双击 [open.cmd](open.cmd)。首次需要 npm 联网下载 Mermaid，后续使用本地依赖。其他平台执行以下命令。
+
+```sh
+npm install --prefix .local/arch-preview --no-save --ignore-scripts --no-audit --no-fund mermaid@11.17.2
+node docs/architecture/build.mjs
+```
+
+浏览器打开 `.local/arch-preview/index.html`。保留相对目录结构，页面从本地加载资源和链接，不启动服务。改图、切分支或更新测试结果后重新生成，再刷新页面。生成物不提交。不要把含内部路径或私有图源的页面当公开站点分发。
+
+## 按任务选读
+
+```sh
+node docs/architecture/build.mjs --context 奶蛙记忆
+node docs/architecture/build.mjs --context TaskSync.kt --json
+node docs/architecture/build.mjs --context 奶蛙记忆 --tokens
+node docs/architecture/build.mjs --check
+node docs/architecture/build.mjs --check --base origin/main
+node docs/architecture/build.mjs --base HEAD^ --head HEAD
+```
+
+- 前五条不依赖 Mermaid。优先匹配业务域、图路径、文件名或仓库路径，再按中文主题匹配，最多展示六张相关图。文件未命中时回到业务索引核查。选读结果带直接相邻依赖，`--json` 可取结构化数据。
+- `--tokens` 可选，依赖 Python 和 `tiktoken`，首次获取 `o200k_base` 词表可能需要联网。比较范围为图路径与图源文本。实际对话还包含指令、代码、工具结果等，不能用这个比例推算总费用。
+- 默认比较本地 main（缺失时取 origin/main）与 HEAD 的共同祖先到工作区，含暂存、未暂存及筛选后的未跟踪图源、代码、文档和工作流。干净 main 显示最近一次交付。指定 `--base` 固定起点，再加 `--head` 时只比较两个提交。Windows 命令提示符中给 `"HEAD^"` 加引号。
+- 最后一条生成历史对比页面。**变更范围与图源前后版本**来自指定提交，**目录、反查依据和本地测试**始终来自当前工作树。运行普通构建即可回到默认范围。
+
+## 从查看到决策
+
+| 入口 | 操作与判断 |
+|---|---|
+| 架构图谱 | 按 `/` 搜索，点总图节点进主流程，从详情追到依赖方、机制、源码、契约、ADR 和用例。可拖动、缩放、查看图源和导出 SVG。手机竖屏可逐条读总图连接。 |
+| 变更分析 | 对照前后图和增删行。检查未改图的关联路径及未直接关联的业务文件。新增行的授权、存储、网络请求和跨端同步关键词仅供定位。删除、改序和间接调用仍需看原始差异。 |
+| 验证中心 | 按文件和完整用例名去重。分开记录通过、失败、过期、跳过和无报告。核对用例是否真正覆盖图中约束。 |
+| 多端对照 | 只展示已标注的业务。未核对的端不推断支持程度。 |
+| 共性分析 | 分开列出图中标注与跨域关键词候选。对比授权范围、数据归属、生命周期和失败语义，再决定是否复用。 |
+| 演进沙盘 | 从当前图试改，填写理由、代价和验收条件，比较两图并导出 Markdown 提案。连线数仅供参考。重大架构、授权等关键取舍等负责人确认，日常按六步流程继续。 |
+
+沙盘按图在当前浏览器保存草稿。浏览器禁止本地存储时仅保留在当前页面。重新生成后若基线变化，先核对提示。用「恢复现状」清除单图草稿。提案不回写仓库，确认并实现后再手工更新正式图。放弃方案时保留原图，已交付版本按 Git 历史追溯。
+
+## 维护图源
+
+主流程放在 `.arch/<域>/flow.mmd`，复杂机制放在同域 `impl/`。每张图只在[系统架构](../02-系统架构.md)中链接一次。业务依赖总图的节点 ID 采用首字母大写的域名，使用独立的 `A --> B` 或 `A -->|说明| B`。新增域同时补节点和主流程。系统边界图的定制布局见 [workbench.js](workbench.js)，布局不匹配时使用普通 Mermaid。
+
+保留文件开头的 Mermaid 标题、核对依据和至少一条测试或验证缺口。参见[授权机制](../../.arch/assistant/impl/consent.mmd)。以下注释放在图类型之前，路径相对仓库根目录。
+
+```text
+%% 核对依据（仓库根目录） 源码路径 契约路径
+%% @test 测试路径 | 完整用例名 | 被验证的业务约束
+%% @gap 尚未验证的具体场景
+%% @adr 已接受决策的文档路径
+%% @platform Android | 该端可用范围和限制
+%% @pattern 共性名称 | 本域的适用条件和例外
+```
+
+端名使用 Android、鸿蒙、学生 Web。测试声明按项目现有 Kotlin、Rust 和 Node 测试写法核对。引入其他写法时同时补识别规则及用例。图源注释只作数据，不能提供可执行命令。
+
+## 验证与边界
+
+普通构建不替你跑业务测试。需要更新证据时在可信工作树运行适用命令，再重建页面。
+
+```sh
+./Android/gradlew -p Android --offline :app:testDebugUnitTest
+node docs/architecture/evidence.mjs harmony
+node docs/architecture/evidence.mjs rust
+node --test docs/architecture/*.test.mjs
+node docs/architecture/build.mjs
+python docs/architecture/smoke.py
+```
+
+Windows 用 `Android\gradlew.bat`。Android 读取 Debug 单测 JUnit XML，按输入文件时间保守判断过期。鸿蒙命令只运行 [evidence.mjs](evidence.mjs) 指定的离线测试，记录用例和源码摘要。Rust 命令需要 PowerShell 7、Docker、Cargo 和 Python，调用[隔离检查脚本](../../scripts/verify-campus.ps1)，使用临时测试库和两个测试线程，避免并发注册争用处理名额。按[本地开发](../06-本地开发.md)设置有效的 `YOUPU_CHROMIUM` 可加跑离线浏览器场景。只关联能从 Cargo 输出唯一定位回声明文件的用例，保存源码摘要和结果。报告缺失、损坏、名称不唯一或未接入的用例显示无报告。通过仅表示对应本地用例通过。真机、联调与人工验收另见[验收记录](../05-测试与验收.md)。
+
+浏览器检查需 Python Playwright 和 Chromium，安装命令见[只读权限工作流](../../.github/workflows/architecture.yml)。推送与 PR 触发工具测试、目录和引用检查、逐图解析渲染、下钻及沙盘冒烟测试。结构错误会使检查失败。风险词、相似性、覆盖缺口和未改图提示需要审阅，不自动裁定架构是否正确。仓库是否要求检查通过才可合并，由分支保护设置决定。

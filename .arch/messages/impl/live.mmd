@@ -2,6 +2,8 @@
 title: Android 在线变化与重连
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/MessageSync.kt server/crates/demo/src/friendship/events.rs
+%% @test Android/app/src/test/java/cn/youpu/campus/LiveUpdatesTest.kt | revisionsAreScopedAndReadyReconcilesAll | 变化按主题隔离，重连就绪后补查
+%% @test server/crates/demo/src/friendship/social_tests.rs | live_stream_wakes_on_commit_and_revalidates_session | 在线流在提交后唤醒并复核会话
 sequenceDiagram
     participant A as 当前账号
     participant S as 共享变化流

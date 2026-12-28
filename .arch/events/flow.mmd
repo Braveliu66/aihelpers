@@ -2,6 +2,13 @@
 title: 校园活动 · 来源、场次与个人标记
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/demo/src/organizations.rs Android/app/src/main/java/cn/youpu/campus/OrganizationScreen.kt server/migrations/035_organization.sql server/crates/demo/src/events_visible.sql server/crates/admin/src/events.rs Android/app/src/main/java/cn/youpu/campus/EventBoard.kt harmony/entry/src/main/ets/EventService.ets web/src/CampusCalendar.tsx
+%% @test Android/app/src/test/java/cn/youpu/campus/CampusEventsTest.kt | registrationsUseSessionIdsAndRemoteNeverOverwritesPrivateFields | 按场次同步标记，不覆盖本机私有信息
+%% @test harmony/test/events.test.mjs | opt-in merges independent flags, failed sync never claims success, opt-out stops requests | 鸿蒙仅在授权时同步活动标记
+%% @adr docs/decisions/ADR-0013-校园活动日历.md
+%% @pattern 版本审核 | 组织发布与个人投稿分开，活动改版后重新核对认定依据
+%% @platform Android | 按场次查看、发布与本机推荐
+%% @platform 鸿蒙 | 浏览、发布与管理，首页个性化推荐待接入
+%% @platform 学生 Web | 按场次跟踪活动，使用本机规则推荐
 flowchart TD
     Admin["管理员发邀请码"] --> Claim["我的 · 组织认证，填写独立资料"]
     Claim --> Org["认证组织负责人发布"] --> Published["当前公开版本"]

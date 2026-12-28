@@ -1,0 +1,20 @@
+---
+title: Android 校园问答 · 什么许可可以复用
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantSettings.kt Android/app/src/main/java/cn/youpu/campus/AssistantScreen.kt
+%% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | legacyLocalGrantsNeverEnableExternalSharing | 旧本机许可不自动获得外发权限
+%% @test Android/app/src/test/java/cn/youpu/campus/AssistantAccessTest.kt | hidingAndShowingGradesAgainLeavesOnlyEarlierGradeResultsInvalid | 隐藏后重新显示成绩不恢复先前结果
+%% @gap 新旧许可在换模型和地址后的差异仅核对了实现与界面，缺少直接自动化用例。
+flowchart TD
+    Type["普通聊天需要向模型发送某类资料"] --> Fresh{"访客、独立对话或本次需重问？"}
+    Fresh -->|是| Ask["请求本人确认"]
+    Fresh -->|否| Saved{"还保留该类长期外发许可？"}
+    Saved -->|没有或已撤销| Ask
+    Saved -->|有| Allowed["本次可用，发送前仍核对账号和资料有效性"]
+    Ask -->|拒绝| Stop["停止本次查询"]
+    Ask -->|仅本次| Allowed
+    Ask -->|非访客且非独立对话，选择今后允许| Grant["保存新版类别许可"]
+    Grant --> Allowed
+    Change["更换模型或服务地址"] --> Old["旧版仅限原服务的许可失效"]
+    Change --> New["保留未撤销的新版类别许可"]
+    Remove["手动关闭并保存或移除全部密钥"] --> Drop["撤销相应许可"]

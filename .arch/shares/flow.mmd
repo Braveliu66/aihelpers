@@ -2,6 +2,7 @@
 title: 好物与美食 · 同校发布与互动
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/shares.rs server/crates/demo/src/share_feed.sql Android/app/src/main/java/cn/youpu/campus/ShareBoard.kt Android/app/src/main/java/cn/youpu/campus/ShareImages.kt harmony/entry/src/main/ets/Boards.ets
+%% @test server/crates/demo/src/share_tests.rs | sharing_filters_ownership_and_interactions | 核对筛选、作者操作权与互动
 flowchart TD
     Enter["选择板块或编辑内容"] --> Identity{"本次同校访问是否有效？"}
     Identity -->|否| Stop["拒绝跨范围请求"]

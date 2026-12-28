@@ -2,6 +2,7 @@
 title: 成员变更与历史可见范围
 ---
 %% 核对依据（仓库根目录） server/migrations/033_teams.sql server/crates/demo/src/team_detail.sql server/crates/demo/src/teams.rs
+%% @test server/crates/demo/src/team_tests.rs | teams_lifecycle | 核对组队申请、组内消息与成员资格
 flowchart TD
     A["提交入队申请"] --> B["锁定队伍，核对审批与名额"]
     B -->|通过| C["同一事务记录成员与消息起点"]

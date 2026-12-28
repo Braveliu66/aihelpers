@@ -2,14 +2,19 @@
 title: Android 校园工具 · 读取与外发分开授权
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/CampusToolRegistry.kt
+%% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | refusingPreloadedFactsStopsBeforeRequest | 拒绝预取结果时模型请求为零
+%% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | reviewFreshDataBeforeAnyToolResultIsSent | 新取资料在传给模型前接受复核
+%% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | refusalAndProviderFailureNeverResubmitSensitiveData | 拒绝或调用失败后不重发敏感资料
 flowchart TD
-    A["限定本题资料和模型"] --> B["请求选定模型"]
-    B -->|提出工具请求| C{"工具开放且参数与本机权限有效？"}
-    C -->|否| X["不提供受限结果"]
-    C -->|是| D["只读已有记录，复用本题同条件查询"]
-    D --> E{"本次允许向所选模型外发？"}
+    A["限定本题资料和模型"] --> Preload{"本机已识别并需要预取？"}
+    Preload -->|是| C["核对查询条件、身份与所需类别授权"]
+    Preload -->|否| B["请求选定模型"]
+    B -->|工具补查或兼容回退| C
+    C -->|拒绝| X["停止查询，首轮预取被拒时模型请求为零"]
+    C -->|允许| D["仅读已有记录，复用本题同条件结果"]
+    D --> E{"适用的预览和发送前复核通过？"}
     E -->|否| X
-    E -->|是| F["只回传所需汇总，末轮关闭工具"]
+    E -->|是| F["仅提交所需汇总，末轮关闭工具"]
     F --> B
     B -->|完成| G["展示回答与用量"]
     B -->|断流或超时| H["不自动重发，不保存未完成回合"]

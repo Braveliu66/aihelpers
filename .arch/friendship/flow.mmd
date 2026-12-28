@@ -1,7 +1,14 @@
 ---
 title: 同频交友 · 从自愿报名到双方建立联系
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets
+%% @test harmony/test/friendSocial.test.mjs | explicit task import checks confirmation, end, revision, epoch and unique origin including trashed tasks | 确认邀约后方可导入，过期或重复不得新增
+%% @test harmony/test/friendSocial.test.mjs | lost authorization, a failed task store or account change cannot be reported as successful import | 撤权、写入失败或切号时不得报告导入成功
+%% @test harmony/test/friendSocial.test.mjs | ack only after durable storage, redelivery merges, switched session cannot save or ack | 交友消息落盘后才确认，切号时中止
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
+%% @pattern 消息收妥 | 接收设备持久化后确认，切号中止，改约需另行同意
+%% @platform Android | 按轮次推荐与互选，画像草稿需要授权
+%% @platform 鸿蒙 | 主动确认才导入本机待办，后续改约需手动调整
 flowchart TD
     Join["核对在读资格与本人意愿"] --> Profile["填写资料、问答和偏好"]
     Profile --> Submit["确认资料并报名"]
@@ -11,4 +18,8 @@ flowchart TD
     Round -->|有候选| Pick["双方独立决定"]
     Pick -->|互选成立| Chat["建立关系与会话"]
     Pick -->|未互选或到期| None
+    Chat --> Invite["双方确认邀约，改约需重新同意"]
+    Invite -->|鸿蒙本人另行确认添加| Import["复核当前邀约版本、时效和待办版本"]
+    Import -->|有效且来源未导入| Task["保存本机待办，后续改约需手动调整"]
+    Import -->|过期、已变更或重复| Skip["不新增待办"]
     Chat --> End["可结束关系、拉黑或举报"]

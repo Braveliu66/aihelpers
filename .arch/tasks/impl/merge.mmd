@@ -2,6 +2,7 @@
 title: 待办合并与附件授权
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts server/crates/demo/src/tasks.rs
+%% @test Android/app/src/test/java/cn/youpu/campus/TaskSyncTest.kt | mergePreservesEditsAndConflictsAcrossPages | 跨页合并保留修改和冲突
 flowchart TD
     A["本设备预览并确认同步"] --> B["按账号和版本分页核对变化"]
     B --> C{"稳定标识相同？"}

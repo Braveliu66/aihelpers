@@ -2,13 +2,21 @@
 title: 奶蛙 · 问答、工具与用户动作
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt Android/app/src/main/java/cn/youpu/campus/ModelUsage.kt harmony/entry/src/main/ets/AssistantPanel.ets web/src/Assistant.tsx
+%% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | ordinaryQuestionsAndOptOutDoNotQueryPersonalData | 普通问题与明确拒绝时不查询私人资料
+%% @test Android/app/src/test/java/cn/youpu/campus/AssistantAccessTest.kt | clearingSchoolDataInvalidatesAllAcademicResultsIncludingRoomsAndExams | 清除教务资料后旧结果失效
+%% @adr docs/decisions/ADR-0006-奶蛙本机工具与主动分析.md
+%% @platform Android | 流式问答，按授权使用本机校园工具
+%% @platform 鸿蒙 | 自带模型的单轮文字对话，工具调用待接入
 flowchart TD
     Input["选择对话、资料或联网模式"] --> Context["按当前身份和模式限定上下文"]
     Context --> Local["本机查询或指令"]
     Context --> Model{"已配置服务且允许本次发送？"}
     Model -->|否| Remain["保留草稿与可用的本机功能"]
-    Model -->|是| Call["向选定模型提交本次输入"]
-    Call -->|支持工具且请求补查| Guard["Android 核对工具、参数与资料授权"]
+    Model -->|是| Need{"Android 需先取校园资料？"}
+    Need -->|是| Guard["核对资料授权和查询范围"]
+    Need -->|否| Call["向选定模型提交本次输入"]
+    Call -->|支持工具且请求补查| Guard
+    Guard -->|拒绝| Stop["停止查询，不发送本批资料"]
     Guard -->|获准的必要结果| Call
     Call -->|完成| Reply["显示回答和可用的用量记录"]
     Local --> Reply

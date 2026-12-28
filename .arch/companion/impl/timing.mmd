@@ -2,6 +2,8 @@
 title: 主动干预的时机与复核
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/InterventionPolicy.kt Android/app/src/main/java/cn/youpu/campus/InterventionSignals.kt Android/app/src/main/java/cn/youpu/campus/AgentWork.kt
+%% @test Android/app/src/test/java/cn/youpu/campus/InterventionPolicyTest.kt | recheckOnlyNotifiesForCurrentAuthorizedUnseenEvidence | 复核后仅提醒当前获准且未查看的事实
+%% @test Android/app/src/test/java/cn/youpu/campus/InterventionPolicyTest.kt | partialSignalsAndRiskWithoutATimeLimitStayInApp | 信号不全或缺少时限时仅应用内展示
 flowchart TD
     A["出现变化或计划缺口"] --> B{"来源获准且事实足够可靠？"}
     B -->|否| C["仅应用内提示或不干预"]

@@ -1,15 +1,36 @@
 ---
 title: 首页 · 本机先显示，按栏目核对
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets harmony/entry/src/main/ets/HomeLayout.ets harmony/entry/src/main/ets/HomeSummary.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/Important.ets harmony/entry/src/main/ets/ExamBoardData.ets harmony/entry/src/main/ets/GoalData.ets
+%% @test Android/app/src/test/java/cn/youpu/campus/HomeLayoutTest.kt | editingNeverChangesSavedLayoutUntilSave | 仅保存后更新首页布局
+%% @test harmony/test/academic.test.mjs | a delayed home snapshot cannot overwrite a new account | 鸿蒙首页迟到的快照不能覆盖新账号
+%% @test harmony/test/home.test.mjs | a verified free day uses important then actual advice then even empty tasks, never a bare frog | 鸿蒙全天无课时按优先顺序临时补位
+%% @test harmony/test/home.test.mjs | unknown date and completed classes leave schedule in place | 日期未核实或当天课程已结束时保留课表
+%% @test harmony/test/session.test.mjs | home drafts, widths, empty layouts and shortcuts are isolated by owner and demo never persists | 布局按身份隔离，演示模式不持久化
+%% @test harmony/test/important.test.mjs | home dismissal and undo persist only on success and reject stale keys | 重要事情收起与撤销需核对当前记录并保存成功
+%% @test harmony/test/examBoard.test.mjs | home strips cancelled exams even if a start time is known without changing the full list | 首页排除已取消考试，保留原考试清单
+%% @test harmony/test/goals.test.mjs | home shows only active root goals ordered by nearest end date and counts all child steps | 首页只展示有效的顶层目标，汇总子步骤
+%% @test harmony/test/home.test.mjs | explicit widths beat automatic empty task pairing and day-off replacement never changes saved widths | 手动宽度优先，临时补位不改原卡宽度
+%% @test harmony/test/home.test.mjs | all resize and drop combinations keep the cards unique and round-trip the same aligned rows | 卡片宽度和拖放组合保存后能还原且无重复
+%% @platform Android | 本机布局，长按编辑，完成后保存
+%% @platform 鸿蒙 | 拖到左右两侧配对半幅，上下边缘转横幅，临时补位不改保存宽度
+%% @platform 学生 Web | 本机账号先显示待办，远端核对通过后加载获准栏目
+%% @adr docs/decisions/ADR-0012-奶蛙工作台与联合规划.md
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TD
     Enter["打开首页或回到前台"] --> Scope["识别本机身份与可用范围"]
     Scope --> Layout["读取布局、常用入口和本机待办"]
     Scope --> Verify["核对在线身份与栏目版本"]
     Verify -->|获准| Facts["更新课程、考试、资讯与活动卡片"]
     Verify -->|失效| Hide["隐藏失去权限的内容"]
-    Layout --> Show["按当前账号组合首页"]
+    Layout --> Show["按当前身份和可用资料组合首页"]
+    Layout -->|鸿蒙已核实全天无课| Temp["按重要事情、有效奶蛙建议、待办顺序临时补位"]
+    Temp -->|不改保存的布局| Show
     Facts --> Show
     Hide --> Show
     Show -->|查看或修改| Owner["到所属业务处理并回显结果"]
-    Show -->|编辑首页| Save["仅保存本机布局和偏好"]
+    Show -->|长按编辑| Draft["调整卡片、顺序与宽度"]
+    Draft -->|鸿蒙拖动到两侧或上下边缘| Resize["半幅配对或整行横幅，落单暂时铺满"]
+    Resize --> Draft
+    Draft -->|取消| Show
+    Draft -->|完成| Save["仅保存当前身份的本机布局，演示仅限本次"]

@@ -2,6 +2,8 @@
 title: 经验与求助 · 版本审核与已解决问题的转帖
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/experience.rs server/crates/admin/src/experience.sql Android/app/src/main/java/cn/youpu/campus/ExperienceBoard.kt Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/migrations/016_experience.sql server/migrations/035_organization.sql
+%% @test server/crates/demo/src/experience_tests.rs | temporary_experience_is_account_scoped_and_expires | 临时参与权限受账号和有效期限制
+%% @pattern 版本审核 | 求助转经验需原设备核对讨论快照，讨论变化不直接删除原帖
 flowchart TD
     Enter["核对账号与学校、学院可见范围"] --> Draft["起草经验或求助"]
     Draft -->|个人投稿与求助| Review["提交当前版本审核"]

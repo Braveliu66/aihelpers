@@ -2,6 +2,13 @@
 title: 教务 · 查看已有记录与发起同步
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AcademicPages.kt Android/app/src/main/java/cn/youpu/campus/AcademicStore.kt harmony/entry/src/main/ets/Academic.ets web/src/academic.tsx server/crates/demo/src/school.rs server/crates/school/src/sync.rs
+%% @test Android/app/src/test/java/cn/youpu/campus/AcademicStoreTest.kt | retainedCopyOnlyOpensAfterSameSchoolAccountSignsBackIn | 仅同一教务身份再次登录才能读取保留副本
+%% @test harmony/test/academic.test.mjs | unknown and ambiguous room slots cannot be advertised as available | 鸿蒙空教室不把未知时段当作空闲
+%% @adr docs/decisions/ADR-0004-Rust采集与浏览器控制.md
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
+%% @platform Android | 按栏目同步，已有记录按账号隔离
+%% @platform 鸿蒙 | 教务分项同步，空教室读取校区快照
+%% @platform 学生 Web | 课表和考试读取平台已有记录，不发起采集
 flowchart TD
     Open["进入课表、考试、成绩或学业进度"] --> View["显示获准的本人记录和核实时间"]
     Open --> Query["向平台核对已有记录"]
