@@ -19,7 +19,6 @@ import { Journal } from './Journal'
 import { Inbox } from './Inbox'
 import { Daily } from './Daily'
 import { SignIn } from './SignIn'
-import { Academic } from './Academic'
 import { Campus } from './Campus'
 import { Favorites } from './Favorites'
 import { StudyPanel } from './StudyPanel'
@@ -62,7 +61,6 @@ export struct Detail {
   private topic: Topic = new Topic('')
   private days: string[] = ['一', '二', '三', '四', '五', '六', '日']
   private accounts: string[] = ['账号登录', '账号注册', '教务处登录']
-  private academic: string[] = ['课程表', '查成绩', '考试安排', '空闲教室', '教务个人数据', '学分绩', '成绩排名', '学习进度', '创新学分']
   private tools: string[] = ['演示状态', '设置', '外观与动效', '常用功能', '首页卡片', '账号资料', '通知设置', '隐私与安全']
 
   aboutToAppear(): void {
@@ -606,8 +604,6 @@ export struct Detail {
           FollowPanel({ s: this.s })
         } else if (!this.s.demo && this.page === '数据与同步') {
           CacheSettings({ s: this.s })
-        } else if (!this.s.demo && this.academic.includes(this.page)) {
-          Academic({ s: this.s, page: this.page })
         } else if (!this.s.demo && ['校园资讯', '校招信息', '资讯正文'].includes(this.page)) {
           Campus({ s: this.s, page: this.page, param: this.param })
         } else if (!this.s.demo && ['消息中心', '消息通知', '通知设置'].includes(this.page)) {

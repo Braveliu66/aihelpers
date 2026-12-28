@@ -223,7 +223,7 @@ function details(data: Record<string, Object>, fields: string[]): string {
     .map((k: string) => k.replace('|', ' / ') + '  ' + field(data, k)).join('\n')
 }
 
-function examTime(raw: string, time: string): number {
+export function examTime(raw: string, time: string): number {
   const d = /(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})/.exec(raw)
   if (!d || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) return NaN
   const date = d[1] + '-' + d[2].padStart(2, '0') + '-' + d[3].padStart(2, '0')

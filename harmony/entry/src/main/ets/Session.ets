@@ -149,7 +149,7 @@ export class Session implements LocalStore {
   async prepareSchool(): Promise<void> {
     const owner = this.account
     const revision = this.schoolRevision
-    for (const section of ['exams', 'scores', 'gpa', 'profile', 'progress', 'cet', 'innovation', 'rooms']) {
+    for (const section of ['exams', 'scores', 'gpa', 'profile', 'progress', 'cet', 'innovation', 'rooms', 'jobs']) {
       if (!owner || owner !== this.account || !this.school || revision !== this.schoolRevision) return
       if (this.gradesHidden && ['scores', 'gpa', 'cet'].includes(section)) continue
       const path = 'school/' + section
@@ -208,7 +208,7 @@ export class Session implements LocalStore {
       const reason = (e as Error).message
       if (owner && this.account === owner && reason === 'Network unavailable') this.cache.disconnected()
       if (this.account === owner && owner && (reason === 'HTTP 403' || reason === 'HTTP 404')) {
-        if (school && reason === 'HTTP 403') {
+        if ((school || /^school\/[a-z]+\/refresh$/.test(path)) && reason === 'HTTP 403') {
           this.school = false
           this.clearCache('school')
           this.clearCache()

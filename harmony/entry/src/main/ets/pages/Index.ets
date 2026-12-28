@@ -1,3 +1,4 @@
+import { sections } from '../AcademicData'
 import { loadImportant } from '../Important'
 import { common } from '@kit.AbilityKit'
 import { loadGoals } from '../Goals'
@@ -7,7 +8,7 @@ import { preferences, relationalStore } from '@kit.ArkData'
 import { Home } from '../Home'
 import { Features } from '../Features'
 import { Mine } from '../Mine'
-import { loadToday } from '../Academic'
+import { Academic, loadToday } from '../Academic'
 import { Session, icon } from '../Session'
 import { Detail } from '../Detail'
 
@@ -57,9 +58,15 @@ struct Index {
 
   @Builder
   destination(name: string, param: string) {
-    NavDestination() {
-      Detail({ s: this.s, page: name, param: param })
-    }.title(name === '常用功能' ? '编辑常用功能' : (['教务处登录', '账号登录', '账号注册'].includes(name) && !this.s.demo ? '登录问小懂' : name)).backgroundColor($r('app.color.canvas'))
+    if ((!this.s.demo && !!sections[name]) || (this.s.demo && !this.s.state && ['考试安排', '空闲教室'].includes(name))) {
+      NavDestination() {
+        Academic({ s: this.s, page: name })
+      }.hideTitleBar(true).backgroundColor($r('app.color.canvas'))
+    } else {
+      NavDestination() {
+        Detail({ s: this.s, page: name, param: param })
+      }.title(name === '常用功能' ? '编辑常用功能' : (['教务处登录', '账号登录', '账号注册'].includes(name) && !this.s.demo ? '登录问小懂' : name)).backgroundColor($r('app.color.canvas'))
+    }
   }
 
   @Builder
