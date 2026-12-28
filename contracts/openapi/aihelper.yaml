@@ -778,7 +778,7 @@ paths:
       security: [{session: []}]
       description: |
         SSE 的 data 为单个主题名。握手及监听恢复时发送 ready，客户端按需核对当前版本和交友游标。
-        friendship、market、market_message（非静默新消息）、academic、experience、notices、message-states、tasks 仅唤醒相关账号，daily、campus 为公共数据更新提示。
+        friendship、market、market_message（非静默新消息）、academic、experience、teams、notices、message-states、tasks 仅唤醒相关账号，daily、campus 为公共数据更新提示。
         不含正文、账号、消息标识或凭据。提示可合并，不作为送达或已读回执。空闲每 45 秒发注释心跳。
       responses:
         '200':
@@ -919,6 +919,92 @@ paths:
       responses:
         '200': {description: "提交匹配体验",content: {"application/json":{schema: {$ref: "#/components/schemas/FriendOk"}}}}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/teams:
+    description: 配对端和本机端需有效在读认证。学生测试入口仅在单独启用组队后提供本路径。
+    get:
+      operationId: readTeams
+      security: [{session: []}]
+      description: 有效本校在读身份。默认每页 20 条公开卡片，setup 返回模板、学院与本人资料，mine 返回本人队伍和申请，alerts 返回最近 100 条不含正文的提醒。传 id 读详情和最近 50 条留言或群聊。时间为 Unix 秒。
+      parameters:
+        - {$ref: '#/components/parameters/ContentVersion'}
+        - {in: query, name: id, schema: {type: string, format: uuid}}
+        - {in: query, name: view, schema: {type: string, enum: [setup, mine, alerts, board, chat, members, requests]}}
+        - {in: query, name: q, schema: {type: string}}
+        - {in: query, name: kind, schema: {type: string, enum: [比赛, 课设, 运动, 拼车, '']}}
+        - {in: query, name: sort, schema: {type: string, enum: [new, start, '']}}
+        - {in: query, name: college, schema: {type: string}}
+        - {in: query, name: until, schema: {type: integer, format: int64}}
+        - {in: query, name: full, schema: {type: boolean, default: false}}
+        - {in: query, name: offset, schema: {type: integer, minimum: 0}}
+        - {in: query, name: before, schema: {type: integer, format: int64}}
+        - {in: query, name: after, schema: {type: integer, format: int64}}
+      responses:
+        '304': {$ref: '#/components/responses/ContentUnchanged'}
+        '200':
+          description: 成员才有 posts 和 pin，群聊从本次入队后可见。队长通过 requests 按 offset 查看每页 20 条申请，members 返回队内成员头像。
+          headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  me: {type: string, format: uuid}
+                  expires: {type: integer, format: int64}
+                  items: {type: array, items: {type: object}}
+                  team: {type: object}
+                  more: {type: boolean}
+                  requests: {type: array, items: {type: object}}
+                  posts: {type: array, items: {type: object}}
+                  pin: {type: object}
+                  college: {type: string}
+                  grade: {type: string}
+                  templates: {type: object}
+                  colleges: {type: array, items: {type: string}}
+        '403': {description: 无有效在读身份或已暂停}
+        '404': {description: 队伍不可见或已清理}
+        default: {description: 未登录、请求无效或暂不可用}
+    post:
+      operationId: changeTeam
+      security: [{session: []}]
+      description: 除 create 外传 id。申请、审批及转让等操作的 target 为申请或成员编号。发送文字必须带 nonce，引用带 reply。确认、已读、举报消息使用 seq。学院与年级由服务核对。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [op]
+              properties:
+                op: {type: string, enum: [create, edit, cancelDraft, apply, withdraw, accept, reject, leave, remove, transfer, handover, stop, end, board, chat, pin, confirm, mute, seen, report]}
+                id: {type: string, format: uuid}
+                target: {type: string, format: uuid}
+                nonce: {type: string, format: uuid}
+                reply: {type: integer, format: int64}
+                seq: {type: integer, format: int64}
+                body: {type: string, maxLength: 1200}
+                reason: {type: string, maxLength: 150}
+                role: {type: string}
+                experience: {type: string}
+                consent: {type: boolean}
+                note: {type: string}
+                profile: {type: object, properties: {nickname: {type: string}, avatar: {type: string}}}
+                colleges: {type: array, items: {type: string}}
+                info:
+                  type: object
+                  required: [kind, fields, capacity, deadline, start, end, custom, note]
+                  properties:
+                    kind: {type: string, enum: [比赛, 课设, 运动, 拼车]}
+                    fields: {type: array, items: {type: string}, description: 按模板各组选定一项}
+                    capacity: {type: integer, minimum: 2, maximum: 50}
+                    deadline: {type: integer, format: int64}
+                    start: {type: integer, format: int64}
+                    end: {type: integer, format: int64}
+                    custom: {type: string, maxLength: 60}
+                    note: {type: string, maxLength: 500}
+      responses:
+        '200': {description: 返回队伍 id 和适用的 pending 待审标志}
+        '409': {description: 不符合当前队伍状态或操作资格，刷新后核对}
+        default: {description: 未登录、无权操作、内容无效或暂不可用}
   /api/v1/experiences:
     get:
       operationId: listExperiences

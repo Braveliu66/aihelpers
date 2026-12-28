@@ -4,6 +4,7 @@ mod matching;
 mod moderation;
 mod portrait;
 mod profile;
+pub(crate) use profile::clean_avatar;
 mod rounds;
 mod social;
 #[cfg(test)]

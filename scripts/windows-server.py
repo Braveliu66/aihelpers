@@ -111,6 +111,8 @@ def start_api(data):
             logging.error("Invalid task-key, task sync unavailable")
     if STUDENTS.is_file():
         env["YOUPU_STUDENT_ACCESS"] = "1"
+        if (STATE / "student-teams.enabled").is_file():
+            env["YOUPU_STUDENT_TEAMS"] = "1"
     if (STATE / "cache.enabled").is_file():
         try:
             if command("docker", "inspect", "-f", "{{.State.Running}}", CACHE) != "true":

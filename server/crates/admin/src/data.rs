@@ -137,6 +137,7 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
  "notices"=>return notices::history(db,offset).await,
  "tasks"=>return notices::tasks(db).await,
  "friendship"=>return friendship::read(db,&q,offset).await,
+ "teams"=>sqlx::query_scalar(include_str!("teams.sql")).bind(q.status).bind(offset).fetch_all(db).await?,
  "experiences"=>sqlx::query_scalar(include_str!("experience.sql")).bind(q.status).bind(q.id).bind(offset).fetch_all(db).await?,
  "overview"=>{
     let summary:Value=sqlx::query_scalar("SELECT jsonb_build_object('users',(SELECT count(*) FROM app_account),
@@ -246,6 +247,16 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
         "friendship" => {
             target=friendship::change(&mut tx,v).await?;
             audit(&mut *tx,actor,path,&target,reason,true).await?;
+            tx.commit().await?;
+            return Ok(json!({"ok":true}));
+        }
+        "teams" => {
+            let item=field(v,"id")?;
+            let decision=field(v,"action")?;
+            let ok:bool=sqlx::query_scalar("SELECT teams.moderate($1::text::uuid,$2,$3)")
+                .bind(item).bind(decision).bind(reason).fetch_one(&mut *tx).await?;
+            if !ok { return Err(CONFLICT); }
+            audit(&mut *tx,actor,path,item,decision,true).await?;
             tx.commit().await?;
             return Ok(json!({"ok":true}));
         }

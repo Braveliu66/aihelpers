@@ -14,6 +14,7 @@ const menu=[
  ['notices','通知管理','M3 5h18v14H3z M3 5l9 8 9-8'],
  ['sources','采集管理','M20 10a8 8 0 0 0-14-4l-2 2 M4 3v5h5 M4 14a8 8 0 0 0 14 4l2-2 M20 21v-5h-5','校园数据'],
  ['articles','信息浏览','M4 3h13v17H4z M17 8h4v10q0 2-2 2h-2 M8 8h5 M8 12h5 M8 16h3'],
+ ['teams','临时组队','M3 20v-2a6 6 0 0 1 12 0v2M9 4a4 4 0 1 0 0 8 4 4 0 1 0 0-8M17 7h6M20 4v6','社区管理'],
  ['experiences','经验与求助审核','M4 4h16v16H4z M7 12l3 3 7-7','社区管理'],
  ['friendship','同频交友','M8 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M2 20a6 6 0 0 1 12 0M15 4a4 4 0 0 1 0 8M16 14a6 6 0 0 1 6 6'],
  ['audit','操作日志','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l4 2','系统管理'],
@@ -158,7 +159,12 @@ function listing(){
  const filter=(name,options)=>select(name,options,filters[name])
  let controls='',content=''
  if(page==='notices')return notices.render(items,index)
- if(page==='experiences'){
+ if(page==='teams'){
+    controls=filter('status',{'':'招募待审',reports:'待处理举报'})
+    content=table('操作|招募或举报依据|时间',items.map(x=>[
+      button(x.report?'处理举报':'审核招募','team-review',x.id),
+      '<div class="review-copy"><strong>'+esc(x.title)+'</strong><div>'+esc(x.body)+'</div></div>',stamp(x.created)]))
+ }else if(page==='experiences'){
     controls=filter('status',{'':'待审核',reports:'待处理举报'})
     content=table('处理|标题与内容|类型|范围|提交时间',items.map(x=>[
         button(x.reason?'查看并处理':'查看并审核','moderate',x.id),
@@ -216,7 +222,7 @@ function notifications(list){
 }
 async function load(quiet=false){
  const tick=++generation
- const listPage=['notices','accounts','articles','alerts','audit','experiences','friendship','sources'].includes(page)
+ const listPage=['notices','accounts','articles','alerts','audit','teams','experiences','friendship','sources'].includes(page)
  const resource=monitoring()?'resources?live=true':'resources'
  const history='history?range='+range
  const cached=quiet&&trend?.path===history&&Date.now()<trend.until
@@ -271,7 +277,7 @@ function confirmAction(title,desc,path,body,fields=''){
  })
 }
 function reviewModal(title,body,path,id,report=false){
- const choices=report?{'':'请选择操作',hide:'隐藏被举报内容',dismiss:'驳回举报'}:{'':'请选择操作',approve:'通过审核',return:'退回修改'}
+ const choices=report&&path==='teams'?{'':'请选择操作',hide:'下架队伍',suspend:'暂停被举报人的组队权限',dismiss:'驳回举报'}:report?{'':'请选择操作',hide:'隐藏被举报内容',dismiss:'驳回举报'}:{'':'请选择操作',approve:'通过审核',return:'退回修改'}
  const label=report?'处理说明':path==='friendship'?'操作原因（通过时选填，请勿填写私人内容）':'处理说明（通过时选填，退回时作者可见）'
  modal(title,body+select('action',choices)+input('reason',label,'text','maxlength="150"'),data=>{
     if(!data.action)throw Error('请选择操作')
@@ -284,6 +290,10 @@ function reviewModal(title,body,path,id,report=false){
 const notices=noticeAdmin({esc,btn,button,select,panel,pairs,pill,table,stamp,modal,confirmAction,api,dlg})
 const friendship=friendshipAdmin({reviewModal,esc,btn,button,select,panel,pairs,pill,table,stamp,input,modal,confirmAction,api})
 async function action(a,k){
+ if(a==='team-review'){
+   const row=items.find(x=>x.id===k)
+   return reviewModal(row.title,'<p>'+esc(row.body)+'</p>','teams',k,row.report)
+ }
  if(a.startsWith('notice-'))return notices.action(a.slice(7),k,items)
  if(a.startsWith('friend-'))return friendship.action(a.slice(7),k)
  const id=Number(k),row=items.find(x=>x.id===id),s=sources.find(x=>x.channel===k)

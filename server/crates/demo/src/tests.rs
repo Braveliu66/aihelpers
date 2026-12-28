@@ -27,7 +27,16 @@ async fn paired_router_excludes_registration_and_keeps_mobile_login() {
     let students = super::student_api(
         super::auth::Accounts::new(db.clone(), true),
         super::market::Market::offline(db.clone()),
+        false,
     );
+    let pilot = super::student_api(
+        super::auth::Accounts::new(db.clone(), true),
+        super::market::Market::offline(db.clone()),
+        true,
+    );
+    assert_eq!(check(pilot, "/student/api/v1/teams").await, 401);
+    assert_eq!(check(students.clone(), "/student/api/v1/teams").await, 404);
+    assert_eq!(check(paired.clone(), "/api/v1/teams").await, 401);
     assert_eq!(check(students.clone(), register).await, 404);
     assert_eq!(check(students.clone(), "/student/library/").await, 404);
     assert_eq!(
@@ -315,6 +324,8 @@ async fn login_is_scoped_revocable_and_expires() {
 mod daily_tests;
 #[path = "experience_tests.rs"]
 mod experience_tests;
+#[path = "team_tests.rs"]
+mod team_tests;
 #[path = "share_tests.rs"]
 mod share_tests;
 
@@ -681,6 +692,7 @@ async fn student_registration_and_account_login() {
     let app = super::student_api(
         super::auth::Accounts::new(db.clone(), true),
         super::market::Market::offline(db),
+        false,
     );
     for (path, status) in [("register", 200), ("register", 409), ("login", 200)] {
         let req = Request::post(format!("/student/api/v1/auth/{path}"))

@@ -186,6 +186,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             "闲置集市" -> if (reader == null || model.preview) dialog = name else site = "market"
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
             "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
+            "临时组队" -> if (reader == null || model.preview) dialog = "本校学生专享" else site = "teams"
             "同频交友" -> site = "friendship"
             "每日复盘" -> site = "review"
             "个人知识库", "个人资料库" -> site = "library"
@@ -306,6 +307,10 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                 }
                 AssistantScreen(model, journal, remember { model.assistant(journal) }, start, navigate=::openFunction) { site = "" }
             }
+            return@Box
+        }
+        if (site == "teams" && reader != null && !model.preview) {
+            key(reader) { TeamsScreen(model.getApplication(), reader, live, journal, initialArticle) { initialArticle = null; site = "" } }
             return@Box
         }
         if (site == "friendship") {

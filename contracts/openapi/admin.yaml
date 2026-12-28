@@ -149,6 +149,31 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Result'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/teams:
+    get:
+      summary: 临时组队招募审核和举报队列
+      parameters:
+        - {in: query, name: status, schema: {type: string, enum: [reports, '']}}
+        - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: 核对招募版本或举报编号，记录审核操作
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, action, reason]
+              properties:
+                id: {type: string, format: uuid}
+                action: {type: string, enum: [approve, return, hide, dismiss, suspend]}
+                reason: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/experiences:
     get:
       summary: 主帖待审版本或待处理举报。指定编号时返回对应配图。

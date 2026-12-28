@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 
 private val syncLock = Mutex()
 private val localTopics = setOf("academic","campus","local")
-private val remoteTopics = setOf("notices","message-states","experience")
+private val remoteTopics = setOf("notices","message-states","experience","teams")
 private val allTopics = localTopics + remoteTopics + setOf("market","friendship")
 @Volatile private var remoteFlags:Pair<String,Map<String,JSONObject>> = "" to emptyMap()
 
@@ -189,6 +189,14 @@ internal suspend fun syncMessages(app:Application,owner:String,topics:Set<String
         }
     }
     if ("notices" in topics) safelyMessage(owner) { notices(app,owner,device) }
+    if ("teams" in topics) safelyMessage(owner) {
+        val alerts = try { device.request(owner,"teams?view=alerts").rows("items") }
+            catch (e: ApiError) { if (e.status in setOf(403,404)) emptyList() else throw e }
+        postMessages(app,owner,alerts.map {
+            AppMessage("teams:"+it.getLong("id"),"teams",it.getString("label"),
+                "进入临时组队查看最新状态。","临时组队:"+it.getString("room"))
+        })
+    }
     if ("experience" in topics) safelyMessage(owner) { interactions(app,owner,device) }
     if ("market" in topics) safelyMessage(owner) {
         try {

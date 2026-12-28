@@ -553,3 +553,67 @@ async fn social(db: &PgPool, router: &axum::Router) {
     );
     println!("CHECK account isolation, unlike and item removal ok");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated aihelper_load only"]
+async fn team_load() {
+    let db = super::database(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_load"));
+    super::init(&db).await.unwrap();
+    sqlx::raw_sql("
+ INSERT INTO app_account(username) SELECT 'load-'||n FROM generate_series(1,100) n;
+ INSERT INTO app_session(digest,account_id,expires_at) SELECT sha256(convert_to(lpad(id::text,64,'0'),'UTF8')),id,now()+interval '1 hour' FROM app_account;
+ INSERT INTO school_identity(school,student,profile_id,account_id) SELECT 'hitwh',username,uuidv7(),id FROM app_account;
+ INSERT INTO academic.enrollment_verification(account,subject,checked_at,valid_until,enrolled) SELECT account,subject,now(),now()+interval '1 hour',true FROM academic.verification_subject;
+ INSERT INTO teams.person(account,subject) SELECT account,subject FROM academic.verification_subject;
+ INSERT INTO teams.room(leader,colleges,finish,info)
+ SELECT (SELECT id FROM teams.person LIMIT 1),'{}',2100000000,jsonb_build_object('kind','运动','title','羽毛球','fields',ARRAY['进阶','体育馆'],'capacity',4,'deadline',2099900000+n,'start',2099999999,'note',repeat('测试',50))
+ FROM generate_series(1,10000) n;
+ ANALYZE;").execute(&db).await.unwrap();
+    let app = api(db);
+    let mut jobs = tokio::task::JoinSet::new();
+    let start = Instant::now();
+    for u in 1..=100 {
+        let app = app.clone();
+        jobs.spawn(async move {
+            let mut times = vec![];
+            let mut tag = None;
+            for i in 0..30 {
+                let t = Instant::now();
+                let (code, next, data) = browse(&app, u, "teams", tag.as_deref()).await;
+                times.push(t.elapsed().as_micros());
+                assert_eq!(code, if i == 0 { 200 } else { 304 });
+                if i == 0 {
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&data).unwrap()["items"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        20
+                    );
+                    tag = Some(next);
+                }
+            }
+            times
+        });
+    }
+    let mut first = vec![];
+    let mut times = vec![];
+    while let Some(job) = jobs.join_next().await {
+        let batch = job.unwrap();
+        first.push(batch[0]);
+        times.extend(batch);
+    }
+    times.sort_unstable();
+    first.sort_unstable();
+    println!("first 100 p95={}us", first[95]);
+    println!(
+        "teams 100 concurrent / {} requests {:?} p95={}us p99={}us",
+        times.len(),
+        start.elapsed(),
+        times[2850],
+        times[2970]
+    );
+}

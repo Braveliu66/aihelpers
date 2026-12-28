@@ -1,9 +1,9 @@
 # 本地路由压测，不读取开发库，不运行教务采集器。
-param([switch]$Campus, [switch]$Friendship, [ValidateSet(100, 1000, 10000)][int]$MatchN=1000,
+param([switch]$Teams, [switch]$Campus, [switch]$Friendship, [ValidateSet(100, 1000, 10000)][int]$MatchN=1000,
     [ValidateRange(0,1800)][int]$RefreshSeconds=0, [switch]$Redis)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($Campus -and $Friendship) { throw 'Run one workload at a time.' }
+if ((@($Campus,$Friendship,$Teams) | Where-Object { $_ }).Count -gt 1) { throw 'Run one workload at a time.' }
 Push-Location (Join-Path $PSScriptRoot '..')
 $oldDb = $env:DATABASE_URL
 $oldPassword = $env:POSTGRES_PASSWORD
@@ -38,7 +38,7 @@ try {
     $case = if ($Friendship) {
         $env:YOUPU_MATCH_N = $MatchN
         'friendship::load::weekly'
-    } elseif ($Campus) { 'load::campus_load' } else { 'load::academic_load' }
+    } elseif ($Teams) { 'load::team_load' } elseif ($Campus) { 'load::campus_load' } else { 'load::academic_load' }
     cargo test --locked --manifest-path server/Cargo.toml -p youpu-demo $case -- --ignored --nocapture |
         Where-Object { $_ -notmatch '^GET /api/' }
     docker stats --no-stream --format 'Container memory at finish {{.MemUsage}}' $name

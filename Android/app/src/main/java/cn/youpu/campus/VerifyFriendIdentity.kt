@@ -70,7 +70,7 @@ internal fun VerifyFriendIdentity(model: CampusModel, onRevoked: () -> Unit = {}
                 if (busy || model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(message)
                 if (model.academic) model.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Text("仅本次允许教务服务在 15 分钟内核对学号，保存性别、在读状态、年级和学院用于本校交友核验，最长有效 180 天。可随时在此撤销。")
+                Text("仅本次允许教务服务在 15 分钟内核对学号，保存性别、在读状态、年级和学院用于本校交友核验。核验结果最长有效 180 天。临时组队仅使用在读状态、年级和学院。可随时在此撤销。")
                 Text("报名后匹配对象将看到教务性别和在读认证。性别不可修改，年级与学院由你选择是否展示。")
                 Text(if (model.academic) "使用学号与设备密钥定位已有教务会话。补验不会提交密码、重新登录或同步课表。"
                     else "需已绑定本人教务账号，等待已启用的教务采集服务使用现有会话补验。")
