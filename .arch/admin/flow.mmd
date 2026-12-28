@@ -1,7 +1,7 @@
 ---
 title: 本机管理 · 管理身份与学生身份分开
 ---
-%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs contracts/openapi/admin.yaml
+%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml
 flowchart TD
     Local["本机管理页面"] --> Login["独立登录与验证器核验"]
     Login --> Session{"管理会话有效？"}
@@ -10,6 +10,13 @@ flowchart TD
     Scope --> Accounts["账号、会话与来源控制"]
     Scope --> Review["投稿、组织、举报与公告"]
     Scope --> View["资源、指标与历史告警"]
+    Accounts --> Dedicated["授权专用教务账号与指定有谱收件人"]
+    Dedicated --> News["八栏公开资讯共用浏览器，不发送教务凭据"]
+    Dedicated --> Browser["独立浏览器复用会话，失效时按手机流程登录"]
+    Browser -->|需要验证| Phone["指定账号通过 Android 消息详情完成验证"]
+    Phone --> Identity["核对学号和采集授权"]
+    Browser -->|已登录| Identity
+    Identity -->|核对通过| Rooms["按计划更新威海空教室"]
     Accounts --> Change["核对目标并执行变更"]
     Review --> Change
     Change --> Evidence["核对操作结果与审计记录"]

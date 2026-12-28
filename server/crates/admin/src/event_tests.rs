@@ -25,8 +25,7 @@ async fn events_require_admin_session_and_same_origin() {
         .await,
         Err(Error(Code::UNAUTHORIZED, _))
     ));
-    let request =
-        || Json(json!({"action":"grant","name":"合成组织","account":"1","reason":"测试"}));
+    let request = || Json(json!({"action":"invite","name":"合成组织","reason":"测试"}));
     assert!(matches!(
         write(State(s.clone()), headers.clone(), path(), request()).await,
         Err(Error(Code::FORBIDDEN, _))
@@ -78,12 +77,43 @@ async fn events_moderation_is_version_bound_and_audited() {
     let name = format!("合成社团{student}");
     let grant =
         json!({"action":"grant","name":name,"account":student.to_string(),"reason":"已核实"});
-    assert_eq!(act(&db, grant.clone()).await, Code::OK);
-    assert_eq!(act(&db, grant).await, Code::CONFLICT);
+    assert_ne!(act(&db, grant).await, Code::OK);
+    let invite = json!({"action":"invite","name":name,"reason":"已核实"});
+    let result = change(&db, "test", "events", &invite).await.ok().unwrap();
+    let code = result["code"].as_str().unwrap();
+    assert_eq!(code.len(), 32);
+    assert_eq!(act(&db, invite.clone()).await, Code::CONFLICT);
+    let pending = queue(&db, "invites", "", &name).await;
+    assert!(!json!(pending).to_string().contains(code));
+    let cancel = json!({"action":"cancelInvite","id":pending[0]["id"],"reason":"测试"});
+    assert_eq!(act(&db, cancel.clone()).await, Code::OK);
+    assert_eq!(act(&db, cancel).await, Code::CONFLICT);
+    sqlx::query("INSERT INTO campus.event_org(name,account) VALUES($1,$2)")
+        .bind(&name)
+        .bind(student)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(act(&db, invite).await, Code::CONFLICT);
     let org = queue(&db, "orgs", "", &name).await.remove(0);
     let oid = org["id"].as_str().unwrap();
+    sqlx::query("INSERT INTO experience.member(account) VALUES($1) ON CONFLICT DO NOTHING")
+        .bind(student)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO experience.post(author,school,kind,campus_wide,org) VALUES($1,'hitwh','story',true,$2::text::uuid)")
+        .bind(student).bind(oid).execute(&db).await.unwrap();
     let transfer = json!({"action":"transfer","id":oid,"updated":org["updated"],"account":other.to_string(),"reason":"已交接"});
     assert_eq!(act(&db, transfer).await, Code::OK);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT author FROM experience.post WHERE org=$1::text::uuid")
+            .bind(oid)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        other
+    );
     let mut revoke = json!({"action":"revoke","id":oid,"updated":org["updated"],"reason":"到期"});
     assert_eq!(act(&db, revoke.clone()).await, Code::CONFLICT);
     let org = queue(&db, "orgs", oid, "").await.remove(0);

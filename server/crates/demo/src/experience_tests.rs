@@ -260,3 +260,57 @@ async fn temporary_experience_is_account_scoped_and_expires() {
     call(&db, &path, None, &owner, 403).await;
     call(&db, "experiences", Some(post), &owner, 403).await;
 }
+
+#[tokio::test]
+#[ignore = "isolated database"]
+async fn verified_organization_story_has_a_fixed_publisher() {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::init(&db).await.unwrap();
+    let owner = user(&db, "fixture-organization-owner", true).await;
+    let peer = user(&db, "fixture-organization-peer", true).await;
+    let org:String=sqlx::query_scalar("INSERT INTO campus.event_org(name,account)
+        SELECT '模拟公益社',id FROM app_account WHERE username='fixture-organization-owner' RETURNING id::text")
+        .fetch_one(&db).await.unwrap();
+    let x = "experiences";
+    let mut draft = json!({"op":"submit","kind":"story","orgId":org,"title":"报名指南","body":"经验内容","categories":["其他"]});
+    call(&db, x, Some(draft.clone()), &peer, 403).await;
+    let mut help = draft.clone();
+    help["kind"] = json!("help");
+    call(&db, x, Some(help), &owner, 400).await;
+    let published = call(&db, x, Some(draft.clone()), &owner, 200).await;
+    assert_eq!(published["state"], "published");
+    let path = format!("experiences?id={}", published["id"].as_str().unwrap());
+    let item = call(&db, &path, None, &peer, 200).await;
+    assert_eq!(item["items"][0]["author"], "模拟公益社");
+    assert_eq!(item["items"][0]["orgId"], org);
+    draft["id"] = published["id"].clone();
+    let mut personal = draft.clone();
+    personal.as_object_mut().unwrap().remove("orgId");
+    call(&db, x, Some(personal.clone()), &owner, 409).await;
+    personal.as_object_mut().unwrap().remove("id");
+    let pending = call(&db, x, Some(personal), &owner, 200).await;
+    call(
+        &db,
+        &format!("experiences?id={}", pending["id"].as_str().unwrap()),
+        None,
+        &peer,
+        404,
+    )
+    .await;
+    draft["body"] = json!("组织修订");
+    call(&db, x, Some(draft.clone()), &owner, 200).await;
+    assert_eq!(
+        call(&db, &path, None, &peer, 200).await["items"][0]["body"],
+        "组织修订"
+    );
+    sqlx::query("UPDATE campus.event_org SET active=false WHERE id::text=$1")
+        .bind(&org)
+        .execute(&db)
+        .await
+        .unwrap();
+    call(&db, x, Some(draft), &owner, 403).await;
+    call(&db, &path, None, &peer, 404).await;
+}

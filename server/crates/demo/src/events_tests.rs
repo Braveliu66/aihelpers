@@ -429,3 +429,76 @@ async fn range_overlap_order_and_stable_pages() {
         assert_eq!(result["items"], page["items"]);
     }
 }
+
+#[tokio::test]
+#[ignore = "isolated aihelper_test"]
+async fn organization_invitation_is_single_use_and_controls_avatar() {
+    let db = database().await;
+    let app = crate::api(db.clone());
+    let (ordinary, _) = fixture(&db, false).await;
+    let (first, _) = fixture(&db, true).await;
+    let (second, _) = fixture(&db, true).await;
+    let code = Uuid::new_v4().simple().to_string();
+    sqlx::query("INSERT INTO campus.org_invite(name,digest) VALUES('模拟新社团',$1)")
+        .bind(digest(&code))
+        .execute(&db)
+        .await
+        .unwrap();
+    let path = "/organizations";
+    for key in [&first, &second] {
+        sqlx::query("UPDATE app_session SET school_login=true WHERE digest=$1")
+            .bind(digest(key))
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    call(&app, &ordinary, path, None, 403).await;
+    let check = json!({"op":"check","code":code});
+    assert_eq!(
+        call(&app, &first, path, Some(check.clone()), 200).await["name"],
+        "模拟新社团"
+    );
+    call(&app, &ordinary, path, Some(check.clone()), 403).await;
+    let mut claim = json!({"op":"claim","code":code,"intro":"活动组织","avatar":"invalid"});
+    call(&app, &first, path, Some(claim.clone()), 400).await;
+    let mut bytes = vec![];
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+        .encode_image(&image::RgbImage::new(128, 128))
+        .unwrap();
+    claim["avatar"] = json!(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)));
+    call(&app, &ordinary, path, Some(claim.clone()), 403).await;
+    let result = call(&app, &first, path, Some(claim.clone()), 200).await;
+    call(&app, &second, path, Some(claim), 404).await;
+    call(&app, &first, path, Some(check), 404).await;
+    assert_eq!(
+        call(&app, &first, path, None, 200).await["items"][0]["intro"],
+        "活动组织"
+    );
+    assert!(
+        call(&app, &second, path, None, 200).await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let mut draft = sample();
+    draft["orgId"] = result["id"].clone();
+    draft["avatar"] = json!(jpeg());
+    call(&app, &second, "", Some(draft.clone()), 403).await;
+    let post = call(&app, &first, "", Some(draft), 200).await;
+    assert_eq!(post["state"], "published");
+    let data = call(
+        &app,
+        &second,
+        &format!("?id={}", post["id"].as_str().unwrap()),
+        None,
+        200,
+    )
+    .await;
+    let row = &data["items"][0];
+    assert_eq!(row["orgIntro"], "活动组织");
+    assert_eq!(row["nickname"], "模拟新社团");
+    let same:bool=sqlx::query_scalar("SELECT bytes=decode(split_part(avatar,',',2),'base64') FROM campus.event_photo,campus.event_org o WHERE event_photo.id=$1 AND o.id=$2")
+        .bind(Uuid::parse_str(row["avatar"].as_str().unwrap()).unwrap()).bind(Uuid::parse_str(result["id"].as_str().unwrap()).unwrap())
+        .fetch_one(&db).await.unwrap();
+    assert!(same);
+}

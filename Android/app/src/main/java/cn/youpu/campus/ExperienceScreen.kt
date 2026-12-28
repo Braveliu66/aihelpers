@@ -225,6 +225,21 @@ private fun Picks(options:Map<String,String>,selected:Set<String>,onSelect:(Stri
 }
 
 @Composable
+private fun PostAuthor(post: JSONObject, modifier: Modifier, large: Boolean = false) {
+    val name = post.getString("author")
+    if (post.optString("orgId").isBlank()) {
+        AuthorName(name, modifier, large)
+        return
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OrganizationAvatar(post.optString("orgAvatar"), name, if (large) 36 else 26)
+        Text(name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontWeight = FontWeight.SemiBold)
+        Text("认证组织", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+    }
+}
+
+@Composable
 private fun ExperienceList(b:ExperienceBoard,list: LazyListState) {
     LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)) {
         if (b.items.isEmpty() && (!b.busy || b.previewing)) item { Text(if(b.mine=="local") "本机暂无已转换记录" else "暂无匹配的帖子") }
@@ -237,7 +252,7 @@ private fun ExperienceList(b:ExperienceBoard,list: LazyListState) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val colleges=b.colleges
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AuthorName(p.getString("author"), Modifier.weight(1f))
+                        PostAuthor(p, Modifier.weight(1f))
                         Text(p.time(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(p.strings("colleges").joinToString("、"){ colleges[it]?:"学院" }.ifEmpty{"全校"}, fontSize = 12.sp)
@@ -279,6 +294,13 @@ private fun WriteExperience(b:ExperienceBoard,d:ExperienceDraft) {
         }
     }
     MarketPanel(Modifier.verticalScroll(rememberScrollState())) {
+        if (d.kind == "story") {
+            val orgs = b.me.rows("orgs").associate { it.getString("id") to it.getString("name") }
+            if (d.base == null && orgs.isNotEmpty()) {
+                PublisherChoice(orgs, d.orgId) { d.orgId = it }
+            } else if (d.orgId.isNotBlank()) Text("组织身份 · " + d.base?.optString("author").orEmpty())
+            if (d.orgId.isNotEmpty()) AgentCaption("使用组织名称和头像，直接发布。")
+        }
         if(d.source!=null) Text("经验发布后服务器删除原求助和讨论，完整记录仅保留在本机。请用自己的话补充解决办法。")
         d.base?.optString("reason")?.takeIf{it.isNotBlank()}?.let { Text("退回原因 · $it") }
         OutlinedTextField(d.title,{d.title=it.take(120)},Modifier.fillMaxWidth(),label={Text("标题")},singleLine=true)
@@ -298,7 +320,7 @@ private fun WriteExperience(b:ExperienceBoard,d:ExperienceDraft) {
         }
         if(d.photos.size<9) OutlinedButton({picker.launch("image/*")},enabled=!b.busy){Text("添加配图 · ${d.photos.size}/9")}
         Button({b.submit(d)},Modifier.fillMaxWidth().mintPress(),enabled=!b.busy&&d.topics.isNotEmpty()&&d.title.isNotBlank()&&d.body.isNotBlank()) {
-            Text("提交审核")
+            Text(if (d.orgId.isEmpty()) "提交审核" else "直接发布")
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -324,7 +346,8 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
     LazyColumn(Modifier.weight(1f).clip(marketRound).background(MaterialTheme.colorScheme.surface),
         verticalArrangement=Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(14.dp)) {
         item {
-            AuthorName(p.getString("author"), Modifier.fillMaxWidth(), large = true)
+            PostAuthor(p, Modifier.fillMaxWidth(), large = true)
+            p.optString("orgIntro").takeIf { it.isNotBlank() }?.let { AgentCaption(it) }
             Text(p.getString("title"), Modifier.padding(vertical = 10.dp), fontSize = 22.sp, lineHeight = 30.sp,
                 fontWeight = FontWeight.Bold)
             Text(p.time(), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

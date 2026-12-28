@@ -33,12 +33,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun EventFeature(board: EventBoard,choice: EventChoice,open: ()->Unit) {
+internal fun EventFeature(board: EventBoard,choice: EventChoice,pick: EventPick?,open: ()->Unit) {
     val night = isSystemInDarkTheme()
     val ink = if (night) Color(0xFFEAFAFF) else Color(0xFF113F4B)
     val backdrop = if (night) listOf(Color(0xFF153A47),Color(0xFF255B65)) else listOf(Color(0xFFDBF7F0),Color(0xFFABE3E9))
     Box(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(25.dp)).background(Brush.linearGradient(backdrop))
-        .clickable(onClick=open).mintEnter(choice.key)) {
+        .clickable(onClick=open).mintEnter(choice.key to pick)) {
         Canvas(Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
@@ -67,13 +67,13 @@ internal fun EventFeature(board: EventBoard,choice: EventChoice,open: ()->Unit) 
         Column(Modifier.fillMaxWidth(.78f).padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                 Glyph(Art.mint_sparkles,tint=ink,size=17)
-                Text("为你推荐  /  ${choice.event.kind}",fontSize=13.sp,fontWeight=FontWeight.Bold,color=ink)
+                Text((if (pick==null) "为你推荐" else "奶蛙推荐")+"  /  "+choice.event.kind,fontSize=13.sp,fontWeight=FontWeight.Bold,color=ink)
             }
             Text(choice.event.title,fontSize=23.sp,lineHeight=31.sp,fontWeight=FontWeight.Bold,color=ink,maxLines=2,overflow=TextOverflow.Ellipsis)
             Text(choice.session.start.format(eventStamp),color=ink,fontWeight=FontWeight.SemiBold)
             if (choice.session.end==null) Text("结束时间待核对",color=ink,style=MaterialTheme.typography.bodySmall)
-            Text(choice.reason.takeUnless { it==choice.event.kind } ?: choice.session.place.ifBlank { "地点待定" },
-                color=ink,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(pick?.reason ?: choice.reason.takeUnless { it==choice.event.kind } ?: choice.session.place.ifBlank { "地点待定" },
+                color=ink,style=MaterialTheme.typography.bodySmall)
             if (choice.event.benefits.isNotEmpty()) Text(choice.event.benefits.first().name+" · "+choice.event.evidence,
                 color=ink,style=MaterialTheme.typography.bodySmall)
             EventAuthor(board,choice.event)

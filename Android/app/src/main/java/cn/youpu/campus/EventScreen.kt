@@ -52,16 +52,18 @@ internal fun EventOptions(items: List<String>,selected: String,change: (String)-
 }
 
 @Composable
-internal fun EventHome(item: EventChoice,guest: Boolean,open: ()->Unit) {
+internal fun EventHome(item: EventChoice,guest: Boolean,pick: EventPick?,open: ()->Unit) {
     val c = MaterialTheme.colorScheme
     Row(Modifier.padding(top=6.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp))
         .background(c.primaryContainer).mintPress().clickable(onClick=open).padding(12.dp),
         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
         Glyph(Art.mint_calendar_days)
         Column(Modifier.weight(1f)) {
-            Text((if (guest) "活动预览" else "活动推荐")+" · "+item.session.start.format(eventStamp),
+            Text((if (guest) "活动预览" else if (pick!=null) "奶蛙推荐" else "活动推荐")+" · "+item.session.start.format(eventStamp),
                 color=c.primary,style=MaterialTheme.typography.bodySmall)
             Text(item.event.title,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis,color=c.onPrimaryContainer)
+            if (pick!=null) Text(pick.reason,style=MaterialTheme.typography.bodySmall,color=c.onPrimaryContainer,
+                maxLines=2,overflow=TextOverflow.Ellipsis)
         }
         Glyph(Art.mint_chevron_right,size=15)
     }
@@ -160,7 +162,9 @@ internal fun EventScreen(board: EventBoard,initialId: String?,close: ()->Unit,op
             2 -> if (board.publications) visible.distinctBy { it.event.id } else visible.sortedBy { it.session.start }
             else -> visible.distinctBy { it.event.id }
         }
-        val feature = if (index==0) rows.firstOrNull()?.takeIf { it.primary } else null
+        val pick = if (index==0) board.recommendation?.takeIf { it.choice in rows } else null
+        val feature = pick?.choice ?: if (index==0) rows.firstOrNull()?.takeIf { it.primary } else null
+        LaunchedEffect(pick) { if (pick!=null) list.scrollToItem(0) }
         Column(frame) {
             Row(Modifier.fillMaxWidth().padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
                 MintIcon(Art.mint_chevron_left,"返回") { back() }
@@ -218,7 +222,12 @@ internal fun EventScreen(board: EventBoard,initialId: String?,close: ()->Unit,op
                 if (index==1) item { EventCalendar(board,visible,week) { week=!week } }
                 if (index==2) item { EventOptions(mine,mine[board.mine]) { board.mine=mine.indexOf(it) } }
                 if (feature!=null) item {
-                    EventFeature(board,feature) { board.selection=feature.key }
+                    EventFeature(board,feature,pick) { board.selection=feature.key }
+                    if (pick!=null) Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text(if (pick.checked) "AI 建议 · 认定以校方为准" else "AI 建议 · 请自行核对时间和认定",
+                            Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                        TextButton({ board.usePick(null) }) { Text("恢复本地排序") }
+                    }
                 }
                 item {
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -228,7 +237,7 @@ internal fun EventScreen(board: EventBoard,initialId: String?,close: ()->Unit,op
                             else -> "近期活动"
                         }+"  ${rows.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                         if (index==0 && !board.guest && rows.any { it.closed==null && !it.mark.registered && !it.mark.attended })
-                            TextButton({ comparison=true }) { Glyph(Art.mint_sparkles,size=16); Text(" 奶蛙对比") }
+                            TextButton({ comparison=true }) { Glyph(Art.mint_sparkles,size=16); Text(if (pick==null) " 奶蛙推荐" else " 重新推荐") }
                         if (!board.guest) TextButton({ board.retry++ },enabled=!board.loading) { Text("刷新") }
                     }
                     if (index==0) EventCaption(if (board.prefs.goals.isEmpty()) "未来 30 天 · 兴趣和时间可在右上角设置"
@@ -248,8 +257,13 @@ internal fun EventScreen(board: EventBoard,initialId: String?,close: ()->Unit,op
                         EventCaption(if (index==2) "关注、报名和参加情况由你标记。已失去权限的场次不会显示。" else "试试更换日期或调整筛选。")
                     }
                 }
-                items(if (feature!=null) rows.drop(1) else rows,key={ "${it.event.id}/${it.session.id}" }) { item ->
+                items(if (feature!=null) rows.filterNot { it.key==feature.key } else rows,key={ "${it.event.id}/${it.session.id}" }) { item ->
                     EventCard(board,item) { board.selection=item.key }
+                }
+                if (BuildConfig.DEBUG && index==0 && !board.guest && board.page!=null && !board.loading) item {
+                    TextButton(board::toggleExamples,Modifier.fillMaxWidth()) {
+                        Text(if (board.showingExamples) "移除本机测试活动" else "添加三场测试活动")
+                    }
                 }
             }
         }

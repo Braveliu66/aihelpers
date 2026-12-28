@@ -691,6 +691,7 @@ paths:
                         title: {type: string}
                         body: {type: string}
                         created: {type: integer, format: int64, description: Unix 毫秒}
+                        collector: {type: boolean, description: 此通知可进入专用账号验证}
                         delivered: {type: boolean}
                         read: {type: boolean}
                         deleted: {type: boolean}
@@ -707,6 +708,37 @@ paths:
                         body: {type: string}
                         created: {type: integer, format: int64, description: Unix 毫秒}
         '401': {description: 会话失效}
+  /api/v1/notices/collector:
+    post:
+      summary: 指定收件人查询或完成当前教务验证步骤
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [notice]
+              properties:
+                notice: {type: string, format: uuid}
+                step: {type: string, format: uuid, description: 提交时必填，一次有效}
+                answer: {type: string, pattern: '^(app|sms|send|[0-9]{6})$', writeOnly: true}
+      responses:
+        '200':
+          description: 仅当前收件人可见，过期或不可见返回 closed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, enum: [choose, selected, code, retry, waiting, closed]}
+                  step: {type: string, format: uuid}
+                  hint: {type: string, nullable: true, description: 校方显示名或掩码，仅当次展示}
+        '400': {description: 参数不完整}
+        '401': {description: 需要登录}
+        '409': {description: 验证步骤已变或输入无效}
+        '503': {description: 验证服务暂不可用}
   /api/v1/notices/state:
     post:
       operationId: setNoticeState
@@ -1040,7 +1072,7 @@ paths:
     post:
       operationId: changeExperience
       security: [{session: []}]
-      description: submit 提交标题、正文、分类、学院与配图，编辑带 id。转帖带 source、原帖 version、revision 及本地 device。confirm 带经验 id、source、device 和最新已落盘的 revision。solve 用 enabled 标记或撤销解决，可传被采纳的 reply。read 的 id 为消息编号。setting 的 kind 为 college、answers、replies 或 accepted。
+      description: submit 提交标题、正文、分类、学院与配图，编辑带 id。经验可指定当前负责的有效组织 orgId 直接发布。个人经验与求助仍送审。编辑不可切换身份。转帖带 source、原帖 version、revision 及本地 device。confirm 带经验 id、source、device 和最新已落盘的 revision。solve 用 enabled 标记或撤销解决，可传被采纳的 reply。read 的 id 为消息编号。setting 的 kind 为 college、answers、replies 或 accepted。
       requestBody:
         required: true
         content:
@@ -1054,6 +1086,7 @@ paths:
                 id: {type: string, format: uuid}
                 reply: {type: string, format: uuid}
                 source: {type: string, format: uuid}
+                orgId: {type: string, format: uuid}
                 version: {type: string, format: uuid}
                 device: {type: string, format: uuid}
                 revision: {type: integer, format: int64}
@@ -1073,6 +1106,7 @@ paths:
                 type: object
                 properties:
                   id: {type: string, format: uuid}
+                  state: {type: string, enum: [pending, published]}
                   version: {type: string, format: uuid}
                   prompt: {type: boolean}
                   finished: {type: boolean}
@@ -1097,6 +1131,7 @@ paths:
               schema:
                 type: object
                 properties:
+                  orgs: {type: array, items: {type: object, required: [id, name]}}
                   alias: {type: string}
                   college: {type: string, nullable: true, format: uuid}
                   useCollege: {type: boolean}
@@ -1528,6 +1563,60 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/FavoriteChanged'}
         '401': {description: 需要有谱会话}
+  /api/v1/campus/events/organizations:
+    get:
+      summary: 教务直登账号查看所负责的有效组织
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 组织资料独立于个人资料
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string, format: uuid}
+                        name: {type: string}
+                        avatar: {type: string}
+                        intro: {type: string}
+        '401': {description: 请登录}
+        '403': {description: 仅限教务直登}
+    post:
+      summary: 核对组织邀请或提交认证资料
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [op, code]
+              properties:
+                op: {type: string, enum: [check, claim]}
+                code: {type: string, pattern: '^[a-fA-F0-9]{32}$', writeOnly: true}
+                avatar: {type: string, maxLength: 32768, description: claim 提供 128 像素正方形 JPEG 数据 URL 或空串}
+                intro: {type: string, maxLength: 240, description: claim 提供简介或空串}
+      responses:
+        '200':
+          description: check 仅核对管理员限定的组织名称。claim 一次性领取并返回组织编号
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string}
+                  id: {type: string, format: uuid}
+        '400': {description: 格式错误}
+        '401': {description: 请登录}
+        '403': {description: 仅限教务直登}
+        '404': {description: 邀请不存在、过期、已撤销或已领取}
+        '409': {description: 名称或账号状态冲突}
   /api/v1/campus/events:
     get:
       summary: 查看校区活动及本人最新投稿
@@ -2468,11 +2557,15 @@ components:
     FriendOk: {type: "object",required: ["ok"],properties: {ok: {type: "boolean"}}}
     Experience:
       type: object
+      description: 组织帖子以组织名署名，撤销认证后暂停展示
       required: [id, version, revision, kind, title, body, state, categories, colleges, photos, author, owned, created, updated, solved]
       properties:
         id: {type: string, format: uuid}
         version: {type: string, format: uuid}
         revision: {type: integer, format: int64}
+        orgId: {type: string}
+        orgAvatar: {type: string}
+        orgIntro: {type: string}
         kind: {type: string, enum: [story, help]}
         title: {type: string}
         body: {type: string}
@@ -2720,6 +2813,7 @@ components:
             version: {type: integer}
             state: {type: string, enum: [published, pending, rejected, cancelled]}
             source: {type: string, enum: [school, org, student]}
+            orgIntro: {type: string}
             owned: {type: boolean}
             verified: {type: boolean}
             creditVerified: {type: boolean}

@@ -12,16 +12,16 @@ paths:
     get:
       summary: 按版本查看活动、举报或组织授权，详情才加载图片
       parameters:
-        - {in: query, name: kind, schema: {type: string, enum: [pending, published, reports, orgs], default: pending}}
+        - {in: query, name: kind, schema: {type: string, enum: [pending, published, reports, orgs, invites], default: pending}}
         - {in: query, name: page, schema: {type: integer, minimum: 1}}
         - {in: query, name: q, schema: {type: string}}
         - {in: query, name: id, schema: {type: string, format: uuid}}
       responses:
-        '200': {description: items 为活动版本、举报或组织。组织包含 id、name、account、active、updated。详情含 data 和可用的 JPEG 图片 photos。}
+        '200': {description: items 为活动版本、举报或组织。组织包含 id、name、account、active、intro、updated。invites 只返回待领取的邀请编号、名称和到期时间，不回显邀请码。详情含 data 和可用的 JPEG 图片 photos。}
         default: {$ref: '#/components/responses/Error'}
     post:
       summary: 审核活动及学分依据、处理举报或管理认证负责人
-      description: grant 使用名称与账号，transfer 和 revoke 核对组织 id 和 updated。审核及下架按 id 和 version 执行，resolve 按举报 id 和版本执行。所有操作记录原因。
+      description: invite 指定组织名称，生成一次性邀请码，cancelInvite 按邀请 id 撤销。transfer 和 revoke 核对组织 id 和 updated。审核及下架按 id 和 version 执行，resolve 按举报 id 和版本执行。所有操作记录原因。
       requestBody:
         required: true
         content:
@@ -30,7 +30,7 @@ paths:
               type: object
               required: [action, reason]
               properties:
-                action: {type: string, enum: [grant, transfer, revoke, approve, return, verify, unverify, hide, resolve]}
+                action: {type: string, enum: [invite, cancelInvite, transfer, revoke, approve, return, verify, unverify, hide, resolve]}
                 reason: {type: string, maxLength: 150}
                 id: {type: string, format: uuid}
                 version: {type: integer}
@@ -39,7 +39,15 @@ paths:
                 account: {type: string}
                 updated: {type: string}
       responses:
-        '200': {description: 处理成功}
+        '200':
+          description: 只有发放邀请时返回一次 code，7 天有效
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  code: {type: string, pattern: '^[a-f0-9]{32}$', readOnly: true}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/tasks:
     get:
@@ -113,25 +121,35 @@ paths:
                         checked_at: {type: string, format: date-time, nullable: true}
                         last_error: {type: string, nullable: true}
                         running: {type: boolean}
+                        sections:
+                          type: array
+                          description: 专用浏览器负责的范围，实际访问仍需逐栏许可
+                          items: {type: string, enum: [rooms, notice, lecture, abroad, disclosure, job, internship, startup, fair]}
+                        automatic: {type: boolean, description: 已授权自动续登}
+                        waiting: {type: boolean, description: 等待指定有谱账号完成验证}
         '401': {description: 需要管理端会话}
   /api/v1/admin/collectors/{action}:
     post:
       summary: 添加、发起校方验证、启停或移除公共采集账号
       parameters:
-        - {in: path, name: action, required: true, schema: {type: string, enum: [add, verify, enable, disable, remove]}}
+        - {in: path, name: action, required: true, schema: {type: string, enum: [add, configure, verify, enable, disable, remove]}}
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              description: 添加时提供别名、学校、校区和公共栏目。其他操作指定 id。核验由持有人在校方独立窗口完成。
+              description: 添加时提供别名、学校、校区和兼容标识 rooms。启用后该浏览器还负责八栏获准的公开来源。其他操作指定 id。configure 仅允许待核验或已停用账号，须提供 student、password、recipient 和 authorized=true，启动核验。旧账号仍允许独立窗口核验。
               required: [reason]
               oneOf:
                 - required: [alias, school, campus, section]
                 - required: [id]
               properties:
                 id: {type: integer, format: int64}
+                student: {type: string, pattern: '^[0-9]{4,32}$', writeOnly: true}
+                password: {type: string, format: password, writeOnly: true, maxLength: 512}
+                recipient: {type: string, pattern: '^[1-9][0-9]*$', description: 指定管理员有谱账号编号}
+                authorized: {type: boolean, enum: [true]}
                 alias: {type: string, pattern: '^[a-zA-Z][a-zA-Z0-9_-]{0,39}$'}
                 school: {type: string, enum: [hitwh]}
                 campus: {type: string, enum: [威海]}

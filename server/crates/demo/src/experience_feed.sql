@@ -1,11 +1,12 @@
 WITH posts AS (
- SELECT p.*,v.id version,v.title,v.body,v.state,v.reason,v.created edited,m.alias,
+ SELECT p.*,v.id version,v.title,v.body,v.state,v.reason,v.created edited,coalesce(o.name,m.alias) alias,o.avatar org_avatar,o.intro org_intro,
   p.author=$1 owned,p.manual OR p.accepted IS NOT NULL solved,
   ARRAY(SELECT category FROM post_category WHERE version=v.id ORDER BY category) categories,
   ARRAY(SELECT college FROM post_college WHERE post=p.id ORDER BY college) colleges,
   r.*
  FROM post p
  JOIN member m ON m.account=p.author
+ LEFT JOIN campus.event_org o ON o.id=p.org
  JOIN post_version v ON v.post=p.id AND
   CASE WHEN $4 IN ('posts','draft') THEN p.author=$1 AND v.state<>'old'
     AND (v.state<>'published' OR NOT EXISTS(SELECT FROM post_version d WHERE d.post=p.id AND d.state IN ('pending','returned','approved')))
@@ -30,6 +31,7 @@ WITH posts AS (
 SELECT jsonb_build_object('id',p.id,'version',p.version,'kind',p.kind,'title',p.title,
  'body',CASE WHEN $2 IS NULL THEN left(p.body,130) ELSE p.body END,
  'created',extract(epoch FROM p.created)::bigint,'updated',extract(epoch FROM p.edited)::bigint,
+ 'orgId',coalesce(p.org::text,''),'orgAvatar',coalesce(p.org_avatar,''),'orgIntro',coalesce(p.org_intro,''),
  'state',p.state,'reason',p.reason,'author',p.alias,'owned',p.owned,
  'hasPublished',EXISTS(SELECT FROM post_version WHERE post=p.id AND state='published'),
  'categories',p.categories,'colleges',p.colleges,'solved',p.solved,'manual',p.manual,'accepted',p.accepted,

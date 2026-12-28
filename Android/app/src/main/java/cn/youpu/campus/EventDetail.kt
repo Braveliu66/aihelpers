@@ -75,6 +75,7 @@ internal fun EventDetail(board: EventBoard,item: EventChoice,frame: Modifier,bac
             item {
                 EventPanel {
                     EventAuthor(board,event)
+                    if (event.verified && event.orgIntro.isNotBlank()) EventCaption(event.orgIntro)
                     Text(event.title,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                     Text(event.kind+"  ·  "+event.stateText,color=c.primary)
                     if (board.guest) EventCaption("访客预览 · 虚构活动，登录后可关注或报名")
@@ -120,7 +121,7 @@ internal fun EventDetail(board: EventBoard,item: EventChoice,frame: Modifier,bac
                         EventCaption("报名二维码 · 点按放大，提交前请核对主办方")
                         EventImage(board,event.qr,"报名二维码",Modifier.fillMaxWidth().height(230.dp))
                     }
-                    EventCaption("报名由主办方办理，完成后请自行标记。所有时间均为北京时间。")
+                    if (!event.localExample) EventCaption("报名由主办方办理，完成后请自行标记。所有时间均为北京时间。")
                 }
             }
             item {
@@ -141,7 +142,7 @@ internal fun EventDetail(board: EventBoard,item: EventChoice,frame: Modifier,bac
                     }
                 }
             }
-            if (!board.guest) item {
+            if (!board.guest && !event.localExample) item {
                 EventPanel {
                     Text("我的安排",style=MaterialTheme.typography.titleMedium)
                     if (m.version>0 && m.version!=event.version) {
@@ -162,7 +163,7 @@ internal fun EventDetail(board: EventBoard,item: EventChoice,frame: Modifier,bac
                     }
                 }
             }
-            if (!board.guest) item {
+            if (!board.guest && !event.localExample) item {
                 if (event.owned && event.state!="cancelled") {
                     if (board.publications) Row {
                         TextButton({ edit(event) }) { Text("编辑活动") }
@@ -172,7 +173,7 @@ internal fun EventDetail(board: EventBoard,item: EventChoice,frame: Modifier,bac
             }
         }
         if (board.error.isNotEmpty()) EventError(board)
-        if (!board.guest && (active || m.watched)) {
+        if (!board.guest && !event.localExample && (active || m.watched)) {
             Row(Modifier.padding(vertical=9.dp),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                 FilledTonalButton({ mark(m.copy(followed=!m.followed)) },Modifier.weight(1f),enabled=able || m.followed && !board.busy) {
                     Text(if (m.followed) "取消关注" else "关注")

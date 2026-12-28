@@ -5,10 +5,21 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(super) async fn read(db: &PgPool, q: &Filter, offset: i64) -> Result<Value> {
     let items: Vec<Value> = match q.kind.as_str() {
+        "invites" => {
+            sqlx::query_scalar(
+                "SELECT jsonb_build_object('id',id,'name',name,'expires',expires)
+            FROM campus.org_invite WHERE claimed IS NULL AND NOT revoked AND expires>now()
+            AND ($1='' OR strpos(lower(name),lower($1))>0) ORDER BY issued DESC LIMIT 20 OFFSET $2",
+            )
+            .bind(q.q.trim())
+            .bind(offset)
+            .fetch_all(db)
+            .await?
+        }
         "orgs" => {
             sqlx::query_scalar(
                 "SELECT jsonb_build_object('id',id,'name',name,'account',account::text,
-               'active',active,'updated',updated)
+               'active',active,'updated',updated,'intro',intro)
              FROM campus.event_org WHERE ($1='' OR id::text=$1)
                AND ($2='' OR strpos(lower(name),lower($2))>0 OR account::text=$2)
              ORDER BY updated DESC,id LIMIT 20 OFFSET $3",
@@ -37,12 +48,42 @@ pub(super) async fn read(db: &PgPool, q: &Filter, offset: i64) -> Result<Value> 
     Ok(json!({"items":items}))
 }
 
+pub(super) async fn invite(tx: &mut Tx<'_>, v: &Value) -> Result<(String, Value)> {
+    use rand::{RngCore, rngs::OsRng};
+    use sha2::{Digest, Sha256};
+    let name = field(v, "name")?.trim();
+    if name.chars().count() > 30 || name.chars().any(char::is_control) || name == "个人" {
+        return Err(INVALID);
+    }
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    let code = hex::encode(bytes);
+    sqlx::query("UPDATE campus.org_invite SET revoked=true WHERE name=$1 AND claimed IS NULL AND NOT revoked AND expires<=now()")
+        .bind(name).execute(&mut **tx).await?;
+    let id: String = sqlx::query_scalar(
+        "INSERT INTO campus.org_invite(name,digest)
+        SELECT $1,$2 WHERE NOT EXISTS(SELECT FROM campus.event_org WHERE name=$1)
+        ON CONFLICT DO NOTHING RETURNING id::text",
+    )
+    .bind(name)
+    .bind(Sha256::digest(code.as_bytes()).to_vec())
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Error(Code::CONFLICT, "组织或有效邀请已存在，请核对后重试"))?;
+    Ok((format!("发放组织邀请 {name} {id}"), json!({"code":code})))
+}
+
 pub(super) async fn change(tx: &mut Tx<'_>, v: &Value, reason: &str) -> Result<String> {
     if reason.chars().count() > 150 || reason.contains('\0') {
         return Err(INVALID);
     }
     let action = field(v, "action")?;
-    if matches!(action, "grant" | "transfer" | "revoke") {
+    if action == "cancelInvite" {
+        let name:String=sqlx::query_scalar("UPDATE campus.org_invite SET revoked=true WHERE id::text=$1 AND NOT revoked AND claimed IS NULL RETURNING name")
+            .bind(field(v,"id")?).fetch_optional(&mut **tx).await?.ok_or(CONFLICT)?;
+        return Ok(format!("撤销组织邀请 {name}"));
+    }
+    if matches!(action, "transfer" | "revoke") {
         return organization(tx, v, action).await;
     }
     let id = field(v, "id")?;
@@ -177,25 +218,6 @@ async fn organization(tx: &mut Tx<'_>, v: &Value, action: &str) -> Result<String
         }
         Some(account)
     };
-    if action == "grant" {
-        let name = field(v, "name")?.trim();
-        if name.chars().count() > 30 || name.chars().any(char::is_control) {
-            return Err(INVALID);
-        }
-        let (id, owner): (String, i64) = sqlx::query_as(
-            "INSERT INTO campus.event_org(name,account)
-            VALUES($1,$2) ON CONFLICT(name) DO NOTHING RETURNING id::text,account",
-        )
-        .bind(name)
-        .bind(account)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Error(
-            Code::CONFLICT,
-            "组织名称已存在，请核对后交接或重新授权",
-        ))?;
-        return Ok(format!("认证组织 {name} {id} #{owner}"));
-    }
     let id = field(v, "id")?;
     let updated = field(v, "updated")?;
     let (name, owner): (String, i64) = sqlx::query_as(
@@ -211,6 +233,18 @@ async fn organization(tx: &mut Tx<'_>, v: &Value, action: &str) -> Result<String
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(CONFLICT)?;
+    // 交接时仅移交组织经验，个人发帖、评论与收藏仍属于原账号。
+    if let Some(next) = account {
+        sqlx::query("INSERT INTO experience.member(account) VALUES($1) ON CONFLICT DO NOTHING")
+            .bind(next)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("UPDATE experience.post SET author=$1 WHERE org=$2::text::uuid")
+            .bind(next)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
     let label = if account.is_some() {
         "交接组织"
     } else {

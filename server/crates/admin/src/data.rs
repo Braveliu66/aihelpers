@@ -49,6 +49,19 @@ mod collector_tests {
         assert!(row.get("profile").is_none());
         let id = row["id"].as_i64().unwrap();
         let req = json!({"id":id,"reason":"fixture"});
+        let recipient:i64=sqlx::query_scalar("INSERT INTO app_account(username,password_hash) VALUES(uuidv7()::text,'test') RETURNING id").fetch_one(&db).await.unwrap();
+        let mut config=json!({"id":id,"reason":"fixture","recipient":recipient.to_string(),"student":"00001111","password":"fixture-private"});
+        assert!(change(&db,"test","collectors/configure",&config).await.is_err());
+        config["authorized"]=json!(true);
+        assert!(change(&db,"test","collectors/configure",&config).await.is_ok());
+        assert!(change(&db,"test","collectors/configure",&config).await.is_err());
+        let result=read(&db,"collectors",Filter::default()).await.ok().unwrap();
+        assert!(!result.to_string().contains("fixture-private"));
+        assert!(!result.to_string().contains("00001111"));
+        let profile:String=sqlx::query_scalar("UPDATE management.public_collector SET state='new' WHERE id=$1 RETURNING profile::text")
+            .bind(id).fetch_one(&db).await.unwrap();
+        sqlx::query("DELETE FROM app_account WHERE id=$1").bind(recipient).execute(&db).await.unwrap();
+        youpu_school::collector::forget(profile.parse().unwrap()).unwrap();
         assert!(
             change(&db, "test", "collectors/enable", &req)
                 .await
@@ -157,10 +170,14 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
  }
  "sources"=>sqlx::query_scalar(SOURCES).fetch_all(db).await?,
  "collectors"=>sqlx::query_scalar("SELECT jsonb_build_object('id',id,'alias',alias,'school',school,
+ 'sections',jsonb_build_array('rooms','notice','lecture','abroad','disclosure','job','internship','startup','fair'),
+ 'automatic',EXISTS(SELECT FROM management.collector_login l WHERE l.profile=p.profile),
+ 'waiting',EXISTS(SELECT FROM management.collector_challenge c WHERE c.profile=p.profile AND c.revision=p.revision AND expires>now()),
  'campus',campus,'section',section,'state',state,'checked_at',checked_at,'last_error',last_error,
- 'running',state='enabled' AND EXISTS(SELECT FROM school_room_run WHERE school='hitwh'
- AND run_date=(now() AT TIME ZONE 'Asia/Shanghai')::date AND state='running'))
- FROM management.public_collector ORDER BY id").fetch_all(db).await?,
+ 'running',state='enabled' AND (EXISTS(SELECT FROM campus.feed_source WHERE lease IS NOT NULL AND lease_until>now())
+ OR EXISTS(SELECT FROM school_room_run WHERE school='hitwh'
+ AND run_date=(now() AT TIME ZONE 'Asia/Shanghai')::date AND state='running')))
+ FROM management.public_collector p ORDER BY id").fetch_all(db).await?,
  "accounts"=>sqlx::query_scalar("SELECT to_jsonb(x) FROM (SELECT a.id,CASE WHEN password_hash IS NOT NULL THEN username END username,
  CASE WHEN password_hash IS NULL THEN 'school' ELSE 'user' END kind,registered_at,disabled,
  (SELECT count(*) FROM app_session WHERE account_id=a.id AND coalesce(device_until,expires_at)>now()) sessions
@@ -191,10 +208,14 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
     let id = || v["id"].as_i64().ok_or(INVALID);
     let affected = match path {
         "events" => {
-            target = events::change(&mut tx, v, reason).await?;
+            let (target,result) = if v["action"]=="invite" {
+                events::invite(&mut tx,v).await?
+            } else {
+                (events::change(&mut tx, v, reason).await?, json!({"ok":true}))
+            };
             audit(&mut *tx, actor, path, &target, reason, true).await?;
             tx.commit().await?;
-            return Ok(json!({"ok":true}));
+            return Ok(result);
         }
         "collectors/add" => {
             let alias = field(v, "alias")?;
@@ -216,6 +237,36 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
             .bind(alias)
             .execute(&mut *tx)
             .await?
+        }
+        "collectors/configure" => {
+            if v["authorized"] != true {
+                return Err(INVALID);
+            }
+            let student = field(v, "student")?;
+            let recipient = field(v, "recipient")?.parse::<i64>().map_err(|_| INVALID)?;
+            let profile:String=sqlx::query_scalar("SELECT profile::text FROM management.public_collector
+                WHERE id=$1 AND state IN ('new','ready') AND EXISTS(SELECT FROM app_account WHERE id=$2 AND NOT disabled)
+                AND NOT EXISTS(SELECT FROM school_identity WHERE school='hitwh' AND student=$3) FOR UPDATE")
+                .bind(id()?).bind(recipient).bind(student).fetch_optional(&mut *tx).await?.ok_or(CONFLICT)?;
+            let sealed =
+                youpu_school::collector::credentials(&profile, student, field(v, "password")?)
+                    .map_err(|_| INVALID)?;
+            sqlx::query("INSERT INTO management.collector_login(profile,recipient,sealed) VALUES($1::uuid,$2,$3)
+                ON CONFLICT(profile) DO UPDATE SET recipient=$2,sealed=$3,verified_at=NULL")
+                .bind(&profile).bind(recipient).bind(sealed).execute(&mut *tx).await?;
+            sqlx::query("UPDATE management.public_collector SET state='verifying',revision=revision+1,changed_at=now(),last_error=NULL WHERE id=$1")
+                .bind(id()?).execute(&mut *tx).await?;
+            audit(
+                &mut *tx,
+                actor,
+                path,
+                &id()?.to_string(),
+                "授权公共采集专用教务账号自动续登",
+                true,
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(json!({"ok":true}));
         }
         "collectors/verify" | "collectors/enable" | "collectors/disable" | "collectors/remove" => {
             let (from, to) = match path {
@@ -244,6 +295,10 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
                 }
             })?
             .ok_or(CONFLICT)?;
+            if to == "removing" {
+                sqlx::query("UPDATE management.collector_login SET sealed=''::bytea,recipient=NULL WHERE profile=(SELECT profile FROM management.public_collector WHERE id=$1)")
+                    .bind(id()?).execute(&mut *tx).await?;
+            }
             audit(
                 &mut *tx,
                 actor,

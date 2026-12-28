@@ -44,6 +44,7 @@ SELECT v.account IS NOT NULL,
         SELECT jsonb_build_object('items',ARRAY(
             SELECT data || jsonb_build_object(
                 'id',id,'version',version,'state',state,'source',source,'owned',owned,
+                'orgIntro',coalesce((SELECT intro FROM campus.event_org o WHERE o.id=slice.org),''),
                 'verified',org IS NOT NULL,'creditVerified',credit_verified,
                 'orgId',coalesce(org::text,''),'nickname',coalesce(org_name,data->>'nickname'),'note',note)
             FROM slice ORDER BY starts,id LIMIT 60

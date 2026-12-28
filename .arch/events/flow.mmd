@@ -1,9 +1,10 @@
 ---
 title: 校园活动 · 来源、场次与个人标记
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/demo/src/events_visible.sql server/crates/admin/src/events.rs Android/app/src/main/java/cn/youpu/campus/EventBoard.kt harmony/entry/src/main/ets/EventService.ets web/src/CampusCalendar.tsx
+%% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/demo/src/organizations.rs Android/app/src/main/java/cn/youpu/campus/OrganizationScreen.kt server/migrations/035_organization.sql server/crates/demo/src/events_visible.sql server/crates/admin/src/events.rs Android/app/src/main/java/cn/youpu/campus/EventBoard.kt harmony/entry/src/main/ets/EventService.ets web/src/CampusCalendar.tsx
 flowchart TD
-    Org["认证组织负责人发布"] --> Published["当前公开版本"]
+    Admin["管理员发邀请码"] --> Claim["我的 · 组织认证，填写独立资料"]
+    Claim --> Org["认证组织负责人发布"] --> Published["当前公开版本"]
     Submit["个人投稿"] --> Review["管理端审核版本"]
     Review -->|通过| Published
     Article["有效校园资讯"] -->|时间明确| Session["形成活动场次"]

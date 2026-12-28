@@ -104,6 +104,8 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
     val profile = LocalAccountAppearance.current
     val me = board.page?.me ?: EventIdentity()
     var draft by remember(initial) { mutableStateOf(initial) }
+    var personalName by remember(initial) { mutableStateOf(initial.nickname) }
+    var personalAvatar by remember(initial) { mutableStateOf<String?>(null) }
     var images by remember(initial) { mutableStateOf(emptyMap<String,String>()) }
     var picking by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -132,11 +134,14 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
                 Text("发布身份",style=MaterialTheme.typography.titleMedium)
                 if (editing) Text(if (draft.orgId.isEmpty()) "个人" else draft.nickname)
                 else if (me.orgs.isNotEmpty()) {
-                    val names = listOf("个人")+me.orgs.values
-                    EventOptions(names,me.orgs[draft.orgId] ?: "个人") { name ->
-                        val id = me.orgs.entries.find { it.value==name }?.key.orEmpty()
-                        draft=draft.copy(orgId=id,nickname=me.orgs[id].orEmpty())
-                        images=images-"avatar"
+                    PublisherChoice(me.orgs, draft.orgId) { id ->
+                        if (draft.orgId.isEmpty()) {
+                            personalName = draft.nickname
+                            personalAvatar = images["avatar"]
+                        }
+                        draft = draft.copy(orgId = id, nickname = me.orgs[id] ?: personalName)
+                        images = if (id.isEmpty() && personalAvatar != null) images + ("avatar" to personalAvatar.orEmpty())
+                            else images - "avatar"
                     }
                 }
                 if (draft.orgId.isEmpty()) {
@@ -146,7 +151,7 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
                         friendPhotoPayload(profile.avatar)?.let { images=images+("avatar" to it) }
                     }) { Text("带入本机昵称和头像") }
                 }
-                EventCaption(if (draft.orgId.isBlank()) "个人投稿审核后发布。修改待审期间保留原发布版本。" else "以认证组织身份直接发布。")
+                EventCaption(if (draft.orgId.isBlank()) "个人投稿审核后发布。修改待审期间保留原发布版本。" else "使用组织名称和头像直接发布。")
             }
             EventPanel {
                 Text("基本信息",style=MaterialTheme.typography.titleMedium)
@@ -163,6 +168,7 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
                 EventCaption("只上传所选图片的压缩副本，不保留原图定位信息。")
                 for ((key,label,original) in listOf(Triple("avatar","头像",initial.avatar),
                     Triple("poster","海报",initial.poster),Triple("qr","报名二维码",initial.qr))) {
+                    if (key == "avatar" && draft.orgId.isNotEmpty()) continue
                     val chosen = images[key]
                     val has = (chosen ?: original).isNotBlank()
                     Row(verticalAlignment=Alignment.CenterVertically) {

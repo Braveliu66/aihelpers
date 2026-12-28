@@ -171,6 +171,12 @@ pub async fn init(db: &PgPool) -> Result<()> {
         sqlx::raw_sql(include_str!("../../../migrations/025_notices.sql"))
             .execute(&mut *tx).await.map_err(|_| "notice_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('management.collector_challenge') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/034_collector_login.sql"))
+            .execute(&mut *tx).await.map_err(|_| "collector_schema_failed")?;
+    }
     if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('academic.gpa_history') IS NOT NULL")
         .fetch_one(&mut *tx)
         .await
@@ -190,6 +196,12 @@ pub async fn init(db: &PgPool) -> Result<()> {
             .execute(&mut *tx)
             .await
             .map_err(|_| "event_schema_failed")?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('campus.org_invite') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/035_organization.sql"))
+            .execute(&mut *tx).await.map_err(|_| "organization_schema_failed")?;
     }
     tx.commit().await.map_err(|_| "schema_failed")
 }

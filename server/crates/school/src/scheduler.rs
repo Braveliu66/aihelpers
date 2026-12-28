@@ -60,16 +60,37 @@ async fn public_session(
     revision: i64,
     verify: bool,
     registered: bool,
+    check_only: bool,
 ) -> Result<()> {
     use crate::academic::{call, open};
     let p = Profile::for_identity(Path::new(rooms::PROFILE_ROOT), key);
     if verify {
         p.finish_walk(false)?;
     }
-    let session = p.launch_walk(true).await?;
+    let secret: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT sealed FROM management.collector_login WHERE profile=$1::uuid")
+            .bind(key.to_string())
+            .fetch_optional(db)
+            .await
+            .map_err(|_| COLLECTOR_DB)?;
+    let session = if secret.is_some() {
+        p.launch_mobile(false).await?
+    } else {
+        p.launch_walk(true).await?
+    };
     let b = session.browser();
     let run = async {
-        let tab = if verify {
+        let mut expected = None;
+        let tab = if let Some(data) = &secret {
+            let (tab, student) = tokio::time::timeout(
+                Duration::from_secs(960),
+                crate::collector::login(db, key, revision, data, b),
+            )
+            .await
+            .map_err(|_| "login_timeout")??;
+            expected = Some(student);
+            tab
+        } else if verify {
             let portal = entry::login_page(b).await?;
             entry::remember(&portal).await?;
             portal.bring_to_front().await.map_err(|_| "focus_failed")?;
@@ -98,8 +119,17 @@ async fn public_session(
         };
         open(&tab, "个人信息").await?;
         let student = call(&tab, "profile", serde_json::Value::Null, &["学号"]).await?;
-        rooms::verify_profile(db, key, string(&student["学号"])?, verify && !registered).await?;
-        if verify {
+        let number = string(&student["学号"])?;
+        if expected.as_deref().is_some_and(|id| id != number) {
+            return Err("identity_mismatch");
+        }
+        rooms::verify_profile(db, key, number, verify && !registered).await?;
+        if secret.is_some() {
+            sqlx::query("UPDATE management.collector_login l SET verified_at=now() FROM management.public_collector p
+                WHERE p.profile=l.profile AND p.profile=$1::uuid AND revision=$2 AND ($3 OR verified_at IS NULL OR verified_at<=now()-interval '7 days')")
+                .bind(key.to_string()).bind(revision).bind(verify).execute(db).await.map_err(|_|COLLECTOR_DB)?;
+        }
+        if verify || check_only {
             Ok(())
         } else {
             rooms::collect(db, &tab, (key, revision)).await
@@ -117,7 +147,7 @@ async fn public_session(
     };
     let outcome = tokio::select! {
         result=run=>result, result=revoked=>result,
-        _=tokio::time::sleep(Duration::from_secs(900)),if verify=>Err("login_timeout")
+        _=tokio::time::sleep(Duration::from_secs(900)),if verify && secret.is_none()=>Err("login_timeout")
     };
     let close = session.close().await;
     p.finish_walk(close.is_ok() && (outcome.is_ok() || outcome == Err("permission_changed")))?;
@@ -126,14 +156,17 @@ async fn public_session(
 }
 
 // 在校方独占锁内重新读配置，避免旧指令重复开窗。首次启用允许 05:00 前完成首采。
-const PENDING:&str="SELECT profile::text,revision,state,registered,
-  changed_at>now()-interval '2 minutes',local_time::date::text
-  FROM management.public_collector CROSS JOIN (SELECT now() AT TIME ZONE 'Asia/Shanghai' local_time) clock
-  WHERE state IN ('removing','verifying') OR (state='enabled'
-    AND (checked_at IS NULL OR local_time::time>=time '05:00')
+const PENDING:&str="WITH jobs AS (SELECT p.*,local_time,
+    (checked_at IS NULL OR local_time::time>=time '05:00')
     AND EXISTS(SELECT FROM campus.feed_term WHERE school='hitwh' AND local_time::date BETWEEN starts AND ends)
-    AND NOT EXISTS(SELECT FROM school_room_run WHERE school='hitwh' AND run_date=local_time::date))
-  ORDER BY state='removing' DESC,state='verifying' DESC,id LIMIT 1";
+    AND NOT EXISTS(SELECT FROM school_room_run WHERE school='hitwh' AND run_date=local_time::date) AS collect_due,
+    l.verified_at<=now()-interval '7 days' AS check_due
+    FROM management.public_collector p LEFT JOIN management.collector_login l USING(profile)
+    CROSS JOIN (SELECT now() AT TIME ZONE 'Asia/Shanghai' local_time) clock)
+    SELECT profile::text,revision,state,registered,changed_at>now()-interval '2 minutes',
+    local_time::date::text,NOT collect_due FROM jobs
+    WHERE state IN ('removing','verifying') OR (state='enabled' AND (collect_due OR check_due))
+    ORDER BY state='removing' DESC,state='verifying' DESC,id LIMIT 1";
 
 const CLAIM:&str="INSERT INTO school_room_run(school,run_date,state)
             SELECT school,$3::date,'running' FROM management.public_collector WHERE profile=$1::uuid AND revision=$2 AND state='enabled'
@@ -193,6 +226,15 @@ async fn public_collector_claims_once_after_five() {
             count
         );
     }
+    sqlx::query("INSERT INTO management.collector_login(profile,sealed,verified_at) VALUES($1::uuid,'test',now()-interval '7 days')")
+        .bind(&profile).execute(&mut *tx).await.unwrap();
+    let check: (String, i64, String, bool, bool, String, bool) = sqlx::query_as(&pending("05:01"))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(check.6);
+    sqlx::query("UPDATE management.collector_login SET verified_at=now()-interval '6 days' WHERE profile=$1::uuid")
+        .bind(&profile).execute(&mut *tx).await.unwrap();
     assert!(
         sqlx::query(&pending("05:01"))
             .fetch_optional(&mut *tx)
@@ -224,15 +266,20 @@ async fn public_collector_expired_verification_stays_offline() {
 }
 
 async fn public_tick(db: &PgPool) -> Result<()> {
-    let job: Option<(String, i64, String, bool, bool, String)> = sqlx::query_as(PENDING)
+    let job: Option<(String, i64, String, bool, bool, String, bool)> = sqlx::query_as(PENDING)
         .fetch_optional(db)
         .await
         .map_err(|_| COLLECTOR_DB)?;
-    let Some((profile, revision, state, registered, recent, date)) = job else {
+    let Some((profile, revision, state, registered, recent, date, check_only)) = job else {
         return Ok(());
     };
     let key = profile.parse().map_err(|_| "invalid_profile")?;
+    let Some(_lock) = crate::collector::lock(key)? else {
+        return Ok(());
+    };
+    crate::collector::clear(db, &profile).await?;
     if state == "removing" {
+        crate::collector::forget(key)?;
         Profile::for_identity(Path::new(rooms::PROFILE_ROOT), key).finish_walk(false)?;
         let file = Path::new(rooms::PROFILE_ROOT)
             .join(&profile)
@@ -252,7 +299,7 @@ async fn public_tick(db: &PgPool) -> Result<()> {
         return Ok(());
     }
     let verify = state == "verifying";
-    if !verify {
+    if !verify && !check_only {
         let claim = sqlx::query(CLAIM)
             .bind(&profile)
             .bind(revision)
@@ -267,9 +314,10 @@ async fn public_tick(db: &PgPool) -> Result<()> {
     let status = if verify && !recent {
         Err("verification_expired")
     } else {
-        public_session(db, key, revision, verify, registered).await
+        public_session(db, key, revision, verify, registered, check_only).await
     };
-    if !verify {
+    crate::collector::clear(db, &profile).await?;
+    if !verify && !check_only {
         sqlx::query(
             "UPDATE school_room_run SET state=$1 WHERE school='hitwh' AND run_date=$2::date",
         )
@@ -287,6 +335,7 @@ async fn public_tick(db: &PgPool) -> Result<()> {
 }
 
 async fn tick(db: &PgPool, personal: bool) -> Result<()> {
+    crate::collector::expire(db).await?;
     let pending = sqlx::query(PENDING)
         .fetch_optional(db)
         .await
