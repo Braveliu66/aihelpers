@@ -1,0 +1,16 @@
+---
+title: 待办合并与附件授权
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts server/crates/demo/src/tasks.rs
+flowchart TD
+    A["本设备预览并确认同步"] --> B["按账号和版本分页核对变化"]
+    B --> C{"稳定标识相同？"}
+    C -->|否| D["保留独立事项，即使同名"]
+    C -->|是| E{"相对基线的修改冲突？"}
+    E -->|否| F["合并不同字段"]
+    E -->|是| G["保留冲突，等待本人选择"]
+    G -->|已选择| H["按操作标识提交待传变化"]
+    F --> H
+    D --> H
+    H --> I["更新同步基线，原件另查授权和配额"]
+    J["关闭本设备同步"] --> K["停止后续传输，保留已有副本"]

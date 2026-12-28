@@ -1,0 +1,21 @@
+---
+title: 配对资料库 · 权限与同步边界
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/library/pairing.rs server/crates/demo/src/library.rs Android/app/src/main/java/cn/youpu/campus/LibrarySync.kt server/crates/demo/library/library.js
+sequenceDiagram
+    participant A as 手机
+    participant P as 个人服务
+    participant D as 配对知识库网页
+    A->>P: 申请配对
+    D->>P: 使用配对信息连接
+    P-->>D: 仅知识库有效的设备凭据
+    D->>P: 按游标读取增量
+    P-->>D: 返回允许的条目
+    D->>D: 整页保存后推进游标
+    D->>P: 按已读版本上传本机编辑
+    alt 版本冲突
+        P-->>D: 返回当前版本，保留本机修改待选
+    else 允许传输原件
+        D->>P: 单独传输与校验文件
+    end
+    A->>P: 撤销设备后拒绝后续访问

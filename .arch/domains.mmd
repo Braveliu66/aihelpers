@@ -1,0 +1,51 @@
+---
+title: 业务依赖 · 箭头从使用方指向能力提供方
+---
+%% 核对依据（仓库根目录） docs/02-系统架构.md server/crates/demo/src/main.rs contracts/openapi/aihelper.yaml contracts/openapi/admin.yaml
+flowchart TB
+    subgraph personal["个人学习"]
+        Planning["目标与规划"] --> Tasks["待办与日程"]
+        Journal["复盘与统计"] --> Focus["专注"]
+        Journal --> Tasks
+        Library["个人知识库"]
+    end
+    subgraph ai["奶蛙"]
+        Companion["陪伴与委托"] --> Assistant["对话与工具"]
+        Assistant --> Memory["记忆与技能"]
+    end
+    subgraph school["校园信息"]
+        Academic["个人教务"]
+        Campus["资讯与校招"]
+        Daily["AI 日报"]
+    end
+    subgraph life["校园生活"]
+        Events["活动日历"]
+        Teams["临时组队"]
+        Shares["好物与美食"]
+        Experience["经验与求助"]
+        Market["闲置集市"]
+        Friendship["同频交友"]
+    end
+    subgraph platform["端上入口与公共能力"]
+        Home["首页"] --> Messages["消息与提醒"]
+        Browse["浏览缓存"] --> Access["身份与授权"]
+        Messages --> Access
+    end
+    subgraph management["本机管理"]
+        Admin["管理与审核"] --> Ops["运维与监控"]
+    end
+    Companion --> Planning
+    Planning --> Academic
+    Assistant -->|授权查询| Academic
+    Assistant -->|选择资料| Library
+    Home --> Tasks
+    Home --> Academic
+    Events -->|派生场次| Campus
+    Friendship -->|核验资格| Access
+    Teams --> Access
+    Campus --> Browse
+    Admin -->|审核投稿| Events
+    Admin -->|审核版本| Experience
+    Shares --> Access
+    Market --> Access
+    Daily --> Access

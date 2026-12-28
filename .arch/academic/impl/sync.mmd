@@ -1,0 +1,12 @@
+---
+title: 教务分项更新与失败边界
+---
+%% 核对依据（仓库根目录） server/crates/school/src/sync.rs server/crates/school/src/worker.rs server/crates/school/src/scheduler.rs Android/app/src/main/java/cn/youpu/campus/AcademicStore.kt
+flowchart TD
+    A["按本人、栏目与范围提交"] --> B["排队并核对会话"]
+    B -->|失效| C["等待本人重新验证"]
+    B -->|获准| D["读取并检查栏目记录"]
+    D -->|完整| E["提交该项结果与核实时间"]
+    D -->|异常| F["保留原有效记录，报告该项失败"]
+    B -->|接受取消| G["停止对应任务"]
+    E --> H["客户端按账号核对新版本"]

@@ -1,0 +1,14 @@
+---
+title: 记忆与技能 · 从来源到本次引用
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/LongMemory.kt Android/app/src/main/java/cn/youpu/campus/SkillImport.kt Android/app/src/main/java/cn/youpu/campus/SkillMatch.kt Android/app/src/main/java/cn/youpu/campus/AgentContextPanel.kt Android/app/src/main/java/cn/youpu/campus/SkillFeedback.kt
+flowchart TD
+    Sources["自述、授权记录或预览后的导入内容"] --> Memory["整理本机记忆与候选"]
+    Reuse["可复用的做法或导入方法"] --> Skill["检查适用条件与使用方式"]
+    Memory --> Store["按账号保管并允许更正或移除"]
+    Skill --> Store
+    Store --> Select["会话与规划共用候选筛选"]
+    Select --> Filter{"当前来源、范围、期限和模式允许？"}
+    Filter -->|否| Exclude["本次不引用"]
+    Filter -->|是| Preview["展示参考项，允许排除"]
+    Preview -->|发送前复核通过| Request["仅提供所选背景与方法，关闭工具"]

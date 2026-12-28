@@ -1,0 +1,14 @@
+---
+title: 经验与求助 · 版本审核与已解决问题的转帖
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/experience.rs server/crates/admin/src/experience.sql Android/app/src/main/java/cn/youpu/campus/ExperienceBoard.kt Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/migrations/016_experience.sql
+flowchart TD
+    Enter["核对账号与学校、学院可见范围"] --> Draft["起草经验或求助"]
+    Draft --> Review["提交当前版本审核"]
+    Review -->|需修改| Draft
+    Review -->|通过| Post["按获准范围发布"]
+    Post -->|经验| Discuss["评论与互动"]
+    Post -->|求助| Answer["回答、追问和采纳"]
+    Answer --> Solved["标为已解决"]
+    Solved -->|作者选择转换| Archive["提交设备归档并核对讨论版本"]
+    Archive -->|审核和归档条件齐备| Convert["发布新经验并移除原求助"]

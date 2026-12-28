@@ -1,0 +1,14 @@
+---
+title: 同频交友 · 从自愿报名到双方建立联系
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets
+flowchart TD
+    Join["核对在读资格与本人意愿"] --> Profile["填写资料、问答和偏好"]
+    Profile --> Submit["确认资料并报名"]
+    Submit -->|截止前退出| Leave["退出当轮"]
+    Submit -->|有效报名| Round["按轮次筛选与推荐"]
+    Round -->|无合适对象| None["展示本轮结果"]
+    Round -->|有候选| Pick["双方独立决定"]
+    Pick -->|互选成立| Chat["建立关系与会话"]
+    Pick -->|未互选或到期| None
+    Chat --> End["可结束关系、拉黑或举报"]

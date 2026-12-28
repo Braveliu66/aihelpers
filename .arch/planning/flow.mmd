@@ -1,0 +1,14 @@
+---
+title: 规划 · 试排与正式待办分离
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/UnifiedPlanner.kt Android/app/src/main/java/cn/youpu/campus/StudyPlanner.kt Android/app/src/main/java/cn/youpu/campus/StudyDraft.kt Android/app/src/main/java/cn/youpu/campus/PlanUndo.kt harmony/entry/src/main/ets/Revision.ets web/src/Planner.tsx
+flowchart TD
+    Goal["选择目标、任务或复习范围"] --> Facts["收集获准的课程、考试和已占用时段"]
+    Facts --> Trial["在剩余空档试排"]
+    Trial -->|时间不足| Gap["展示缺口和冲突"]
+    Gap --> Goal
+    Trial --> Draft["保留可编辑的草案"]
+    Draft -->|本人逐项选定| Check["写入前复核当前约束与记录"]
+    Check -->|变化| Draft
+    Check -->|通过| Commit["由待办业务保存选定安排"]
+    Commit --> Receipt["Android 保留受保护的撤销回执"]

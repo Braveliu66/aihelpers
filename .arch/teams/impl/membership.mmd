@@ -1,0 +1,13 @@
+---
+title: 成员变更与历史可见范围
+---
+%% 核对依据（仓库根目录） server/migrations/033_teams.sql server/crates/demo/src/team_detail.sql server/crates/demo/src/teams.rs
+flowchart TD
+    A["提交入队申请"] --> B["锁定队伍，核对审批与名额"]
+    B -->|通过| C["同一事务记录成员与消息起点"]
+    C --> D["只读当前成员期允许的消息"]
+    D --> E["发送按队伍、发送者和消息编号去重"]
+    D --> F["已读序号仅向前推进"]
+    D -->|离队| G["移除成员访问权"]
+    G -->|再次申请| A
+    D -->|到期满七天| H["先拒绝访问，再分批清理"]

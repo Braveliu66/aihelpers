@@ -1,0 +1,15 @@
+---
+title: 本机管理 · 管理身份与学生身份分开
+---
+%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs contracts/openapi/admin.yaml
+flowchart TD
+    Local["本机管理页面"] --> Login["独立登录与验证器核验"]
+    Login --> Session{"管理会话有效？"}
+    Session -->|否| Stop["要求重新验证"]
+    Session -->|是| Scope["根据管理操作访问对应数据"]
+    Scope --> Accounts["账号、会话与来源控制"]
+    Scope --> Review["投稿、组织、举报与公告"]
+    Scope --> View["资源、指标与历史告警"]
+    Accounts --> Change["核对目标并执行变更"]
+    Review --> Change
+    Change --> Evidence["核对操作结果与审计记录"]

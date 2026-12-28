@@ -1,0 +1,15 @@
+---
+title: 专注 · 计时、有效时长与统计
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/FocusTimer.kt Android/app/src/main/java/cn/youpu/campus/FocusStore.kt Android/app/src/main/java/cn/youpu/campus/FocusSystem.kt harmony/entry/src/main/ets/FocusLogic.ets Android/app/src/test/java/cn/youpu/campus/FocusTest.kt
+flowchart TD
+    Select["配置专注与休息时长"] --> Start["开始专注"]
+    Start --> Run["记录有效专注时段"]
+    Run -->|暂停| Pause["暂停计时"]
+    Pause -->|继续| Run
+    Run -->|完成| Complete["记完整轮次并进入休息"]
+    Run -->|提前结束| Partial["保留已有有效时段"]
+    Complete -->|按模式继续| Start
+    Complete --> History["保存专注历史"]
+    Partial --> History
+    History --> Stats["按本地日期统计有效时长与轮数"]

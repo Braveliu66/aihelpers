@@ -1,0 +1,15 @@
+---
+title: 校园资讯 · 通知、讲座和校招
+---
+%% 核对依据（仓库根目录） server/crates/school/src/campus/collect.rs server/crates/demo/src/campus.rs Android/app/src/main/java/cn/youpu/campus/FeedData.kt harmony/entry/src/main/ets/Feed.ets web/src/LiveCampus.tsx
+flowchart TD
+    Enabled{"栏目已核实且启用？"} -->|否| Stop["不采集"]
+    Enabled -->|是| Fetch["读取公开来源并解析内容"]
+    Fetch -->|校验失败| Keep["保留有效记录，报告异常"]
+    Fetch -->|通过| Publish["写入文章、来源和版本"]
+    Publish -->|可识别的有效讲座| Projection["派生活动场次"]
+    Reader["用户选择栏目或搜索"] --> School{"具有对应学校身份？"}
+    School -->|否| Deny["拒绝受限内容"]
+    School -->|是| Filter["按时效、栏目和条件筛选"]
+    Publish --> Filter
+    Filter --> Detail["查看正文、出处与已读状态"]

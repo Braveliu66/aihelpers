@@ -1,0 +1,15 @@
+---
+title: 运行与监控 · 服务、采集和告警的边界
+---
+%% 核对依据（仓库根目录） scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml
+flowchart TD
+    Start["启动对应环境"] --> API["学生业务服务与授权采集任务"]
+    Start --> Admin["本机管理服务"]
+    Admin --> Agent["托管 Windows 采样进程与日志轮换"]
+    API --> Metrics["业务与资源指标"]
+    Agent --> Metrics
+    Metrics --> Monitor["Prometheus 采样与规则计算"]
+    Monitor --> Alert["Alertmanager 处理告警"]
+    Monitor --> Charts["按需查看 Grafana 趋势"]
+    Admin -->|本机查询| Monitor
+    Alert --> Follow["核对告警、处置与恢复记录"]

@@ -1,0 +1,15 @@
+---
+title: 个人知识库 · 区分本机资料与配对空间
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/KnowledgeStore.kt Android/app/src/main/java/cn/youpu/campus/LibrarySync.kt web/src/libraryData.ts server/crates/demo/library/library.js server/crates/demo/src/library.rs harmony/entry/src/main/ets/LibraryData.ets
+flowchart TD
+    Add["导入文件、链接或笔记"] --> Local["在所属端和账号保存正文、原件与索引"]
+    Local --> Read["本机检索与阅读"]
+    Local --> Type{"所在入口"}
+    Type -->|学生 Web 或鸿蒙本机资料| Device["保留本端资料"]
+    Type -->|Android 或配对知识库网页| Pair{"已连接且允许同步？"}
+    Pair -->|否| Device
+    Pair -->|是| Sync["按版本同步条目并处理冲突"]
+    Sync --> File{"允许传输原件？"}
+    File -->|是| Verify["单独传输并核对文件"]
+    File -->|否| Meta["仅同步获准的条目内容"]

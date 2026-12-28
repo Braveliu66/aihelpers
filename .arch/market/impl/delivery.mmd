@@ -1,0 +1,18 @@
+---
+title: 消息中转 · 收妥与已读分开
+---
+%% 核对依据（仓库根目录） server/crates/demo/src/market/relay.rs server/crates/demo/src/market/chat.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt
+sequenceDiagram
+    participant A as 发送设备
+    participant P as 业务服务
+    participant R as 学校中转库
+    participant B as 接收设备
+    A->>P: 携原消息编号发送
+    P->>R: 写入加密的临时正文
+    P->>P: 中转成功后提交投递引用
+    B->>P: 按账号领取待收消息
+    P-->>B: 返回允许领取的内容
+    B->>B: 校验并保存到本机会话
+    B->>P: 确认收妥
+    P->>R: 撤销领取资格后清理，失败重试
+    Note over P,B: 收妥不代表已读，其他设备不能据此恢复历史

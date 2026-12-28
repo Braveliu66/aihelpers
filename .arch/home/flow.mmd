@@ -1,0 +1,15 @@
+---
+title: 首页 · 本机先显示，按栏目核对
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets
+flowchart TD
+    Enter["打开首页或回到前台"] --> Scope["识别本机身份与可用范围"]
+    Scope --> Layout["读取布局、常用入口和本机待办"]
+    Scope --> Verify["核对在线身份与栏目版本"]
+    Verify -->|获准| Facts["更新课程、考试、资讯与活动卡片"]
+    Verify -->|失效| Hide["隐藏失去权限的内容"]
+    Layout --> Show["按当前账号组合首页"]
+    Facts --> Show
+    Hide --> Show
+    Show -->|查看或修改| Owner["到所属业务处理并回显结果"]
+    Show -->|编辑首页| Save["仅保存本机布局和偏好"]

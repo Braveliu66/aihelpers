@@ -1,0 +1,14 @@
+---
+title: 浏览复用 · 区分可清理副本与业务记录
+---
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/ContentCache.kt web/src/browseCache.ts harmony/entry/src/main/ets/ContentCache.ets server/crates/demo/src/browse.rs
+flowchart TD
+    Request["打开页面"] --> Type{"这类数据允许浏览复用吗？"}
+    Type -->|不允许| Owner["交给原业务处理"]
+    Type -->|允许| Key["按端、账号和请求查找副本"]
+    Key -->|当前会话满足预览条件| Read["先显示只读内容"]
+    Key --> Check["向服务核对权限与版本"]
+    Check -->|内容未变| Keep["复用有效副本，保留原到期边界"]
+    Check -->|获准且有更新| Replace["用当前结果替换副本"]
+    Check -->|拒绝或切换身份| Drop["停止展示受限副本"]
+    Clear["本人清理浏览缓存"] --> Only["保留独立管理的待办、原件和消息记录"]
