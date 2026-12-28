@@ -143,7 +143,8 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
                             Text(current.body,lineHeight=27.sp)
                         }
                     }
-                    if(current.target.isNotBlank()) Button({ open(current.target) },Modifier.fillMaxWidth().mintPress()) {
+                    if(current.admin && current.target=="collector") key(owner,current.id) { CollectorChallenge(app,owner,current.id.removePrefix("notice:")) }
+                    else if(current.target.isNotBlank()) Button({ open(current.target) },Modifier.fillMaxWidth().mintPress()) {
                         Text("打开 "+current.target.substringBefore(':'))
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {

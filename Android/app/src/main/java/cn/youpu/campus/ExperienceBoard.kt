@@ -30,6 +30,7 @@ internal fun conversionLabel(owned: Boolean, solved: Boolean, state: String): St
 
 internal class ExperienceDraft(val kind: String, val base: JSONObject? = null, val source: JSONObject? = null) {
     private val initial = base ?: source
+    var orgId by mutableStateOf(base?.optString("orgId").orEmpty())
     var title by mutableStateOf(initial?.optString("title").orEmpty())
     var body by mutableStateOf(initial?.optString("body").orEmpty())
     var topics by mutableStateOf(initial?.strings("categories").orEmpty().toSet())
@@ -37,7 +38,10 @@ internal class ExperienceDraft(val kind: String, val base: JSONObject? = null, v
     var photos by mutableStateOf(initial?.strings("photos").orEmpty())
     fun json() = JSONObject().put("op","submit").put("kind",kind).put("title",title.trim())
         .put("body",body.trim()).put("categories",JSONArray(topics)).put("colleges",JSONArray(colleges))
-        .put("photos",JSONArray(photos)).apply { if (source == null && base != null) put("id",base.getString("id")) }
+        .put("photos",JSONArray(photos)).apply {
+            if (source == null && base != null) put("id",base.getString("id"))
+            if (orgId.isNotBlank()) put("orgId", orgId)
+        }
 }
 
 internal fun experienceRows(old: List<JSONObject>, fresh: List<JSONObject>): List<JSONObject> {
@@ -189,12 +193,18 @@ internal class ExperienceBoard(app: Application, owner: String, private val scop
         }
     }
     fun submit(d: ExperienceDraft) = run {
-        store.submit(d.json(),d.source)
+        val result = try {
+            store.submit(d.json(),d.source)
+        } catch (e: ApiError) {
+            if (e.status != 403 || d.orgId.isBlank()) throw e
+            message = "组织发布权限已变化，请核对组织认证或切回个人身份。"
+            return@run
+        }
         draft = null
         current = null
         mine = "posts"
         items = emptyList()
         load()
-        message = "已提交审核"
+        message = if (result.optString("state") == "published") "已用组织身份发布" else "已提交审核"
     }
 }

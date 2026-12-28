@@ -148,6 +148,33 @@ class AssistantTransportTest {
                 assertEquals(visible.last(),response.answer.text)
                 assertEquals(10,count.get())
             }
+            // 奶蛙活动推荐走真实 HTTPS 客户端。仅本机回环模拟模型，选择本地排序的第二场。
+            val day = java.time.LocalDate.of(2026,12,28)
+            val me = EventIdentity("测试学院","2026级")
+            val candidates = eventChoices(localEventExamples(day,day),me,EventPrefs(),EventAgenda(),day.atStartOfDay())
+            val prompt = eventPrompt(candidates,me)
+            server.createContext("/events/chat/completions") { request ->
+                request.use {
+                    count.incrementAndGet()
+                    val data = JSONObject(it.requestBody.bufferedReader().readText())
+                    val messages = data.getJSONArray("messages")
+                    if (messages.length()!=2 || messages.getJSONObject(1).getString("content")!=prompt ||
+                        me.college in prompt || me.grade in prompt || data.has("tools")) {
+                        it.sendResponseHeaders(400,-1)
+                    } else {
+                        val answer = JSONObject.quote("""{"编号":2,"理由":"下午的工坊更合适，请核对课表。"}""")
+                        val bytes = """{"choices":[{"message":{"content":$answer}}]}""".toByteArray()
+                        it.sendResponseHeaders(200,bytes.size.toLong())
+                        it.responseBody.write(bytes)
+                    }
+                }
+            }
+            val model = AssistantConfig(base + "/events","fixture","local-only")
+            val reply = runBlocking { askModel(model,assistantBody(model,emptyList(),prompt,Thinking.AUTO,false)) }
+            val pick = readEventPick(reply.text,candidates,me,false)!!
+            assertEquals(candidates[1],pick.choice)
+            assertTrue(pick.reason.contains("工坊"))
+            assertEquals(11,count.get())
         } finally {
             server.stop(0)
             HttpsURLConnection.setDefaultSSLSocketFactory(original)

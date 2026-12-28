@@ -98,8 +98,9 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
                 "important" -> ImportantPanel(important,false,open,compact = !wide,hero = hero)
                 "ai" -> Column {
                     AgentInsightHome(model,journal,insights,current,note,open,!wide,hero,ask)
-                    if (note==null && !layout.editing) events.choices.firstOrNull { it.primary && !it.foldSchool }?.let { pick ->
-                        EventHome(pick,events.guest) {
+                    val suggestion = events.recommendation
+                    if (note==null && !layout.editing) (suggestion?.choice ?: events.choices.firstOrNull { it.primary && !it.foldSchool })?.let { pick ->
+                        EventHome(pick,events.guest,suggestion) {
                             events.tab = 0
                             events.selection = pick.key
                             open("活动日历")

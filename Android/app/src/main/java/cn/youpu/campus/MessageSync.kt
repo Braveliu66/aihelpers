@@ -78,7 +78,7 @@ private suspend fun notices(app:Application,owner:String,session:DeviceSession) 
     prefs.data.edit().putBoolean("targeting",response.optBoolean("targeting",true)).apply()
     val rows=response.getJSONArray("items").objects()
     val items=rows.map { n ->
-        AppMessage("notice:"+n.getString("id"),"system",n.getString("title"),n.getString("body"),"",
+        AppMessage("notice:"+n.getString("id"),"system",n.getString("title"),n.getString("body"),if(n.optBoolean("collector")) "collector" else "",
             n.getLong("created"),read=n.optBoolean("read"),deleted=n.optBoolean("deleted"),favorite=n.optBoolean("favorite")).remoteState(owner)
     } + response.rows("activities").map { n ->
         val type=n.getString("type")

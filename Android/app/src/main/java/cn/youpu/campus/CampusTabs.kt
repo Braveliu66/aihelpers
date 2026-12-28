@@ -165,6 +165,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             "重要事情" -> site = "important"
             "首页卡片" -> site = "home-edit"
             "消息通知", "消息中心" -> site = "messages"
+            "组织认证" -> if (model.academic && owner != GUEST) site = "organization"
             "通知设置" -> site = "message-settings"
             "考试安排", "空闲教室", "查成绩", "教务个人数据" -> {
                 if (reader == null || model.preview) dialog = "教务登录"
@@ -252,6 +253,10 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
         }
         if (site == "statistics") {
             key(owner) { StatisticsScreen(model, journal) { site = "" } }
+            return@Box
+        }
+        if (site == "organization" && model.academic && owner != GUEST) {
+            key(owner) { OrganizationScreen(model.getApplication(), owner) { site = "" } }
             return@Box
         }
         if (site == "messages" || site == "message-settings") {
@@ -535,7 +540,11 @@ private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppear
         Text(if (appearance.failed) "重试" else "编辑",color = c.primary,fontSize = 14.sp)
     }
     val groups = listOf(
-        listOf("教务个人数据" to Art.mint_graduation_cap, "首页卡片" to Art.mint_panels_top_left),
+        buildList {
+            add("教务个人数据" to Art.mint_graduation_cap)
+            if (academic) add("组织认证" to Art.mint_badge_check)
+            add("首页卡片" to Art.mint_panels_top_left)
+        },
         listOf("我的 AI 伙伴" to Art.mint_sparkles, "模型与 API" to Art.ic_box, "记忆管理" to Art.mint_bookmark,
             "目标与规划" to Art.mint_target, "管理关注" to Art.mint_heart),
         listOf("数据与同步" to Art.mint_cloud, "消息通知" to Art.mint_bell, "隐私与安全" to Art.mint_shield_check)

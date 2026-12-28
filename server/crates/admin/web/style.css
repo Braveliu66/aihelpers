@@ -149,3 +149,5 @@ dialog:has(.event-detail){width:min(94vw,680px)}
  .event-tabs{display:grid;grid-template-columns:1fr 1fr}
  dialog:has(.event-detail){padding:18px}
 }
+
+dialog .collector-consent{display:flex;align-items:center;gap:8px}dialog .collector-consent input{width:18px;height:18px;flex:none;accent-color:var(--primary)}

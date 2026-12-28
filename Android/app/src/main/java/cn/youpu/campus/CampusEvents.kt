@@ -50,15 +50,19 @@ internal data class CampusEvent(
     val title: String = "", val summary: String = "", val kind: String = eventKinds.first(),
     val host: String = "", val link: String = "", val poster: String = "", val qr: String = "",
     val visible: EventScope = EventScope(), val eligible: EventScope = EventScope(),
-    val sessions: List<EventSession> = emptyList(), val benefits: List<EventBenefit> = emptyList(), val note: String = ""
+    val sessions: List<EventSession> = emptyList(), val benefits: List<EventBenefit> = emptyList(), val note: String = "",
+    val orgIntro: String = ""
 ) {
-    val stateText get() = when (state) {
+    // 服务端活动 ID 为 UUID。本机样例不能报名、上报或同步。
+    val localExample get() = source=="preview" && id.startsWith("local-example-")
+    val stateText get() = if (localExample) "本机预览" else when (state) {
         "published" -> "已发布"
         "pending" -> "待审核"
         "rejected" -> "已退回"
         else -> "已取消"
     }
     val evidence get() = when {
+        localExample -> "模拟数据 · 不计入认定"
         creditVerified -> "认定依据已核对"
         verified -> "组织声明 · 未核对"
         source == "school" -> "官网信息 · 未核对认定"
@@ -114,7 +118,7 @@ internal fun readCampusEvent(row: JSONObject) = with(row) {
         },rows("benefits").map {
             EventBenefit(it.getString("type"),it.optString("amount"),it.optString("unit"),it.optString("label"),
                 it.optString("condition"),it.scope("scope"))
-        },optString("note"))
+        },optString("note"),optString("orgIntro"))
 }
 
 internal fun newEventSession(start: LocalDateTime) = EventSession(UUID.randomUUID().toString(),start.withSecond(0).withNano(0))

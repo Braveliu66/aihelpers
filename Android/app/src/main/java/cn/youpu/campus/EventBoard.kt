@@ -18,6 +18,7 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
     val app = model.getApplication<Application>()
     private val sessions = DeviceSession(app)
     private val file = if (guest) null else EventFile(app,owner)
+    private val examples = if (BuildConfig.DEBUG && !guest) app.getSharedPreferences("event-examples",0) else null
     private val pages = EventPages { path -> sessions.request(owner,path) }
     private val lock = Mutex()
     var prefs by mutableStateOf(EventPrefs())
@@ -38,14 +39,42 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
     var date by mutableStateOf(LocalDate.now(beijing))
     var selection by mutableStateOf<EventKey?>(null)
     var choices by mutableStateOf(emptyList<EventChoice>())
+    val checkedTime get() = prefs.school && prefs.tasks && agenda.warnings.isEmpty()
+    // 只在当前账号的活动页内存中保留最近一次结果。重新拉取后逐场核对，不能凭旧建议恢复活动。
+    private var lastPick by mutableStateOf<EventPick?>(null)
+    private var pickRevision = 0
+    val recommendation get() = lastPick?.takeIf { pick ->
+        val me = page?.me ?: return@takeIf false
+        journal.canExport && pick.matches(choices,me,checkedTime) &&
+            model.assistant(journal).accessRevision==pickRevision
+    }
+
+    fun usePick(pick: EventPick?) {
+        if (pick!=null) pickRevision = model.assistant(journal).accessRevision
+        lastPick = pick
+    }
     var generation by mutableIntStateOf(0)
         private set
     val publications get() = tab==2 && mine==3
+    val showingExamples get() = page?.items?.any { it.localExample }==true
+
+    fun toggleExamples() {
+        val store = examples ?: return
+        val edit = store.edit()
+        if (showingExamples) edit.remove(owner) else edit.putLong(owner,LocalDate.now(beijing).toEpochDay())
+        edit.apply()
+        lastPick = null
+        clear()
+        retry++
+    }
 
     private fun fail(e: Exception) {
         if (e is CancellationException) throw e
         val code = (e as? ApiError)?.status
-        if (code in setOf(401,403,404)) clear()
+        if (code in setOf(401,403,404)) {
+            lastPick = null
+            clear()
+        }
         error = when (code) {
             400 -> "请检查内容、时间和链接后重试"
             401 -> "登录已失效，请重新登录"
@@ -91,7 +120,9 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
                         emptyList()
                     }
                 }
-                val page = base.copy(items=base.items+extra)
+                val preview = if (query=="mine=true") emptyList() else examples?.getLong(owner,0L)
+                    ?.takeIf { it>0 }?.let { localEventExamples(LocalDate.ofEpochDay(it),LocalDate.now(beijing)) }.orEmpty()
+                val page = base.copy(items=base.items+extra+preview)
                 // 在本机首次看到网页同步来的标记时，记录本次可见版本，用于后续场次变更提醒。
                 val byId = page.items.associateBy { it.id }
                 val anchored = if (query=="mine=true") personal else personal.copy(marks=personal.marks.mapValues { (key,m) ->
@@ -116,7 +147,15 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
     suspend fun verifyCandidates(choices: List<EventChoice>) = lock.withLock {
         check(!guest && journal.canExport && page!=null)
         val me = page!!.me
+        if (choices.any { it.event.localExample }) {
+            val today = LocalDate.now(beijing)
+            if (pages.load("from=$today&to=$today").me!=me) throw ApiError(409)
+        }
         for (e in choices.map { it.event }.distinctBy { it.id }) {
+            if (e.localExample) {
+                check(e in page!!.items)
+                continue
+            }
             val fresh = pages.load("id=${UUID.fromString(e.id)}")
             if (fresh.me!=me || fresh.items.singleOrNull()!=e) throw ApiError(409)
         }
@@ -146,6 +185,7 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
             }
         }
         file!!.save(next)
+        lastPick = null
         prefs = next
         clear()
         retry++
@@ -153,6 +193,7 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
     }
 
     suspend fun mark(choice: EventChoice,value: EventMark) = change {
+        require(!choice.event.localExample)
         val m = value.copy(version=choice.event.version,start=choice.session.start.toString())
         if (prefs.sync && (choice.mark.followed!=m.followed || choice.mark.registered!=m.registered)) {
             post(choice.key.remote(m))
@@ -163,6 +204,7 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
     }
 
     suspend fun submit(event: CampusEvent,images: Map<String,String>,done: () -> Unit) = change {
+        require(!event.localExample)
         val result = post(event.submit(images))
         info = if (result.getString("state")=="pending") "已提交审核，可在我的发布查看" else "活动已发布"
         selection = null
@@ -174,6 +216,7 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
     }
 
     suspend fun action(event: CampusEvent,cancel: Boolean,note: String,done: () -> Unit) = change {
+        require(!event.localExample)
         post(JSONObject().put("op",if (cancel) "cancel" else "report").put("id",event.id)
             .put("version",event.version).apply { if (!cancel) put("note",note.trim()) })
         info = if (cancel) "活动已取消" else "反馈已提交"
@@ -226,6 +269,30 @@ internal fun rememberEvents(model: CampusModel,journal: JournalSession,screen: B
         if (board.generation==generation) board.choices = choices
     }
     return board
+}
+
+internal fun localEventExamples(start: LocalDate,today: LocalDate): List<CampusEvent> {
+    if (today !in start..start.plusDays(5)) return emptyList()
+    fun example(day: Long,hour: Int,minutes: Long,place: String,limit: Int,kind: String,host: String,
+                title: String,summary: String,benefit: EventBenefit): CampusEvent {
+        val begins = start.plusDays(day).atTime(hour,0)
+        val slot = EventSession("demo",begins,begins.plusMinutes(minutes),place,limit,
+            opens=start.atStartOfDay(),deadline=begins.minusHours(2),
+            instructions="仅供本机预览，不开放报名，不授予学分或志愿时长。")
+        return CampusEvent("local-example-${benefit.type}",1,source="preview",nickname=host,host=host,
+            title="【测试】$title",kind=kind,summary=summary,sessions=listOf(slot),benefits=listOf(benefit))
+    }
+    return listOf(
+        example(1,19,90,"学生活动中心小剧场",80,"文化艺术","海风电影社","海岸光影 · 冬日短片夜",
+            "放映三部以海边生活为主题的学生短片，映后与主创聊聊取景、声音和剪辑。",
+            EventBenefit("culture","0.5","学分",condition="模拟条件：全程签到并提交一篇观后感")),
+        example(2,14,120,"创新实践中心 203",30,"创新创业","创客工坊","从想法到原型 · AI 创意工坊",
+            "自带电脑，组队挑选一个校园生活难题，制作可交互原型并进行三分钟演示。",
+            EventBenefit("innovation","1","学分",condition="模拟条件：完成现场演示并提交小组作品")),
+        example(5,9,180,"图书馆东门集合",20,"志愿服务","拾光志愿队","旧书新生 · 社区图书整理",
+            "为社区阅读室的捐赠图书分类、贴标、上架，整理出一个面向小读者的绘本角。",
+            EventBenefit("volunteer","3","小时",condition="模拟条件：签到和签退齐全，按实际服务时长记录"))
+    )
 }
 
 internal fun sampleEvents(today: LocalDate): EventPage {

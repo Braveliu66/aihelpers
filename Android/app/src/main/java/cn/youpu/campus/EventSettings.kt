@@ -106,22 +106,19 @@ internal fun EventComparison(board: EventBoard,rows: List<EventChoice>,me: Event
     val session = remember(board) { board.model.assistant(board.journal) }
     val api = session.config
     val scope = rememberCoroutineScope()
-    val candidates = rows.filter { !it.foldSchool && it.closed==null && !it.mark.registered && !it.mark.attended }.take(3)
-    val checked = board.prefs.school && board.prefs.tasks && board.agenda.warnings.isEmpty()
+    val candidates = eventCandidates(rows)
+    val checked = board.checkedTime
     var waiting by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
-    var chosen by remember { mutableStateOf(candidates.map { it.key }.toSet()) }
+    var chosen by remember(candidates) { mutableStateOf(candidates.map { it.key }.toSet()) }
     val selected = candidates.filter { it.key in chosen }
-    val preview = eventPrompt(selected,me,checked)
-    AlertDialog(onDismissRequest=close,title={ Text("奶蛙对比") },text={
+    val preview = eventPrompt(selected,me,checked,board.prefs)
+    AlertDialog(onDismissRequest=close,title={ Text("奶蛙推荐") },text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
             if (!session.ready) EventCaption("正在检查模型设置…")
             else if (api==null) Text("请先设置自己的模型和 API。本机推荐不受影响。")
-            else if (result.isNotBlank()) {
-                Text(result)
-                EventCaption("模型建议仅供参考，认定与资格以主办方和校方为准。")
-            } else {
+            else {
+                Text("从勾选的场次中选出一场，置顶显示推荐理由。实际认定以校方审核为准。")
                 for (choice in candidates) Row(verticalAlignment=Alignment.CenterVertically) {
                     Checkbox(choice.key in chosen,{ checked ->
                         chosen=if (checked) chosen+choice.key else chosen-choice.key
@@ -129,7 +126,7 @@ internal fun EventComparison(board: EventBoard,rows: List<EventChoice>,me: Event
                     Text(choice.event.title+" · "+choice.session.start.format(eventStamp))
                 }
                 Text("仅本次发送给 ${java.net.URI(api.endpoint).host} 的 ${api.model}，可能产生费用。")
-                EventCaption("以下是待发送的活动信息与本机判断，不含学籍、缺口数量和具体日程。")
+                EventCaption("将发送下列活动和目标、兴趣、时段的匹配结果，不含学籍、缺口数量和具体日程。")
                 EventCaption(preview)
                 if (waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -137,22 +134,38 @@ internal fun EventComparison(board: EventBoard,rows: List<EventChoice>,me: Event
         }
     },confirmButton={
         if (api==null && session.ready) TextButton({ close(); open("模型与 API") }) { Text("去设置") }
-        else if (result.isBlank()) TextButton({
-            if (api!=null) scope.launch {
-                waiting=true
-                problem=""
-                try {
-                    board.verifyCandidates(selected)
-                    check(board.page?.me==me && selected.all { it in board.choices })
-                    result=session.compareEvents(api,preview)
-                } catch (e: CancellationException) { throw e }
-                catch (e: ApiError) {
-                    board.clear()
-                    board.retry++
-                    board.info="活动信息或权限变化，请重新选择"
-                    close()
-                } catch (_: Exception) { problem="未获得对比结果，已发送的请求可能计费，不会自动重试。" }
-                finally { waiting=false }
+        else TextButton({
+            if (api!=null && !waiting) {
+                waiting = true
+                problem = ""
+                scope.launch {
+                    try {
+                        board.verifyCandidates(selected)
+                        val revision = session.accessRevision
+                        fun current() = board.page?.me==me && board.journal.canExport &&
+                            session.config===api && session.accessRevision==revision &&
+                            checked==board.checkedTime && board.choices.containsAll(selected)
+                        if (!current()) throw ApiError(409)
+                        val reply = session.compareEvents(api,preview)
+                        board.verifyCandidates(selected)
+                        if (!current()) throw ApiError(409)
+                        val pick = readEventPick(reply,selected,me,checked)
+                        if (pick==null) {
+                            problem="奶蛙未选出有效场次，保留当前排序。不会自动重试。"
+                        } else {
+                            board.usePick(pick)
+                            close()
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: ApiError) {
+                        board.usePick(null)
+                        board.clear()
+                        board.retry++
+                        board.info="活动信息或权限变化，请重新选择"
+                        close()
+                    } catch (_: Exception) { problem="未获得推荐，已发送的请求可能计费，不会自动重试。" }
+                    finally { waiting=false }
+                }
             }
         },enabled=api!=null && !waiting && !session.busy && selected.isNotEmpty()) { Text("仅本次发送") }
     },dismissButton={ TextButton(close) { Text(if (waiting) "停止" else "关闭") } })

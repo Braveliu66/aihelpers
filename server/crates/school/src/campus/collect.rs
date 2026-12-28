@@ -1,5 +1,5 @@
 use super::*;
-use reqwest::{Client, RequestBuilder, redirect::Policy};
+use reqwest::{Client, RequestBuilder};
 use sqlx::PgPool;
 use std::{
     collections::{HashMap, HashSet},
@@ -15,6 +15,7 @@ struct Task<'a> {
     w: Window,
     gap: i32,
     client: Client,
+    permit: Option<(String, i64)>,
 }
 
 impl Task<'_> {
@@ -61,11 +62,17 @@ impl Task<'_> {
 
     // 每次请求前检查授权和任务归属，不在等待学校时持有数据库连接。
     async fn check<'e>(&self, db: impl sqlx::PgExecutor<'e>) -> Result<()> {
+        let (profile, revision) = self
+            .permit
+            .as_ref()
+            .map(|(id, rev)| (Some(id), *rev))
+            .unwrap_or_default();
         let n=sqlx::query("UPDATE campus.feed_source s SET lease_until=now()+make_interval(secs=>s.request_gap+90)
           FROM campus.feed_access a WHERE a.channel=s.channel AND s.channel=$1 AND s.lease=$2::text::uuid
-          AND a.permitted AND a.starts=$3::text::date AND a.today=$4::text::date")
+          AND a.permitted AND a.starts=$3::text::date AND a.today=$4::text::date
+          AND ($5::text IS NULL OR EXISTS(SELECT FROM management.public_collector WHERE profile=$5::text::uuid AND revision=$6 AND state='enabled'))")
             .bind(self.channel.key()).bind(&self.lease).bind(self.w.start.to_string()).bind(self.w.end.to_string())
-            .execute(db).await.map_err(|_|DB)?.rows_affected();
+            .bind(profile).bind(revision).execute(db).await.map_err(|_|DB)?.rows_affected();
         if n == 1 {
             Ok(())
         } else {
@@ -252,7 +259,12 @@ impl Task<'_> {
             self.channel.key(),
             reused.len()
         );
-        sqlx::query("UPDATE campus.feed_run SET failed=$2 WHERE lease=$1::text::uuid").bind(&self.lease).bind(failures).execute(self.db).await.map_err(|_|DB)?;
+        sqlx::query("UPDATE campus.feed_run SET failed=$2 WHERE lease=$1::text::uuid")
+            .bind(&self.lease)
+            .bind(failures)
+            .execute(self.db)
+            .await
+            .map_err(|_| DB)?;
         first_error.map_or(Ok(()), Err)
     }
 
@@ -263,6 +275,10 @@ impl Task<'_> {
         finish: Option<(usize, usize, Option<&str>)>,
     ) -> Result<(i64, i64)> {
         let mut tx = self.db.begin().await.map_err(|_| DB)?;
+        if let Some((id, revision)) = &self.permit {
+            sqlx::query("SELECT FROM management.public_collector WHERE profile=$1::text::uuid AND revision=$2 AND state='enabled' FOR SHARE")
+                .bind(id).bind(revision).fetch_optional(&mut *tx).await.map_err(|_|DB)?.ok_or("authorization_changed")?;
+        }
         if let Some((last_page, total, error)) = finish {
             let ok=sqlx::query("UPDATE campus.feed_source s SET checked_at=now(),success_term=a.starts,
             last_error=$7,lease=NULL,lease_until=NULL,last_page=$5,list_total=$6
@@ -281,7 +297,7 @@ impl Task<'_> {
             sqlx::query("UPDATE campus.feed_article SET verified=now() WHERE channel=$1 AND external_id=ANY($2)")
             .bind(self.channel.key()).bind(reused).execute(&mut *tx).await.map_err(|_|DB)?;
         }
-        let counts: (i64,i64) = sqlx::query_as(include_str!("upsert.sql"))
+        let counts: (i64, i64) = sqlx::query_as(include_str!("upsert.sql"))
             .bind(self.channel.key())
             .bind(Value::Array(rows).to_string())
             .fetch_one(&mut *tx)
@@ -299,7 +315,7 @@ impl Task<'_> {
 }
 
 // 校方部分分页和详情由同路径的动态页面提供。不得借跳转改变主机、文章或附带票据。
-fn same_page(from: &Url, to: &Url) -> bool {
+pub(super) fn same_page(from: &Url, to: &Url) -> bool {
     from.origin().ascii_serialization() == TODAY
         && from
             .as_str()
@@ -321,19 +337,10 @@ async fn claim(db: &PgPool, channel: Channel) -> Result<Option<Task<'_>>> {
     let Some((lease, start, end, today, gap)) = row else {
         return Ok(None);
     };
+    // reqwest 只构造已核对的地址和表单，实际网络请求统一交给专用浏览器。
     let client = Client::builder()
         .https_only(true)
-        .redirect(Policy::custom(|attempt| {
-            if let [from] = attempt.previous()
-                && same_page(from, attempt.url())
-            {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
         .no_proxy()
-        .timeout(Duration::from_secs(25))
         .build()
         .map_err(|_| "http_client")?;
     Ok(Some(Task {
@@ -343,25 +350,30 @@ async fn claim(db: &PgPool, channel: Channel) -> Result<Option<Task<'_>>> {
         w: Window::new(&start, &end, &today)?,
         gap,
         client,
+        permit: None,
     }))
 }
 
-async fn fetch(request: RequestBuilder) -> Result<String> {
-    let mut response = request.send().await.map_err(|_| "network")?;
-    if matches!(response.status().as_u16(), 401 | 403) {
-        return Err("restricted");
+async fn collect_public(task: &Task<'_>, key: uuid::Uuid) -> Result<()> {
+    let profile = crate::browser::Profile::for_identity(
+        std::path::Path::new(crate::rooms::PROFILE_ROOT),
+        key,
+    );
+    let session = profile.launch_mobile(false).await?;
+    let result = async {
+        let origin = public_browser::origin(task.channel.directory().is_some());
+        let page = tokio::time::timeout(
+            Duration::from_secs(15),
+            public_browser::open(session.browser(), origin),
+        )
+        .await
+        .map_err(|_| "network")??;
+        task.collect(|req| public_browser::read(&page, req, origin))
+            .await
     }
-    if response.status().as_u16() != 200 {
-        return Err("http_status");
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
-        if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
-            return Err("oversize");
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    String::from_utf8(bytes).map_err(|_| "encoding")
+    .await;
+    session.close().await?;
+    result
 }
 
 async fn cleanup(db: &PgPool) -> Result<()> {
@@ -372,17 +384,47 @@ async fn cleanup(db: &PgPool) -> Result<()> {
     Ok(())
 }
 
+async fn assignment<'a>(
+    db: impl sqlx::PgExecutor<'a>,
+    channel: Channel,
+) -> Result<Option<(String, i64)>> {
+    sqlx::query_as("SELECT p.profile::text,p.revision FROM management.public_collector p
+        JOIN campus.feed_access a ON a.school=p.school JOIN campus.feed_source s ON s.channel=a.channel
+        WHERE p.state='enabled' AND p.registered AND a.channel=$1
+        AND a.permitted AND NOT s.paused AND s.next_check<=now()")
+        .bind(channel.key()).fetch_optional(db).await.map_err(|_|DB)
+}
+
 pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
     cleanup(db).await?;
-    let Some(task) = claim(db, channel).await? else {
+    let permit = assignment(db, channel).await?;
+    let Some((id, revision)) = permit else {
+        return Ok(false);
+    };
+    let key = id.parse().map_err(|_| "invalid_profile")?;
+    let Some(_lock) = crate::collector::lock(key)? else {
+        return Ok(false);
+    };
+    let Some(mut task) = claim(db, channel).await? else {
         return Ok(false);
     };
     let start = std::time::Instant::now();
-    sqlx::query("INSERT INTO campus.feed_run(lease,channel,started) VALUES($1::text::uuid,$2,now())")
-        .bind(&task.lease).bind(channel.key()).execute(db).await.map_err(|_|DB)?;
-    let outcome = task.collect(fetch).await;
+    sqlx::query(
+        "INSERT INTO campus.feed_run(lease,channel,started) VALUES($1::text::uuid,$2,now())",
+    )
+    .bind(&task.lease)
+    .bind(channel.key())
+    .execute(db)
+    .await
+    .map_err(|_| DB)?;
+    task.permit = Some((id, revision));
+    let outcome = collect_public(&task, key).await;
     sqlx::query("UPDATE campus.feed_run SET finished=now(),error=$2 WHERE lease=$1::text::uuid")
-        .bind(&task.lease).bind(outcome.as_ref().err()).execute(db).await.map_err(|_|DB)?;
+        .bind(&task.lease)
+        .bind(outcome.as_ref().err())
+        .execute(db)
+        .await
+        .map_err(|_| DB)?;
     if let Err(e) = outcome {
         sqlx::query(
             "UPDATE campus.feed_source SET lease=NULL,lease_until=NULL,last_error=$3
@@ -430,22 +472,109 @@ pub async fn run(db: PgPool) {
 mod tests {
     use super::*;
     #[tokio::test]
+    #[ignore = "isolated aihelper_test"]
+    async fn public_browser_assignment_requires_both_permissions() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        crate::sync::init(&db).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        sqlx::raw_sql(
+            "DELETE FROM management.public_collector;
+            UPDATE campus.feed_term SET starts=current_date-20,ends=current_date+20;
+            UPDATE campus.feed_source SET enabled=true,allowed_until=now()+interval '2 days',
+              approval='test',paused=false,next_check=now()-interval '1 minute'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert!(assignment(&mut *tx, Channel::Job).await.unwrap().is_none());
+        let id:String=sqlx::query_scalar("INSERT INTO management.public_collector(alias,state,registered) VALUES('public-test','enabled',true) RETURNING profile::text")
+            .fetch_one(&mut *tx).await.unwrap();
+        for channel in CHANNELS {
+            assert_eq!(
+                assignment(&mut *tx, channel).await.unwrap(),
+                Some((id.clone(), 1))
+            );
+        }
+        sqlx::query("UPDATE campus.feed_source SET paused=true WHERE channel='job'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(assignment(&mut *tx, Channel::Job).await.unwrap().is_none());
+        sqlx::query("UPDATE management.public_collector SET state='ready',revision=revision+1")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(
+            assignment(&mut *tx, Channel::Notice)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn response_is_available_before_next_request_slot() {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 1024];
-            assert!(conn.read(&mut buf).unwrap() > 0);
-            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .unwrap();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        // Chrome 可预建空闲连接，只检查实际收到的请求。
+
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut readers = tokio::task::JoinSet::new();
+            let mut completed = 0;
+            loop {
+                tokio::select! {
+                    client=server.accept()=>{
+                        let (mut conn,_)=client.unwrap();
+                        readers.spawn(async move{
+                            let mut buf=[0u8;4096];
+                            let n=conn.read(&mut buf).await.unwrap();
+                            if n==0 {return false}
+                            let request=String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                            if request.starts_with("post /job ") {
+                                assert!(request.contains("application/x-www-form-urlencoded"));
+                            } else if request.starts_with("get /restricted ") {
+                                conn.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                                return true
+                            } else { assert!(request.starts_with("get /public ")); }
+                            assert!(!request.contains("cookie:"));
+                            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
+                            true
+                        });
+                    }
+                    Some(result)=readers.join_next(),if !readers.is_empty()=>if result.unwrap(){completed+=1; if completed==3{break}}
+                }
+            }
         });
-        let req = Client::builder().no_proxy().build().unwrap().get(url);
+        let origin = url.trim_end_matches('/');
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let profile = crate::browser::Profile::fresh(&root);
+        let session = profile.launch_mobile(false).await.unwrap();
+        let page = tokio::time::timeout(
+            Duration::from_secs(10),
+            public_browser::open(session.browser(), origin),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        page.evaluate_expression("document.cookie='school=private'")
+            .await
+            .unwrap();
+        let req = Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{origin}/public"));
         let mut gap = crate::RequestGap::new(Duration::from_secs(2));
         gap.before_request().await;
-        let result = tokio::time::timeout(Duration::from_millis(800), fetch(req)).await;
-        server.join().unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_millis(800),
+            public_browser::read(&page, req, origin),
+        )
+        .await;
         assert_eq!(result.unwrap().unwrap(), "ok");
         assert!(
             tokio::time::timeout(Duration::from_millis(10), gap.wait())
@@ -456,6 +585,26 @@ mod tests {
         tokio::time::timeout(Duration::from_millis(10), gap.wait())
             .await
             .unwrap();
+        let client = Client::builder().no_proxy().build().unwrap();
+        let form = client
+            .post(format!("{origin}/job"))
+            .form(&[("info", "公开职位")]);
+        assert_eq!(
+            public_browser::read(&page, form, origin).await.unwrap(),
+            "ok"
+        );
+        let restricted = client.get(format!("{origin}/restricted"));
+        assert_eq!(
+            public_browser::read(&page, restricted, origin).await,
+            Err("restricted")
+        );
+        assert_eq!(
+            public_browser::read(&page, client.get("https://example.invalid/"), origin).await,
+            Err("authorization_changed")
+        );
+        server.await.unwrap();
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -507,9 +656,15 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        sqlx::query("UPDATE campus.feed_source SET paused=true WHERE channel='fair'").execute(&db).await.unwrap();
-        assert!(claim(&db,c).await.unwrap().is_none());
-        sqlx::query("UPDATE campus.feed_source SET paused=false WHERE channel='fair'").execute(&db).await.unwrap();
+        sqlx::query("UPDATE campus.feed_source SET paused=true WHERE channel='fair'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(claim(&db, c).await.unwrap().is_none());
+        sqlx::query("UPDATE campus.feed_source SET paused=false WHERE channel='fair'")
+            .execute(&db)
+            .await
+            .unwrap();
         let (a, b) = tokio::join!(claim(&db, c), claim(&db, c));
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_ne!(a.is_some(), b.is_some());

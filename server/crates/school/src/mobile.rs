@@ -213,7 +213,7 @@ async fn click_login(page: &Page) -> Result<()> {
     Ok(())
 }
 
-async fn authenticate(
+pub(crate) async fn authenticate(
     page: &Page,
     student: &str,
     step: entry::VpnStep,

@@ -66,13 +66,13 @@ internal class ExperienceStore(private val app: Application, private val owner: 
         for (old in previous?.strings("photos").orEmpty() - photos.toSet()) photo(old).forget()
     }
 
-    suspend fun submit(draft: JSONObject, original: JSONObject?) {
+    suspend fun submit(draft: JSONObject, original: JSONObject?): JSONObject {
         if (original != null) {
             save(original)
             draft.put("device", device()).put("source", original.getString("id"))
                 .put("revision", original.getLong("revision")).put("version", original.getString("version"))
         }
-        post(draft)
+        return post(draft)
     }
 
     suspend fun reconcile(me: JSONObject): Boolean {

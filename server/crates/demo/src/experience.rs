@@ -123,6 +123,8 @@ async fn feed(mut r: Reader, Query(f): Query<Filter>) -> Reply {
 
 async fn me(mut r: Reader) -> Reply {
     let v:Value=sqlx::query_scalar("SELECT jsonb_build_object('alias',m.alias,'useCollege',college_enabled,'college',u.college,
+ 'orgs',ARRAY(SELECT jsonb_build_object('id',o.id,'name',o.name)
+    FROM campus.event_org o WHERE o.active AND o.account=m.account ORDER BY o.name),
  'answers',answers,'replies',replies,'accepted',accepted,
  'colleges',ARRAY(SELECT jsonb_build_object('id',c.id,'name',c.name) FROM campus.colleges c JOIN campus.campuses s ON s.id=c.campus WHERE s.school=u.school ORDER BY c.name),
  'messages',ARRAY(SELECT jsonb_build_object('id',n.id,'post',n.post,'title',v.title,'kind',n.kind,'seen',n.seen,'reply',n.reply)
@@ -145,6 +147,8 @@ async fn photo(mut r: Reader, Path(id): Path<Uuid>) -> Reply {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Action {
+    #[serde(rename="orgId")]
+    org: Option<Uuid>,
     op: String,
     id: Option<Uuid>,
     version: Option<Uuid>,
@@ -281,12 +285,18 @@ async fn submit(r: &mut Reader, mut a: Action) -> Answer {
             a.id = Some(story);
         }
     }
+    if let Some(org)=a.org {
+        if a.kind!="story" {return Err(BAD)}
+        let granted=sqlx::query("SELECT FROM campus.event_org WHERE id=$1 AND account=$2 AND active FOR SHARE")
+            .bind(org).bind(who).fetch_optional(&mut *db).await.map_err(fail)?;
+        if granted.is_none(){return Err(Code::FORBIDDEN)}
+    }
     let post: Uuid = if let Some(id) = a.id {
-        let ok:Option<Uuid>=sqlx::query_scalar("SELECT id FROM post p WHERE id=$1 AND author=$2 AND visible(p,$2) AND kind=$3
+        let ok:Option<Uuid>=sqlx::query_scalar("SELECT id FROM post p WHERE id=$1 AND author=$2 AND visible(p,$2) AND kind=$3 AND org IS NOT DISTINCT FROM $6
     AND ARRAY(SELECT college FROM post_college WHERE post=p.id ORDER BY college)=$4
     AND NOT EXISTS(SELECT FROM conversion c WHERE (c.source=p.id OR (c.story=p.id AND $5::uuid IS NULL)) AND NOT c.finished)
     FOR UPDATE")
-   .bind(id).bind(who).bind(&a.kind).bind(&a.colleges).bind(a.source).fetch_optional(&mut *db).await.map_err(fail)?;
+   .bind(id).bind(who).bind(&a.kind).bind(&a.colleges).bind(a.source).bind(a.org).fetch_optional(&mut *db).await.map_err(fail)?;
         if ok.is_none() {
             return Err(STALE);
         }
@@ -298,12 +308,13 @@ async fn submit(r: &mut Reader, mut a: Action) -> Answer {
         id
     } else {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO post(author,school,kind,campus_wide) VALUES($1,$2,$3,$4) RETURNING id",
+            "INSERT INTO post(author,school,kind,campus_wide,org) VALUES($1,$2,$3,$4,$5) RETURNING id",
         )
         .bind(who)
         .bind(&r.school)
         .bind(&a.kind)
         .bind(a.colleges.is_empty())
+        .bind(a.org)
         .fetch_one(&mut *db)
         .await
         .map_err(fail)?;
@@ -343,12 +354,20 @@ async fn submit(r: &mut Reader, mut a: Action) -> Answer {
     if let Some(source) = a.source {
         let res=sqlx::query("INSERT INTO conversion(source,source_version,story,device,saved) VALUES($1,$2,$3,$4,$5)
    ON CONFLICT(source) DO UPDATE SET source_version=excluded.source_version,saved=excluded.saved WHERE conversion.story=excluded.story AND conversion.device=excluded.device AND NOT conversion.finished")
-   .bind(source).bind(a.version).bind(post).bind(a.device).bind(a.revision).execute(db).await.map_err(fail)?;
+   .bind(source).bind(a.version).bind(post).bind(a.device).bind(a.revision).execute(&mut *db).await.map_err(fail)?;
         if res.rows_affected() != 1 {
             return Err(STALE);
         }
     }
-    Ok(json!({"id":post,"version":version}))
+    let state=if a.org.is_some(){
+        sqlx::query("UPDATE post_version SET state='approved' WHERE id=$1 AND state='pending'")
+            .bind(version).execute(&mut *db).await.map_err(fail)?;
+        if !sqlx::query_scalar::<_,bool>("SELECT publish($1)").bind(post).fetch_one(db).await.map_err(fail)?{
+            return Err(STALE)
+        }
+        "published"
+    } else {"pending"};
+    Ok(json!({"id":post,"version":version,"state":state}))
 }
 
 async fn interact(r: &mut Reader, a: Action) -> Answer {

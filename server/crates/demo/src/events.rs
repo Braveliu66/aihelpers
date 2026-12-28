@@ -18,6 +18,8 @@ use uuid::Uuid;
 #[cfg(test)]
 #[path = "events_tests.rs"]
 mod tests;
+#[path="organizations.rs"]
+mod organizations;
 
 type ResultCode<T> = Result<T, Code>;
 const BAD: Code = Code::BAD_REQUEST;
@@ -66,6 +68,7 @@ pub fn routes() -> Router<Accounts> {
         .layer(Extension(Arc::new(pages)))
         .route("/api/v1/campus/events/photos/{id}", get(photo))
         .route("/api/v1/campus/events/marks", get(marks))
+        .route("/api/v1/campus/events/organizations", get(organizations::list).post(organizations::apply))
         .layer(DefaultBodyLimit::max(3 * 1024 * 1024))
 }
 
@@ -489,7 +492,7 @@ async fn submit(
     db: &mut PgConnection,
     account: i64,
     mut draft: Draft,
-    images: Photos,
+    mut images: Photos,
 ) -> ResultCode<Value> {
     let org = if draft.org_id.is_empty() {
         None
@@ -526,6 +529,14 @@ async fn submit(
                 .map_err(fail)?;
         (id, name, Value::Null)
     };
+    if let Some(org)=org {
+        let avatar:Option<Vec<u8>>=sqlx::query_scalar("SELECT decode(split_part(avatar,',',2),'base64') FROM campus.event_org WHERE id=$1")
+            .bind(org).fetch_one(&mut *db).await.map_err(fail)?;
+        if let Some(bytes)=avatar {
+            images.retain(|(field,_)|*field!="avatar");
+            if old.is_null() {images.push(("avatar",bytes));}
+        }
+    }
     let state = if let Some(name) = name {
         draft.nickname = name;
         "published"

@@ -11,6 +11,7 @@ use url::Url;
 mod collect;
 mod employment;
 mod notice;
+mod public_browser;
 pub use collect::{refresh, run};
 pub use employment::{active_until, employment_detail};
 
@@ -142,6 +143,7 @@ fn fact(facts: &mut Value, key: &str, raw: Option<String>) {
     }
 }
 
+const JOB_ORIGIN: &str = "https://job.hitwh.edu.cn";
 const JOB: &str = "https://job.hitwh.edu.cn/zhxy-whxszyfzpt/zpxx";
 const TODAY: &str = "https://today.hitwh.edu.cn";
 const SIZE: usize = 10;

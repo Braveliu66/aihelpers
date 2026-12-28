@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExperienceTest {
+    @Test fun publisherIsExplicitAndEditingKeepsTheOriginalOrganization() {
+        val draft = ExperienceDraft("story")
+        assertFalse(draft.json().has("orgId"))
+        draft.orgId = "test-org"
+        val org = draft.json().put("id","test-post")
+        assertEquals("test-org", ExperienceDraft("story",org).json().getString("orgId"))
+        draft.orgId = ""
+        assertFalse(draft.json().has("orgId"))
+        assertFalse(ExperienceDraft("help").json().has("orgId"))
+    }
+
     @Test fun refreshKeepsUnchangedRowsAndDropsDeletedOnes() {
         fun row(id: String, title: String) = org.json.JSONObject().put("id",id).put("title",title)
         val old = listOf(row("1","旧"),row("2","保留"),row("3","删除"))
