@@ -15,7 +15,7 @@ import { Library } from './Library'
 import { Focus } from './Focus'
 import { syncClock } from './FocusLogic'
 import { Events } from './Events'
-import { Journal } from './Journal'
+import { Stats } from './Stats'
 import { Inbox } from './Inbox'
 import { Daily } from './Daily'
 import { SignIn } from './SignIn'
@@ -80,8 +80,8 @@ export struct Detail {
       this.ordered = (this.page === '首页卡片' ? this.s.layout : this.s.pins).slice()
       this.compact = this.s.small.slice()
     }
-    if (!this.s.demo && (this.page === '每日复盘' || this.page === '数据统计')) {
-      syncClock(this.s, Date.now())
+    if (!this.s.demo && this.page === '数据统计') {
+      try { syncClock(this.s, Date.now()) } catch { this.s.notify('专注记录暂时无法更新') }
     }
     if (this.s.demo && this.page === '番茄专注') {
       this.tick()
@@ -653,19 +653,12 @@ export struct Detail {
               Image($r('app.media.mint_chevron_right')).width(16).height(16)
             }.panel().onClick(() => this.s.open(name))
           })
-        } else if (!this.s.demo && this.page === '番茄专注') {
-          Focus({ s: this.s })
+        } else if (!this.s.demo && ['番茄专注','专注设置','专注统计','沉浸专注'].includes(this.page)) {
+          Focus({ s: this.s, page: this.page })
         } else if (!this.s.demo && ['活动日历', '我的活动', '活动详情'].includes(this.page)) {
           Events({ s: this.s, page: this.page, param: this.param })
-        } else if (!this.s.demo && ['每日复盘', '数据统计'].includes(this.page)) {
-          Journal({ s: this.s, page: this.page, param: this.param })
-        } else if (!this.s.demo && this.page === '待办清单') {
-          Text(this.s.signedIn ? '待办仅保存在本机当前账号，尚未开启同步。' : '访客待办仅保存在本机，与登录账号分开。').hint()
-          this.feed()
-        } else if (!this.s.demo && this.page === '添加待办' && this.param === '待办清单') {
-          this.form()
-        } else if (!this.s.demo && this.page === '内容详情' && this.owner === '待办清单') {
-          this.rowDetail()
+        } else if (!this.s.demo && this.page === '数据统计') {
+          Stats({ s: this.s })
         } else if (!this.s.demo && !['首页卡片', '外观与动效'].includes(this.page)) {
           Column({ space: 16 }) {
             Image(icon(this.page)).width(46).height(46)

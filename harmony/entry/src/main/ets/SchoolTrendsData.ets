@@ -12,9 +12,12 @@ export class GradeEntry {
   title: string = ''
   term: string = ''
   note: string = ''
+  courseNote: string = ''
   details: string = ''
   mark: string = ''
   rank: string = ''
+  markChange: string = ''
+  rankChange: string = ''
   exam: boolean = false
   order: number = 0
 }
@@ -42,11 +45,50 @@ function order(term: string): number {
   return parts ? Number(parts[1]) * 3 + '春夏秋'.indexOf(parts[2]) : 0
 }
 
+export function gradeTerm(term: string): string {
+  return term.replace(/学期$/, '').replace(/季$/, '')
+}
+
+export function gradeSummary(rows: GradeEntry[], cumulative: GradeEntry[], term: string): GradeEntry {
+  if (!term) return cumulative[0] ?? new GradeEntry()
+  const match = rows.filter((row: GradeEntry) => gradeTerm(row.term) === gradeTerm(term))
+  return match.length === 1 ? match[0] : new GradeEntry()
+}
+
+// 对齐校方原文的小数位，避免差值出现浮点尾数。
+function markChange(current: string, previous: string): string {
+  if (!/^\d+(\.\d+)?$/.test(current) || !/^\d+(\.\d+)?$/.test(previous)) return ''
+  const a = current.split('.')
+  const b = previous.split('.')
+  const scale = Math.max(a[1]?.length ?? 0, b[1]?.length ?? 0)
+  const delta = BigInt(a[0] + (a[1] ?? '').padEnd(scale, '0')) - BigInt(b[0] + (b[1] ?? '').padEnd(scale, '0'))
+  if (delta === BigInt(0)) return '持平'
+  const digits = delta.toString().replace('-', '').padStart(scale + 1, '0')
+  const value = scale === 0 ? digits : digits.slice(0, -scale) + ('.' + digits.slice(-scale)).replace(/0+$/, '').replace(/\.$/, '')
+  return (delta > BigInt(0) ? '↑ ' : '↓ ') + value
+}
+
+function compareTerms(rows: GradeEntry[]): void {
+  for (let i = 0; i < rows.length - 1; i++) {
+    const row = rows[i]
+    const prior = rows[i + 1]
+    if (!prior.order || row.order !== prior.order + 1 ||
+      rows[i - 1]?.order === row.order || rows[i + 2]?.order === prior.order) continue
+    row.markChange = markChange(row.mark, prior.mark)
+    const before = prior.rank.split(' / ')
+    const after = row.rank.split(' / ')
+    if (prior.rank && row.rank && before[1] === after[1]) {
+      const change = Number(before[0]) - Number(after[0])
+      row.rankChange = change === 0 ? '持平' : (change > 0 ? '↑ ' : '↓ ') + Math.abs(change) + ' 名'
+    }
+  }
+}
+
 function summary(data: Record<string, Object>): GradeEntry {
   const row = new GradeEntry()
   row.term = field(data, 'from')
   const to = field(data, 'to')
-  row.title = row.term + (to && to !== row.term ? ' – ' + to : '')
+  row.title = row.term && to && to !== row.term ? row.term + ' – ' + to : row.term || to
   row.order = order(row.term)
   row.mark = field(data, 'average_text') || field(data, 'average')
   const rank = data['rank'] as number[]
@@ -95,10 +137,13 @@ function score(record: SchoolRecord): GradeEntry {
   row.exam = flag === '是'
   const kind = field(record.data, 'kind').replace(/成绩查询$/, '')
   const credit = field(c, '学分')
-  row.note = [row.term, kind, credit ? credit + ' 学分' : ''].filter((v: string) => !!v).join(' · ')
+  const type = row.exam ? '考试课' : flag === '否' ? '非考试课' : '类型未标明'
+  const extra = [kind, credit ? credit + ' 学分' : ''].filter((v: string) => !!v)
+  row.note = [row.term].concat(extra).join(' · ')
+  row.courseNote = [type].concat(extra).join(' · ')
   const fields = text(c, ['补考重修标记', '学生成绩类别', '开课院系', '课程性质', '课程类别', '参与学分绩',
     '成绩', '总成绩', '最终成绩', '成绩备注', '成绩提交时间'])
-  row.details = (row.exam ? '考试课' : flag === '否' ? '非考试课' : '类型未标明') + (fields ? '\n' + fields : '')
+  row.details = row.term + ' · ' + type + (fields ? '\n' + fields : '')
   return row
 }
 
@@ -131,7 +176,9 @@ export function records(raw: string, group: string): GradeEntry[] {
     }
     out.push(row)
   }
-  return out.sort((a: GradeEntry, b: GradeEntry) => b.order - a.order)
+  out.sort((a: GradeEntry, b: GradeEntry) => b.order - a.order)
+  if (group === 'semester') compareTerms(out)
+  return out
 }
 
 export function scores(rows: GradeEntry[], term: string, query: string, examOnly: boolean): GradeEntry[] {
@@ -143,8 +190,22 @@ export function scores(rows: GradeEntry[], term: string, query: string, examOnly
 export interface GradePoint {
   term: string
   label: string
+  value: number
   y: number
   connect: boolean
+}
+
+export function chartTicks(points: GradePoint[], rank: boolean): number[] {
+  if (!points.length) return []
+  const values = points.map((point: GradePoint) => point.value)
+  const low = Math.floor(Math.min(...values))
+  const step = Math.max(1, Math.ceil((Math.max(...values) - low) / 3))
+  return [0, 1, 2, 3].map((i: number) => low + (rank ? i : 3 - i) * step)
+}
+
+export function termAt(points: GradePoint[], x: number, width: number): string {
+  if (!points.length || width <= 0) return ''
+  return points[Math.min(points.length - 1, Math.max(0, Math.floor(x / width)))].term
 }
 
 export function chart(rows: GradeEntry[], rank: boolean): GradePoint[] {
@@ -155,16 +216,14 @@ export function chart(rows: GradeEntry[], rank: boolean): GradePoint[] {
     const parts = row.rank.split(' / ')
     const value = rank ? parts[0] : row.mark
     if (!value || !row.order || !Number.isFinite(Number(value))) continue
-    points.push({ term: row.term, label: rank ? '第' + value + '名' : value, y: Number(value),
+    points.push({ term: row.term, label: rank ? '第' + value + '名' : value, value: Number(value), y: 0,
       connect: row.order === previous + 1 && (!rank || cohort === parts[1]) })
     previous = row.order
     cohort = parts[1]
   }
-  const values = points.map((point: GradePoint) => point.y)
-  const low = Math.min(...values)
-  const high = Math.max(...values)
+  const ticks = chartTicks(points, rank)
   for (const point of points) {
-    point.y = high === low ? 60 : 24 + (rank ? point.y - low : high - point.y) * 76 / (high - low)
+    point.y = 32 + 98 * (point.value - ticks[0]) / (ticks[3] - ticks[0])
   }
   return points
 }

@@ -1,3 +1,6 @@
+import { TaskBoard } from '../TaskBoard'
+import { usage } from '../StatsUsage'
+import { Journal } from '../Journal'
 import { sections } from '../AcademicData'
 import { loadImportant } from '../Important'
 import { common } from '@kit.AbilityKit'
@@ -28,7 +31,10 @@ struct Index {
     } catch {
       this.s.notify('无法读取本机布局')
     }
-    this.s.onIdentity = () => loadGoals(this.s)
+    this.s.onIdentity = () => {
+      usage.account(!this.s.demo && this.s.account ? this.s.account.username : '')
+      loadGoals(this.s)
+    }
     this.s.browseCampus = () => {
       if (!host) return
       const ability = host as common.UIAbilityContext
@@ -48,7 +54,7 @@ struct Index {
     }
     if (host) {
       relationalStore.getRdbStore(host, { name: 'planner.db', encrypt: true, securityLevel: relationalStore.SecurityLevel.S3 })
-        .then((store: relationalStore.RdbStore) => this.s.attachStore(store))
+        .then((store: relationalStore.RdbStore) => { this.s.attachStore(store); usage.attach(store) })
         .catch(() => this.s.notify('无法打开本机待办'))
         .finally(() => { this.s.restore() })
     } else {
@@ -58,14 +64,19 @@ struct Index {
 
   @Builder
   destination(name: string, param: string) {
-    if ((!this.s.demo && !!sections[name]) || (this.s.demo && !this.s.state && ['考试安排', '空闲教室'].includes(name))) {
+    if (!this.s.demo && (name === '待办清单' || (name === '添加待办' && param === '待办清单') ||
+      (name === '内容详情' && param.startsWith('待办清单|')))) {
+      TaskBoard({ s: this.s, page: name, param: param })
+    } else if (!this.s.demo && name === '每日复盘') {
+      Journal({ s: this.s, page: name, param: param })
+    } else if ((!this.s.demo && !!sections[name]) || (this.s.demo && !this.s.state && ['考试安排', '空闲教室'].includes(name))) {
       NavDestination() {
         Academic({ s: this.s, page: name })
-      }.hideTitleBar(true).backgroundColor($r('app.color.canvas'))
+      }.onShown(() => usage.page(name)).hideTitleBar(true).backgroundColor($r('app.color.canvas'))
     } else {
       NavDestination() {
         Detail({ s: this.s, page: name, param: param })
-      }.title(name === '常用功能' ? '编辑常用功能' : (['教务处登录', '账号登录', '账号注册'].includes(name) && !this.s.demo ? '登录问小懂' : name)).backgroundColor($r('app.color.canvas'))
+      }.onShown(() => usage.page(name)).title(name === '常用功能' ? '编辑常用功能' : (['教务处登录', '账号登录', '账号注册'].includes(name) && !this.s.demo ? '登录问小懂' : name)).backgroundColor($r('app.color.canvas'))
     }
   }
 
@@ -90,9 +101,10 @@ struct Index {
           TabContent() { Features({ s: this.s }) }.tabBar(this.bar(1))
           TabContent() { Mine({ s: this.s }) }.tabBar(this.bar(2))
         }.barOverlap(true).barFloatingStyle({ barBottomMargin: 12 }).barHeight(63)
-          .barBackgroundColor($r('app.color.paper')).onChange((i: number) => this.tab = i).scrollable(false)
+          .barBackgroundColor($r('app.color.paper')).onChange((i: number) => { this.tab = i; usage.page(this.tabs[i]) }).scrollable(false)
       }
     }.hideTitleBar(true).mode(NavigationMode.Stack).navDestination(this.destination)
+      .onNavBarStateChange((visible:boolean) => { if (visible) usage.page(this.tabs[this.tab]) })
       .backgroundColor($r('app.color.canvas'))
   }
 }

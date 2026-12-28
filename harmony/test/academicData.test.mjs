@@ -75,7 +75,7 @@ function academicReader(session, section) {
   const method = file.slice(file.indexOf('  private async readData('),file.indexOf('  @Builder', file.indexOf('  private async readData(')))
   const Controller=Function('schoolError',stripTypeScriptTypes('class Reader {\n'+method+'\n}')+'\nreturn Reader')(schoolError)
   return Object.assign(new Controller(),{s:session,section,requestId:0,username:'reader',revision:1,
-    raw:'old',caption:'old',empty:'old',weeks:[1],fields:[1],jobs:[1],summary:[1]})
+    raw:'old',caption:'old',empty:'old',weeks:[1],fields:[1],jobs:[1],gpaRaw:'old'})
 }
 test('a failed reread after revocation cannot redisplay the old school records',async()=>{
   const session={account:{username:'reader'},signedIn:true,schoolRevision:2,schoolCopy:()=>'',api:async()=>{throw Error('Network unavailable')}}
@@ -83,7 +83,8 @@ test('a failed reread after revocation cannot redisplay the old school records',
   await page.readData(true)
   assert.equal(page.revision,2)
   assert.deepEqual([page.raw,page.caption,page.empty],['','',''])
-  for (const prop of ['weeks','fields','jobs','summary']) assert.deepEqual(page[prop],[])
+  assert.equal(page.gpaRaw,'')
+  for (const prop of ['weeks','fields','jobs']) assert.deepEqual(page[prop],[])
   assert.doesNotMatch(page.error,/显示已保存/)
 })
 test('returning to sync management refreshes the job list even with a same-day copy',async()=>{

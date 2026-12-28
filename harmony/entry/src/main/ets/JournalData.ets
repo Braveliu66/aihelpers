@@ -17,6 +17,10 @@ export function weekIndex(day: string): number {
   return (new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7
 }
 
+export function validDay(day: string): boolean {
+  return /^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day + 'T00:00:00Z')) && shiftDay(day, 0) === day
+}
+
 export function tomorrow(day: string, today: string): string {
   const target = shiftDay(day, 1)
   return day <= today && target >= today ? target : ''
@@ -71,11 +75,40 @@ export class Entry {
   count: number = 0
   done: number = -1
   titles: string[] = []
+  titleIds?: string[]
   removed: number = 0
 
   constructor(day: string) {
     this.day = day
   }
+}
+
+// Earlier books stored just the selected labels. Keep them removable without inventing a task link.
+export function snapshotId(e: Entry, index: number): string {
+  return e.titleIds?.[index] ?? 'legacy:' + e.titles[index]
+}
+
+export function toggleSnapshot(e: Entry, id: string, title: string): Entry {
+  const next = JSON.parse(JSON.stringify(e)) as Entry
+  const ids = e.titles.map((name: string, i: number) => snapshotId(e, i))
+  const index = ids.indexOf(id)
+  if (index < 0) {
+    ids.push(id)
+    next.titles.push(title)
+  } else {
+    ids.splice(index, 1)
+    next.titles.splice(index, 1)
+  }
+  next.titleIds = ids
+  return next
+}
+
+export function sameDraft(a: Entry, b: Entry): boolean {
+  return a.day === b.day && a.win === b.win && a.obstacle === b.obstacle && a.next === b.next &&
+    a.mood === b.mood && a.seconds === b.seconds && a.count === b.count && a.done === b.done &&
+    a.feelings.length === b.feelings.length && a.feelings.every((f: string) => b.feelings.includes(f)) &&
+    a.titles.length === b.titles.length && a.titles.every((name: string, i: number) =>
+      b.titles.some((other: string, j: number) => other === name && snapshotId(a, i) === snapshotId(b, j)))
 }
 
 export function hasContent(e: Entry): boolean {
@@ -103,17 +136,23 @@ export function recorded(book: JournalBook): string[] {
   return book.entries.filter((e: Entry) => !e.removed).map((e: Entry) => e.day)
 }
 
+export function canRestore(book: JournalBook, entry: Entry, dirtyDay: string, now: number = Date.now()): boolean {
+  return entry.day !== dirtyDay && entry.removed > 0 && entry.removed > now - 30 * dayMs &&
+    !recorded(book).includes(entry.day) && book.entries.some((e: Entry) => e.day === entry.day && e.removed === entry.removed)
+}
+
 export function editBook(book: JournalBook, entry: Entry, action: string, now: number = Date.now()): JournalBook {
   const next = new JournalBook()
   next.focus = book.focus
   next.tasks = book.tasks
-  const exists = recorded(book).includes(entry.day)
-  if (action === 'restore' && (exists || !entry.removed || entry.removed <= now - 30 * dayMs)) {
-    throw new Error('cannot restore')
-  }
-  if (entry.day > localDay(now) || !hasContent(entry)) throw new Error('invalid entry')
-  next.entries = book.entries.filter((e: Entry) => e.day !== entry.day || e.removed !== entry.removed)
-  const copy = JSON.parse(JSON.stringify(entry)) as Entry
+  if (!validDay(entry.day) || entry.day > localDay(now)) throw new Error('invalid date')
+  const current = book.entries.find((e: Entry) => e.day === entry.day && e.removed === entry.removed)
+  if (action === 'restore' && !canRestore(book, entry, '', now)) throw new Error('cannot restore')
+  if (action !== 'restore' && entry.removed) throw new Error('deleted entry')
+  const source = action === 'save' ? entry : current
+  if (!source || !hasContent(source)) throw new Error('invalid entry')
+  next.entries = book.entries.filter((e: Entry) => e !== current && (!e.removed || e.removed > now - 30 * dayMs))
+  const copy = JSON.parse(JSON.stringify(source)) as Entry
   copy.removed = action === 'trash' ? now : 0
   next.entries.unshift(copy)
   return next

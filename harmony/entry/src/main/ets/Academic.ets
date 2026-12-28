@@ -9,7 +9,7 @@ import { sampleExams } from './ExamBoardData'
 import { StudyProgress } from './StudyProgress'
 import { InnovationBoard } from './InnovationBoard'
 import { Session, icon } from './Session'
-import { Week, Lesson, SchoolRow, Card, parseWeeks, todayIndex, schoolDay, classTimes, cardsFor } from './Timetable'
+import { Week, Lesson, parseWeeks, todayIndex, schoolDay, classTimes } from './Timetable'
 import { Verification } from './SignIn'
 import { sections, schoolError, SchoolJob, schoolInfo, syncTitles, taskLabel, cetRows,
   profileFields, SchoolField, syncSection, SyncState } from './AcademicData'
@@ -92,7 +92,7 @@ export struct Academic {
   @State weeks: Week[] = []
   @State notice: string = ''
   @State revision: number = 0
-  @State summary: Card[] = []
+  @State gpaRaw: string = ''
   @State jobs: SchoolJob[] = []
   @State fields: SchoolField[] = []
   @State username: string = ''
@@ -183,7 +183,7 @@ export struct Academic {
     if (path === 'jobs') {
       this.jobs = JSON.parse(raw) as SchoolJob[]
     } else if (path === 'gpa' && this.section === 'scores') {
-      this.summary = cardsFor('gpa', JSON.parse(raw) as SchoolRow[], Date.now()).filter((row: Card) => row.title === '累计')
+      this.gpaRaw = raw
     } else if (path === 'schedule/snapshot') {
       this.weeks = parseWeeks(raw)
       setToday(this.s, this.weeks)
@@ -212,7 +212,7 @@ export struct Academic {
       this.weeks = []
       this.fields = []
       this.jobs = []
-      this.summary = []
+      this.gpaRaw = ''
     }
     this.username = owner.username
     this.revision = this.s.schoolRevision
@@ -249,19 +249,6 @@ export struct Academic {
     Text(title).fontSize(14).fontColor(active ? Color.White : $r('app.color.teal'))
       .padding({ left: 12, right: 12, top: 9, bottom: 9 }).borderRadius(18)
       .backgroundColor(active ? '#005E70' : $r('app.color.foam')).onClick(action)
-  }
-
-  @Builder
-  summaryPanel(data: Card) {
-    Row({ space: 8 }) {
-      ForEach(['学分绩', '成绩排名'], (title: string, i: number) => {
-        Column({ space: 5 }) {
-          Text(i ? '专业排名' : title).schoolCaption()
-          Text(this.s.gradesHidden ? '•••' : i ? data.group : data.value)
-            .fontSize(25).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1).onClick(() => this.s.open(title))
-      })
-    }.width('100%').padding(18).borderRadius(20).backgroundColor($r('app.color.paper'))
   }
 
   @Builder
@@ -372,10 +359,7 @@ export struct Academic {
       }
       this.chip('重新读取', false, () => this.readData(true))
     } else if (this.section === 'scores') {
-      ForEach(this.summary, (row: Card) => {
-        this.summaryPanel(row)
-      })
-      ScoreDetails({ s: this.s, raw: this.raw, hidden: this.s.gradesHidden })
+      ScoreDetails({ s: this.s, gpa: this.gpaRaw, raw: this.raw, hidden: this.s.gradesHidden })
     } else if (this.section === 'profile') {
       Column({ space: 8 }) {
         ForEach(this.fields, (field: SchoolField) => {
