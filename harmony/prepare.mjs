@@ -23,9 +23,10 @@ function tile(lines, color, start) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${gradient}<rect width="${size}" height="${size}" rx="14" ${fill}/><g transform="translate(${inset} ${inset}) scale(0.958333)">${strokes}</g></svg>`
 }
 
-for (const name of readdirSync(icons).filter(n => n.startsWith('mint_') && !n.endsWith('_on.xml') && n.endsWith('.xml'))) {
+for (const name of readdirSync(icons).filter(n => n.startsWith('mint_') && n.endsWith('.xml'))) {
   const paths = [...readFileSync(icons + name, 'utf8').matchAll(/android:pathData="([^"]+)"/g)]
-  const lines = paths.map(p => '<path fill="none" stroke="#005E70" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="' + p[1] + '"/>')
+  const lines = paths.map(p => name.endsWith('_on.xml') ? '<path fill="#005E70" d="' + p[1] + '"/>' :
+    '<path fill="none" stroke="#005E70" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="' + p[1] + '"/>')
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' + lines.join('') + '</svg>'
   const file = name.replace('.xml', '.svg')
   writeFileSync(out + file, svg)
@@ -90,7 +91,8 @@ art.palettes.forEach(([base, shade, light], i) => {
 })
 for (let i=0; i<4; i++) {
   frogLayer('outfit' + i, ['outfit' + i])
-  frogLayer('face' + i, ['face' + i, ...(i === 1 ? [] : i === 2 ? ['leftEye'] : ['leftEye','rightEye'])])
+  frogLayer('face' + i, ['face' + i])
+  frogLayer('eyes' + i, i === 1 ? [] : i === 2 ? ['leftEye'] : ['leftEye','rightEye'])
   frogLayer('accessory' + (i+1), ['accessory' + (i+1)])
 }
 

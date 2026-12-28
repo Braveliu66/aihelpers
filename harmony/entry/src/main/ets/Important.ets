@@ -1,18 +1,9 @@
+import { Highlight, visibleHighlights, hiddenKeys } from './HomeLayout'
 import { Session } from './Session'
 import { cardsFor, SchoolRow } from './Timetable'
 import { messageKey } from './ContentKey'
 
 const day = 86400000
-
-interface Highlight {
-  key: string
-  title: string
-  subtitle: string
-  page: string
-  param: string
-  due: number
-  changed: number
-}
 
 interface Bulletin {
   id: string
@@ -44,8 +35,20 @@ function rank(items: Highlight[], now: number): Highlight[] {
 }
 
 function preview(s: Session, items: Highlight[], hidden: string[]): void {
-  const active = items.find((row: Highlight) => !hidden.includes(row.key))
-  s.replace('重要事情', active ? [active.title.replace(/\|/g, '｜') + '|' + active.subtitle.replace(/\n/g, ' · ')] : [])
+  const active = visibleHighlights(items,hidden,s.school,s.gradesHidden,Date.now())
+  s.replace('重要事情',active.map((m:Highlight) => m.title.replace(/\|/g,'｜')+'|'+m.subtitle.replace(/\n/g,' · ')))
+  s.homeHighlights = items
+  s.homeHidden = hidden
+}
+
+export function setHomeHidden(s:Session,id:string,hide:boolean):boolean {
+  if (s.demo || !s.account || !s.signedIn || !s.homeHighlights.some((item:Highlight) => item.key === id)) return false
+  try {
+    const keys = hiddenKeys(JSON.parse(s.readLocal('important.hidden') || '[]') as string[],id,hide)
+    if (!s.saveLocal('important.hidden',JSON.stringify(keys))) return false
+    preview(s,s.homeHighlights,keys)
+    return true
+  } catch { s.notify('无法更新重要事情'); return false }
 }
 
 let sequence: number = 0
@@ -142,7 +145,7 @@ export struct Important {
 
   private change(key: string): void {
     const remove = this.hidden.includes(key)
-    const keys = remove ? this.hidden.filter((k: string) => k !== key) : this.hidden.concat([key])
+    const keys = hiddenKeys(this.hidden,key,!remove)
     if (this.s.saveLocal('important.hidden', JSON.stringify(keys))) {
       this.hidden = keys
       this.last = remove ? '' : key

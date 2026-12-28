@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { stripTypeScriptTypes } from 'node:module'
 import { readFileSync } from 'node:fs'
 const read = name => readFileSync(new URL('../entry/src/main/ets/'+name+'.ets',import.meta.url),'utf8')
-const model = read('Important').split('@Component')[0].replace(/^import .*$/gm,'').replaceAll('export ','')
-const {urgent,rank,loadImportant} = Function('cardsFor','messageKey',stripTypeScriptTypes(model)+'\nreturn {urgent,rank,loadImportant}')( (_, rows)=>rows, s=>s)
+const model = (read('HomeLayout')+'\n'+read('Important').split('@Component')[0]).replace(/^import .*$/gm,'').replaceAll('export ','')
+const {urgent,rank,loadImportant,setHomeHidden} = Function('cardsFor','messageKey',stripTypeScriptTypes(model)+'\nreturn {urgent,rank,loadImportant,setHomeHidden}')( (_, rows)=>rows, s=>s)
 const hour=3600000
 
 test('only active, urgent or soon expiring campus notices surface',()=>{
@@ -44,4 +44,19 @@ test('hidden grades remove both the card and alert, unmasked alerts contain no s
   s.gradesHidden=true
   assert.deepEqual((await loadImportant(s)).items,[])
   assert.deepEqual(s.rows,[])
+})
+test('home dismissal and undo persist only on success and reject stale keys',()=>{
+  let raw='["older"]'
+  const event={key:'notice:2',title:'公告',subtitle:'更新',page:'资讯正文',due:0}
+  const s={signedIn:true,account:{},homeHighlights:[event],replace:(_,rows)=>s.rows=rows,
+    readLocal:()=>raw,saveLocal:(_,value)=>{raw=value;return true}}
+  assert.equal(setHomeHidden(s,'notice:1',true),false)
+  assert.ok(setHomeHidden(s,event.key,true))
+  assert.deepEqual(s.rows,[])
+  assert.ok(setHomeHidden(s,event.key,false))
+  assert.deepEqual(s.rows,['公告|更新'])
+  assert.equal(raw,'["older"]')
+  s.saveLocal=()=>false
+  assert.equal(setHomeHidden(s,event.key,true),false)
+  assert.deepEqual(s.rows,['公告|更新'])
 })

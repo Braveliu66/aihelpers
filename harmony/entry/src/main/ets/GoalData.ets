@@ -65,8 +65,12 @@ export function progress(goals: Goal[], goal: Goal): string {
 }
 
 export function homeRows(goals: Goal[]): string[] {
-  return goals.filter((g: Goal) => !g.parent).map((g: Goal) => g.title.replace(/\|/g, '｜') + '|' +
-    (g.status === '进行中' ? progress(goals, g) || g.status : g.status))
+  return goals.filter((g: Goal) => !g.parent && g.status === '进行中')
+    .sort((a:Goal,b:Goal) => (a.end || '9999-12-31').localeCompare(b.end || '9999-12-31')).map((g:Goal) => {
+      const steps = goals.filter((child:Goal) => child.parent === g.id)
+      const done = steps.filter((child:Goal) => child.status === '已完成').length
+      return g.title.replace(/\|/g,'｜')+'|'+(steps.length ? '已完成阶段 · '+done+' / '+steps.length : g.status)
+    })
 }
 
 export function taskRow(title: string, day: string, today: string): string {

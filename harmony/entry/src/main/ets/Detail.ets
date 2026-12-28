@@ -24,6 +24,7 @@ import { CommunityPanel } from './CommunityPanel'
 import { AssistantPanel } from './AssistantPanel'
 import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { Session, frogs, icon, toggle } from './Session'
+import { homeLibrary, homeName } from './HomeLayout'
 import { cards, groups, move, states, timetable, Topic, lessonAt, periods, matchesSection, recordKey } from './Preview'
 
 @Extend(Text)
@@ -49,6 +50,7 @@ export struct Detail {
   @State filter: string = '全部'
   @State chosen: number = 0
   @State ordered: string[] = []
+  @State quick:string[] = []
   @State compact: string[] = []
   @State seconds: number = 1500
   @State agreed: boolean = false
@@ -77,6 +79,7 @@ export struct Detail {
     if (this.page === '首页卡片' || this.page === '常用功能') {
       this.ordered = (this.page === '首页卡片' ? this.s.layout : this.s.pins).slice()
       this.compact = this.s.small.slice()
+      this.quick = this.s.links.slice()
     }
     if (!this.s.demo && this.page === '数据统计') {
       try { syncClock(this.s, Date.now()) } catch { this.s.notify('专注记录暂时无法更新') }
@@ -202,7 +205,7 @@ export struct Detail {
   }
 
   options(): string[] {
-    if (this.page === '首页卡片') return cards
+    if (this.page === '首页卡片') return homeLibrary
     return groups.reduce((all: string[], group: string[]) => all.concat(group), new Array<string>())
   }
 
@@ -213,14 +216,14 @@ export struct Detail {
 
   @Builder
   editor() {
-    Text(this.page === '首页卡片' ? '拖动调整顺序，或点箭头移动。精简卡片只保留入口。' : '最多置顶 4 个常用功能，可全部移除。').hint()
+    Text(this.page === '首页卡片' ? '拖动调整顺序，或点箭头移动。半宽卡片会自动配对，也可以在首页长按编辑。' : '最多置顶 4 个常用功能，可全部移除。').hint()
     List({ space: 6 }) {
       ForEach(this.ordered, (name: string) => {
         ListItem() {
           Row({ space: 5 }) {
-            Text(name).fontColor($r('app.color.ink')).fontSize(15).layoutWeight(1)
+            Text(this.page === '首页卡片' ? homeName(name) : name).fontColor($r('app.color.ink')).fontSize(15).layoutWeight(1)
             if (this.page === '首页卡片') {
-              this.chip(() => this.compact.includes(name) ? '展开' : '精简', () => this.compact = toggle(this.compact, name))
+              this.chip(() => this.compact.includes(name) ? '放大' : '缩小', () => this.compact = toggle(this.compact, name))
             }
             if (this.ordered.indexOf(name) > 0) {
               this.chip('↑', () => this.reorder(this.ordered.indexOf(name), this.ordered.indexOf(name) - 1))
@@ -233,17 +236,32 @@ export struct Detail {
     Text('添加').heading()
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(this.options().filter((item: string) => !this.ordered.includes(item)), (name: string) => {
-        Button('＋ ' + name).fontSize(14).backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+        Button('＋ ' + (this.page === '首页卡片' ? homeName(name) : name)).fontSize(14).backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
           .margin(4).onClick(() => {
             if (this.page === '常用功能' && this.ordered.length >= 4) { this.toast('请先移除一项'); return }
             this.ordered = this.ordered.concat([name])
           })
       })
     }
+    if (this.page === '首页卡片' && this.ordered.includes('快捷入口')) {
+      Text('快捷入口 · 选择 1 至 4 项').heading()
+      Flex({wrap:FlexWrap.Wrap}) {
+        ForEach(this.s.homeLinks(),(name:string) => {
+          this.chip(() => (this.quick.includes(name) ? '✓ ' : '') + name,() => {
+            if (this.quick.length < 4 || this.quick.includes(name)) this.quick = toggle(this.quick,name)
+            else this.toast('最多选择 4 个入口')
+          })
+        })
+      }
+    }
     this.primary('完成', () => {
-      if (this.page === '首页卡片') { this.s.layout = this.ordered; this.s.small = this.compact }
-      else this.s.pins = this.ordered
-      this.s.savePreferences()
+      if (this.page === '首页卡片') {
+        if (this.ordered.includes('快捷入口') && !this.quick.length) { this.toast('请选择快捷入口'); return }
+        if (!this.s.saveHome(this.ordered,this.compact,this.ordered.includes('快捷入口') ? this.quick : [])) return
+      } else {
+        this.s.pins = this.ordered
+        this.s.savePreferences()
+      }
       this.back('布局已更新')
     })
     this.chip('恢复默认', () => {
@@ -299,7 +317,7 @@ export struct Detail {
             })
         }.width('100%')
       })
-      Text(this.page === '外观与动效' ? '仅改变问小懂的显示效果，重新启动后跟随系统。' : '仅演示偏好，不会请求系统权限或发送数据。').hint()
+      Text(this.page === '外观与动效' ? '浅深色重启后跟随系统，动效与触觉偏好保存在本机。' : '仅演示偏好，不会请求系统权限或发送数据。').hint()
     }.panel()
   }
 
@@ -704,6 +722,11 @@ export struct Detail {
             this.chip('浅色', () => this.appearance(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT))
             this.chip('深色', () => this.appearance(ConfigurationConstant.ColorMode.COLOR_MODE_DARK))
           }
+          Row() {
+            Text('首页与底栏动效').fontColor($r('app.color.ink')).layoutWeight(1)
+            Toggle({type:ToggleType.Switch,isOn:this.s.motion}).selectedColor($r('app.color.teal'))
+              .onChange((on:boolean) => { this.s.motion = on; this.s.savePreferences() })
+          }.width('100%').padding(16).backgroundColor($r('app.color.paper')).borderRadius(16)
           this.preferences(['触觉反馈'])
         } else {
           if (this.page === '隐私与安全') {

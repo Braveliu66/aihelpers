@@ -1,3 +1,5 @@
+import { curves } from '@kit.ArkUI'
+import { MintPage, pressCurve } from '../MintMotion'
 import { Inbox } from '../Inbox'
 import { Campus } from '../Campus'
 import { attachInbox, forgetSchoolInbox, checkLocal } from '../InboxService'
@@ -94,15 +96,47 @@ struct Index {
     }
   }
 
+  onPageShow():void {
+    if (this.tab === 0 && !this.s.busy) this.s.homeRevision++
+  }
+
+  onBackPress(): boolean {
+    if (this.s.homePicker) { this.s.homePicker = false; return true }
+    if (this.s.homeEditing) { this.s.homeEditing = false; return true }
+    return false
+  }
+
+  @State pressed:number = -1
+  private filled:Resource[] = [$r('app.media.mint_house_on'),$r('app.media.mint_grid_on'),$r('app.media.mint_user_on')]
+
   @Builder
-  bar(i: number) {
-    Column({ space: 2 }) {
-      Image(icon(this.tabs[i])).width(23).height(23)
-        .opacity(this.tab === i ? 1 : 0.75)
-      Text(this.tabs[i]).fontSize(12).fontWeight(this.tab === i ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.tab === i ? $r('app.color.teal') : $r('app.color.muted'))
-    }.width('94%').height(53).justifyContent(FlexAlign.Center).borderRadius(28)
-      .backgroundColor(this.tab === i ? $r('app.color.foam') : Color.Transparent)
+  bar() {
+    Stack({alignContent:Alignment.Start}) {
+      Row().width('33.333%').height(54).borderRadius(28).backgroundColor($r('app.color.foam'))
+        .translate({x:(100*this.tab)+'%'})
+        .animation(this.s.motion ? {curve:curves.interpolatingSpring(0,1,460,32.6)} : undefined)
+      Row() {
+        ForEach(this.tabs,(name:string,i:number) => {
+          Column({space:2}) {
+            Image(this.tab === i ? this.filled[i] : icon(name)).width(23).height(23)
+              .fillColor(this.tab === i ? $r('app.color.teal') : $r('app.color.ink'))
+            Text(name).fontSize(12).fontWeight(this.tab === i ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.tab === i ? $r('app.color.teal') : $r('app.color.ink'))
+          }.layoutWeight(1).height(54).justifyContent(FlexAlign.Center).borderRadius(28)
+            .scale({x:this.pressed === i ? 0.975 : 1,y:this.pressed === i ? 0.975 : 1})
+            .animation(this.s.motion ? pressCurve(this.pressed === i) : undefined)
+            .onTouch((event:TouchEvent) => { this.pressed = this.s.motion && event.type === TouchType.Down ? i : -1 })
+            .accessibilityText(name+(this.tab === i ? '，已选中' : ''))
+            .onClick(() => {
+              if (this.tab === i) return
+              this.tab = i
+              usage.page(name)
+              if (i === 0) this.s.homeRevision++
+            })
+        })
+      }.width('100%')
+    }.width('83%').constraintSize({maxWidth:338}).padding(5).borderRadius(36)
+      .backgroundColor($r('app.color.paper')).shadow({radius:12,color:'#30386863',offsetY:3}).margin({bottom:12})
   }
 
   build() {
@@ -110,15 +144,31 @@ struct Index {
       if (this.s.busy) {
         LoadingProgress().width(48).height(48).color($r('app.color.teal'))
       } else {
-        Tabs({ barPosition: BarPosition.End, index: this.tab }) {
-          TabContent() { Home({ s: this.s }) }.tabBar(this.bar(0))
-          TabContent() { Features({ s: this.s }) }.tabBar(this.bar(1))
-          TabContent() { Mine({ s: this.s }) }.tabBar(this.bar(2))
-        }.barOverlap(true).barFloatingStyle({ barBottomMargin: 12 }).barHeight(63)
-          .barBackgroundColor($r('app.color.paper')).onChange((i: number) => { this.tab = i; usage.page(this.tabs[i]) }).scrollable(false)
+        Stack({alignContent:Alignment.Bottom}) {
+          Tabs({ index: this.tab }) {
+            TabContent() {
+              MintPage({active:this.tab === 0, motion:this.s.motion}) {
+                Home({s:this.s,revision:this.s.homeRevision+'/'+this.s.taskEpoch+'/'+this.s.schoolRevision+
+                  '/'+this.s.school+'/'+this.s.scheduleReady})
+              }
+            }
+            TabContent() {
+              MintPage({active:this.tab === 1, motion:this.s.motion}) { Features({s:this.s}) }
+            }
+            TabContent() {
+              MintPage({active:this.tab === 2, motion:this.s.motion}) { Mine({s:this.s}) }
+            }
+          }.barHeight(0).animationDuration(0).scrollable(false)
+          if (!this.s.homeEditing) { this.bar() }
+        }.width('100%').height('100%')
       }
     }.hideTitleBar(true).mode(NavigationMode.Stack).navDestination(this.destination)
-      .onNavBarStateChange((visible:boolean) => { if (visible) usage.page(this.tabs[this.tab]) })
+      .onNavBarStateChange((visible:boolean) => {
+        if (visible) {
+          usage.page(this.tabs[this.tab])
+          if (this.tab === 0) this.s.homeRevision++
+        }
+      })
       .backgroundColor($r('app.color.canvas'))
   }
 }

@@ -10,7 +10,7 @@ for (const name of ['Timetable', 'GoalData', 'Feed', 'DailyData', 'FollowData'])
   for (const [key, uri] of modules) script = script.replaceAll("'./" + key + "'", "'" + uri + "'")
   modules.set(name, 'data:text/javascript;base64,' + Buffer.from(script).toString('base64'))
 }
-const { parseFollow, changeSource, toggleWatch, accepts, readFollow, sources } =
+const { parseFollow, changeSource, toggleWatch, accepts, readFollow, sources, homeAdvice } =
   await import(modules.get('FollowData'))
 const empty = parseFollow('')
 const one = { source: 'TASKS', id: '1', title: '复习' }
@@ -111,4 +111,35 @@ test('only matching week, term and current-day room snapshots are shown', async 
   batch.term = '本学期'
   batch.checked_at = new Date(now - 86400000).toISOString()
   assert.deepEqual(await rooms(), [])
+})
+test('home advice only uses opted-in local sources, respects exams, dismissal, expiry and withdrawal',()=>{
+  const now=Date.parse('2027-01-04T05:00:00+08:00')
+  const prefs={enabled:[],watches:[]}
+  const exam={key:'e1',scope:'term',data:{课程名称:'数学',考试具体时间:'2027年01月04日 10:00',start:'10:00',end:'12:00',考试地点:'A'}}
+  let reads=0, ignored=[]
+  const s={account:{expiresAt:now/1000+86400},signedIn:true,school:true,taskDocs:[],
+    readLocal:k=>JSON.stringify(k==='assistant.follow.v1'?prefs:ignored),
+    schoolCopy:()=>{reads++;return JSON.stringify([exam])}}
+  const key=v=>v
+  assert.equal(homeAdvice(s,now,key),undefined)
+  assert.equal(reads,0)
+  prefs.watches.push({source:'EXAMS',id:'term:e1',title:'数学'})
+  const note=homeAdvice(s,now,key)
+  assert.equal(note.page,'考试安排')
+  assert.match(note.reason,/今天考试/)
+  ignored=[note.key]
+  assert.equal(homeAdvice(s,now,key),undefined)
+  exam.data.考试地点='B'
+  assert.match(homeAdvice(s,now,key).detail,/B/)
+  assert.equal(homeAdvice(s,now+8*3600000,key),undefined)
+  s.school=false
+  assert.equal(homeAdvice(s,now,key),undefined)
+  prefs.enabled=['TASKS']
+  s.taskDocs=[{id:'t',title:'实验',date:'2027-01-03'}]
+  assert.equal(homeAdvice(s,now,key).page,'待办清单')
+  s.taskDocs[0].done=true
+  assert.equal(homeAdvice(s,now,key),undefined)
+  s.account.expiresAt=now/1000
+  s.school=true
+  assert.equal(homeAdvice(s,now,key),undefined)
 })

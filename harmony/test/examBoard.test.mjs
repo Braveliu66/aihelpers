@@ -76,3 +76,8 @@ test('offline sample can exercise all three tabs near a Beijing year boundary', 
     assert.deepEqual(view.rows.map(row => row.title), ['大学物理', '高等数学'])
   }
 })
+test('home strips cancelled exams even if a start time is known without changing the full list',()=>{
+  const raw=JSON.stringify([exam,{...exam,cancelled:true},{...exam,考试具体时间:'已取消'}].map(data=>({data})))
+  assert.equal(examEntries(raw,true).length,1)
+  assert.equal(examEntries(raw).length,3)
+})
