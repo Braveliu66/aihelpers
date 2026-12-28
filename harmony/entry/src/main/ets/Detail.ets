@@ -16,10 +16,8 @@ import { Focus } from './Focus'
 import { syncClock } from './FocusLogic'
 import { Events } from './Events'
 import { Stats } from './Stats'
-import { Inbox } from './Inbox'
 import { Daily } from './Daily'
 import { SignIn } from './SignIn'
-import { Campus } from './Campus'
 import { Favorites } from './Favorites'
 import { StudyPanel } from './StudyPanel'
 import { CommunityPanel } from './CommunityPanel'
@@ -604,10 +602,6 @@ export struct Detail {
           FollowPanel({ s: this.s })
         } else if (!this.s.demo && this.page === '数据与同步') {
           CacheSettings({ s: this.s })
-        } else if (!this.s.demo && ['校园资讯', '校招信息', '资讯正文'].includes(this.page)) {
-          Campus({ s: this.s, page: this.page, param: this.param })
-        } else if (!this.s.demo && ['消息中心', '消息通知', '通知设置'].includes(this.page)) {
-          Inbox({ s: this.s, page: this.page, param: this.param })
         } else if (!this.s.demo && this.page === 'AI 日报') {
           Daily({ s: this.s, page: this.page })
         } else if (!this.s.demo && ['目标与规划', '新建目标'].includes(this.page)) {
@@ -655,7 +649,7 @@ export struct Detail {
           })
         } else if (!this.s.demo && ['番茄专注','专注设置','专注统计','沉浸专注'].includes(this.page)) {
           Focus({ s: this.s, page: this.page })
-        } else if (!this.s.demo && ['活动日历', '我的活动', '活动详情'].includes(this.page)) {
+        } else if (!this.s.demo && ['活动日历', '我的活动', '活动详情', '发布活动', '编辑活动', '偏好与目标'].includes(this.page)) {
           Events({ s: this.s, page: this.page, param: this.param })
         } else if (!this.s.demo && this.page === '数据统计') {
           Stats({ s: this.s })

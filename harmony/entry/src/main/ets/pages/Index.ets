@@ -1,3 +1,6 @@
+import { Inbox } from '../Inbox'
+import { Campus } from '../Campus'
+import { attachInbox, forgetSchoolInbox, checkLocal } from '../InboxService'
 import { TaskBoard } from '../TaskBoard'
 import { usage } from '../StatsUsage'
 import { Journal } from '../Journal'
@@ -22,6 +25,9 @@ struct Index {
   @State tab: number = 0
   private tabs: string[] = ['首页', '功能', '我的']
 
+  private timer: number = -1
+  aboutToDisappear(): void { clearInterval(this.timer) }
+
   aboutToAppear(): void {
     const context = this.getUIContext()
     const host = context.getHostContext()
@@ -31,7 +37,11 @@ struct Index {
     } catch {
       this.s.notify('无法读取本机布局')
     }
+    this.s.onTaskChange = () => checkLocal(this.s)
+    this.s.onForgetSchool = () => { if (this.s.account) forgetSchoolInbox(this.s) }
+    this.timer = setInterval(() => checkLocal(this.s),30000)
     this.s.onIdentity = () => {
+      attachInbox(this.s)
       usage.account(!this.s.demo && this.s.account ? this.s.account.username : '')
       loadGoals(this.s)
     }
@@ -64,7 +74,11 @@ struct Index {
 
   @Builder
   destination(name: string, param: string) {
-    if (!this.s.demo && (name === '待办清单' || (name === '添加待办' && param === '待办清单') ||
+    if (!this.s.demo && ['消息中心','消息通知','通知设置'].includes(name)) {
+      Inbox({s:this.s,page:name})
+    } else if (!this.s.demo && ['校园资讯','校招信息','资讯正文'].includes(name)) {
+      Campus({s:this.s,page:name,param:param})
+    } else if (!this.s.demo && (name === '待办清单' || (name === '添加待办' && param === '待办清单') ||
       (name === '内容详情' && param.startsWith('待办清单|')))) {
       TaskBoard({ s: this.s, page: name, param: param })
     } else if (!this.s.demo && name === '每日复盘') {

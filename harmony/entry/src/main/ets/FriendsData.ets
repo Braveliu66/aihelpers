@@ -29,6 +29,7 @@ interface Registration {
 interface HistoryRow {
   roundId: string
   state: string
+  matchId?: string
   resultMode?: string
 }
 
@@ -50,6 +51,7 @@ export class FriendsSnapshot {
   registered: boolean = false
   registration: string = ''
   history: string[] = []
+  openRounds: string[] = []
 }
 
 export const modes: Record<string, string> = { 'friendship': '交朋友', 'partner': '找搭子', 'combined': '综合' }
@@ -58,14 +60,14 @@ const states: Record<string, string> = {
   'computing': '计算中', 'empty': '未匹配', 'ready': '待确认', 'expired': '已结束', 'matched': '已互选'
 }
 
-function roundDate(id: string): string {
+export function roundDate(id: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(id) || new Date(id + 'T00:00:00Z').toISOString().slice(0, 10) !== id) {
     throw new Error('Invalid round')
   }
   return id
 }
 
-function stamp(ms: number): string {
+export function stamp(ms: number): string {
   if (!Number.isSafeInteger(ms) || ms <= 0) throw new Error('Invalid time')
   return new Date(ms + 8 * 3600000).toISOString().slice(5, 16).replace('T', ' ')
 }
@@ -136,6 +138,7 @@ export async function readFriends(send: Request, active: () => boolean): Promise
     const history = JSON.parse(await get('friendship/history', send, active)) as History
     if (!history.items.length) throw new Error('History changed')
     view.history = history.items.map((row: HistoryRow) => {
+      if (row.matchId && ['ready', 'matched'].includes(row.state)) view.openRounds.push(row.roundId)
       const mode = row.resultMode ? modes[row.resultMode] : ''
       return roundDate(row.roundId) + ' · ' + (states[row.state] ?? '状态待核对') + (mode ? ' · ' + mode : '')
     })
@@ -249,15 +252,15 @@ export function preferredGender(mode: string, own: string): string {
   return 'any'
 }
 
-interface FriendIdentity extends RoundStatus {
+export interface FriendIdentity extends RoundStatus {
   gender: string
   grade?: string
   college?: string
 }
 
-async function fresh(d: FriendDraft, send: Request, active: () => boolean): Promise<FriendIdentity> {
+export async function fresh(d: FriendDraft, send: Request, active: () => boolean): Promise<FriendIdentity> {
   const check = JSON.parse(await get('school/profile/verification', send, active)) as Verification
-  if (!check.bound || !check.authorized || !check.verified) throw new Error('HTTP 403')
+  if (check.bound !== true || check.authorized !== true || check.verified !== true) throw new Error('HTTP 403')
   const status = JSON.parse(await get('friendship/status', send, active)) as FriendIdentity
   if (status.eligible !== true || (status.paused && d.action !== 'profile')) throw new Error('HTTP 403')
   if (d.action === 'register' || d.action === 'cancel') {

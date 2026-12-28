@@ -2,8 +2,17 @@ export const channels: Record<string, string> = {
   '': '全部', 'notice': '通知公告', 'lecture': '学术讲座', 'abroad': '留学咨询', 'disclosure': '信息公开',
   'job': '就业信息', 'fair': '专场招聘', 'internship': '实习信息', 'startup': '创新创业'
 }
-export function tabs(jobs: boolean): string[] {
-  return jobs ? ['', 'job', 'fair', 'internship', 'startup'] : ['', 'notice', 'lecture', 'abroad', 'disclosure']
+export function tabs(jobs: boolean, saved: string = ''): string[] {
+  if (!jobs) return ['', 'notice', 'lecture', 'abroad', 'disclosure']
+  const defaults = ['', 'job', 'fair', 'internship', 'startup']
+  const order = saved.split(',')
+  return order.length === defaults.length && defaults.every((key: string) => order.includes(key)) ? order : defaults
+}
+
+export function moveTab(order: string[], from: number, to: number): string[] {
+  const copy = order.slice()
+  copy.splice(to, 0, copy.splice(from, 1)[0])
+  return copy
 }
 
 const labels: Record<string, string> = {
@@ -22,12 +31,105 @@ export function detailPath(id: string): string {
   return 'campus/articles/' + checkedId(id)
 }
 
-export function articlePath(jobs: boolean, channel: string, query: string, active: boolean, cursor: string): string {
+export class Conditions {
+  publisher: string = ''
+  degree: string = ''
+  major: string = ''
+  from: string = ''
+  to: string = ''
+
+  count(): number {
+    return [this.publisher, this.degree, this.major, this.from, this.to].filter((v: string) => !!v.trim()).length
+  }
+
+  copy(): Conditions {
+    const result = new Conditions()
+    result.publisher = this.publisher
+    result.degree = this.degree
+    result.major = this.major
+    result.from = this.from
+    result.to = this.to
+    return result
+  }
+}
+
+function validDate(date: string): boolean {
+  if (!date) return true
+  const time = Date.parse(date)
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date
+}
+
+export function validRange(from: string, to: string): boolean {
+  return validDate(from) && validDate(to) && (!from || !to || from <= to)
+}
+
+export function articlePath(jobs: boolean, channel: string, query: string, active: boolean, cursor: string,
+  filter: Conditions = new Conditions()): string {
   let path = 'campus/articles?site=' + (jobs ? 'employment' : 'today') + '&activeOnly=' + (jobs && active)
   if (channel) path += '&channel=' + encodeURIComponent(channel)
   if (query.trim()) path += '&q=' + encodeURIComponent(query.trim())
+  if (filter.publisher.trim()) path += '&publisher=' + encodeURIComponent(filter.publisher.trim())
+  if (jobs && filter.degree) path += '&degree=' + encodeURIComponent(filter.degree)
+  if (jobs && filter.major.trim()) path += '&major=' + encodeURIComponent(filter.major.trim())
+  if (filter.from) path += '&from=' + encodeURIComponent(filter.from)
+  if (filter.to) path += '&to=' + encodeURIComponent(filter.to)
   if (cursor) path += '&cursor=' + checkedId(cursor)
   return path
+}
+
+export function versionsPath(jobs: boolean, channel: string, query: string, active: boolean, filter: Conditions): string {
+  return articlePath(jobs, channel, query, active, '', filter).replace('articles?', 'article-versions?')
+}
+
+export function validArticleLink(link: string): boolean {
+  return /^https:\/\/(today|job)\.hitwh\.edu\.cn(:443)?([/?#][^\s\\]*)?$/.test(link)
+}
+
+export function beijingDay(time: number): number {
+  return Math.floor((time + 28800000) / 86400000)
+}
+
+export function deadlineLabel(until: string, fair: boolean, now: number): string {
+  const end = Date.parse(until)
+  if (!Number.isFinite(end)) return ''
+  if (now >= end) return fair ? '已结束' : '已截止'
+  const days = beijingDay(end - 1) - beijingDay(now)
+  if (days > 7) return ''
+  return (days === 0 ? '今天' : days === 1 ? '明天' : days + ' 天后') + (fair ? '举办' : '截止')
+}
+
+export interface Version {
+  id: string
+  revision: number
+}
+
+export interface VersionList {
+  items: Version[]
+}
+
+export class Seen {
+  term: string = ''
+  versions: Record<string, number> = {}
+}
+
+export function seenKey(school: boolean): string {
+  return school ? 'feed.school.seen' : 'feed.account.seen'
+}
+
+export function isRead(seen: Seen, id: string, revision: number): boolean {
+  return (seen.versions[id] ?? 0) >= revision
+}
+
+export function mergeSeen(raw: string, term: string, entries: Version[]): Seen {
+  const saved = raw ? JSON.parse(raw) as Seen : new Seen()
+  const seen = saved.term === term ? saved : new Seen()
+  seen.term = term
+  for (const item of entries) {
+    const id = checkedId(item.id)
+    if (!Number.isInteger(item.revision) || item.revision < 1) throw new Error('Invalid revision')
+    seen.versions[id] = Math.max(seen.versions[id] ?? 0, item.revision)
+  }
+  return seen
 }
 
 interface RecordData {
@@ -37,6 +139,7 @@ interface RecordData {
   publisher: string | null
   channel: string
   publishedAt: string
+  link?: string
   activeUntil?: string | null
   summary: string | null
   body?: string | null
@@ -48,7 +151,13 @@ export interface Fact {
   value: string
 }
 
-export class Article {
+export class Article implements Version {
+  channel: string
+  link: string
+  meetingUrl: string
+  until: string
+  paragraphs: string[]
+  attribution: string
   id: string
   revision: number
   title: string
@@ -67,10 +176,13 @@ export class Article {
     this.publisher = row.publisher ?? ''
     this.category = channels[row.channel]
     this.date = new Date(Date.parse(row.publishedAt) + 8 * 3600000).toISOString().slice(0, 10)
-    this.body = row.body?.trim() || row.summary?.trim() || ''
-    if (row.activeUntil && Date.parse(row.activeUntil) <= Date.now()) {
-      this.status = row.channel === 'fair' ? '已结束' : '已截止'
-    }
+    this.channel = row.channel
+    this.link = row.link && validArticleLink(row.link) ? row.link : ''
+    this.until = row.activeUntil ?? ''
+    this.status = deadlineLabel(this.until, row.channel === 'fair', Date.now())
+    if (!this.status.startsWith('已')) this.status = ''
+    const site = tabs(false).includes(row.channel) ? '今日工大' : '哈工大就业网'
+    this.attribution = [this.publisher, site, this.date].filter((v: string) => !!v).join('  ·  ')
     const values: Record<string, string> = {}
     Object.keys(labels).forEach((key: string) => {
       const raw = row.facts[key]
@@ -82,11 +194,19 @@ export class Article {
         }
       }
     })
+    const meeting = row.facts['meetingUrl']
+    this.meetingUrl = typeof meeting === 'string' && /^https:\/\/[^\s\\/?#@]+([/?#][^\s\\]*)?$/.test(meeting) ? meeting : ''
+    const body = row.body?.trim() ?? ''
+    this.paragraphs = body.split(/\r\n?|\n/).filter((line: string) => !!line.trim())
+    const summary = row.summary?.trim() ?? ''
+    this.body = body || (row.channel !== 'notice' && summary !== this.title && !Object.values(values).includes(summary) ? summary : '')
     const keys = row.channel === 'job' || row.channel === 'internship' ?
       [values['positions'] ? 'positions' : 'jobCategories', 'degrees', 'location', 'deadline'] :
-      ['speaker', 'eventDate', 'eventTime', 'location', 'deadline', 'audience']
+      row.channel === 'fair' || row.channel === 'lecture' ?
+        ['speaker', 'eventDate', 'eventTime', values['location'] ? 'location' : 'meeting'] :
+        ['deadline', 'eventTime', 'location', 'audience', 'registrationTime']
     this.preview = keys.filter((key: string) => !!values[key])
-      .map((key: string) => (key === 'deadline' ? '截止 ' : '') + values[key]).join(' · ')
+      .map((key: string) => (key === 'deadline' ? '截止 ' : '') + values[key]).join('  ·  ')
   }
 }
 
@@ -100,11 +220,18 @@ interface ArticlePage {
   nextCursor: string
 }
 
-export function readFeed(raw: string, previous: Article[]): ArticlePage {
+export function readFeed(raw: string, previous: Article[], existing: Article[] = []): ArticlePage {
   const page = JSON.parse(raw) as PageData
   const merged = new Map<string, Article>()
   previous.forEach((item: Article) => merged.set(item.id, item))
-  page.items.forEach((row: RecordData) => merged.set(row.id, new Article(row)))
+  const prior = new Map<string, Article>()
+  existing.forEach((item: Article) => prior.set(item.id, item))
+  page.items.forEach((row: RecordData) => {
+    if (merged.has(row.id)) return
+    const next = new Article(row)
+    const old = prior.get(row.id)
+    merged.set(row.id, old && JSON.stringify(old) === JSON.stringify(next) ? old : next)
+  })
   return { items: Array.from(merged.values()), nextCursor: page.nextCursor === null ? '' : checkedId(page.nextCursor) }
 }
 
@@ -114,20 +241,44 @@ export function readDetail(raw: string, id: string): Article {
   return article
 }
 
+export class SourceInfo {
+  term: string = ''
+  states: Record<string, string> = {}
+}
+
 interface Source {
   channel: string
   state: string
 }
 interface Sources {
+  starts: string
   items: Source[]
 }
 
-export function sourceHint(raw: string, jobs: boolean, channel: string): string {
+export function readSources(raw: string): SourceInfo {
+  const data = JSON.parse(raw) as Sources
+  const info = new SourceInfo()
+  info.term = data.starts ?? ''
+  for (const item of data.items) info.states[item.channel] = item.state
+  return info
+}
+
+export function warnings(info: SourceInfo, order: string[], channel: string): string {
   const labels: Record<string, string> = {
-    'disabled': '未启用', 'pending': '待采集', 'refreshing': '更新中', 'failed': '更新失败', 'expired': '数据已过期'
+    'disabled': '未启用', 'pending': '待采集', 'refreshing': '更新中', 'failed': '部分更新失败', 'expired': '数据已过期'
   }
-  const selected = channel ? [channel] : tabs(jobs)
-  return (JSON.parse(raw) as Sources).items
-    .filter((item: Source) => selected.includes(item.channel) && !!labels[item.state])
-    .map((item: Source) => channels[item.channel] + ' · ' + labels[item.state]).join('\n')
+  return (channel ? [channel] : order).filter((key: string) => !!key && !!labels[info.states[key]])
+    .map((key: string) => channels[key] + ' · ' + labels[info.states[key]]).join('\n')
+}
+
+export function sourceHint(raw: string, jobs: boolean, channel: string): string {
+  return warnings(readSources(raw), tabs(jobs), channel)
+}
+
+export function feedMessage(error: string): string {
+  if (error === 'HTTP 401') return '请登录或重新验证账号'
+  if (error === 'HTTP 403') return '仅限本校学生查看，请先关联教务身份'
+  if (error === 'HTTP 404') return '这条信息已失效或不再公开'
+  if (error === 'HTTP 400') return '请检查日期或筛选条件'
+  return '暂时无法加载，请检查网络后重试'
 }

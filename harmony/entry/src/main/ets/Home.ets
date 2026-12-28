@@ -57,7 +57,14 @@ export struct Home {
         Text('今天').homeTitle().fontSize(31).lineHeight(41)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       this.headerAction($r('app.media.mint_sliders_horizontal'), '编辑首页', '首页卡片')
-      this.headerAction(icon('消息中心'), '消息中心', '消息中心')
+      Stack({alignContent:Alignment.TopEnd}) {
+        this.headerAction(icon('消息中心'), '消息中心', '消息中心')
+        if (!this.s.demo && this.s.account && this.s.inboxUnread > 0) {
+          Text(this.s.inboxUnread > 99 ? '99+' : String(this.s.inboxUnread)).fontSize(11).fontColor(Color.White)
+            .height(18).constraintSize({minWidth:18}).padding({left:4,right:4}).borderRadius(10)
+            .textAlign(TextAlign.Center).backgroundColor('#B33851').hitTestBehavior(HitTestMode.None)
+        }
+      }
     }.width('100%').margin({ bottom: 8 })
     if (!this.s.school && !this.s.demo) {
       Button('教务处登录 · 无需注册').fontSize(15).width('100%').height(40)

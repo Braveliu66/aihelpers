@@ -11,7 +11,15 @@ export interface Scope {
   grades: string[]
 }
 
-interface Identity {
+export interface Organization {
+  id: string
+  name: string
+}
+
+export interface Identity {
+  orgs?: Organization[]
+  colleges?: string[]
+  grades?: string[]
   college: string
   grade: string
 }
@@ -22,13 +30,11 @@ export interface Benefit {
   unit?: string
   label?: string
   condition?: string
-  scope: Scope
+  scope?: Scope
 }
 
-export interface Slot {
+export interface Slot extends Period {
   id: string
-  start: string
-  end?: string
   place: string
   limit?: number
   opens?: string
@@ -40,6 +46,9 @@ export interface Slot {
 
 export interface Activity {
   id: string
+  owned?: boolean
+  avatar?: string
+  orgId?: string
   version: number
   title: string
   state: string
@@ -71,6 +80,8 @@ export interface Mark {
   session: string
   followed: boolean
   registered: boolean
+  attended?: boolean
+  version?: number
 }
 
 export interface Choice {
@@ -147,16 +158,19 @@ export async function fetchEvents(fetch: (path: string) => Promise<string>, quer
 
 export function updateMark(marks: Mark[], next: Mark): Mark[] {
   const rest = marks.filter((m: Mark) => m.id !== next.id || m.session !== next.session)
-  if (next.followed || next.registered) rest.push(next)
+  if (next.followed || next.registered || next.attended) rest.push(next)
   return rest
 }
 
-export function mergeMarks(local: Mark[], remote: Mark[]): Mark[] {
+export function mergeMarks(local: Mark[], remote: Mark[], first: boolean = true): Mark[] {
   let result = remote.slice()
   local.forEach((m: Mark) => {
     const old = remote.find((r: Mark) => r.id === m.id && r.session === m.session)
-    result = updateMark(result, { id: m.id, session: m.session, followed: m.followed || !!old?.followed,
-      registered: m.registered || !!old?.registered })
+    const merged: Mark = { id: m.id, session: m.session, followed: first && m.followed || !!old?.followed,
+      registered: first && m.registered || !!old?.registered }
+    if (m.attended) merged.attended = true
+    if (m.version) merged.version = m.version
+    result = updateMark(result, merged)
   })
   return result
 }
@@ -186,11 +200,40 @@ function closed(event: Activity, slot: Slot, status: string, now: string): strin
   return status === '不在范围内' ? '不在参加范围' : ''
 }
 
-function overlaps(a: Slot, b: Slot): boolean {
+export interface Period {
+  start: string
+  end?: string
+}
+
+export interface Block extends Period {
+  label: string
+}
+
+export interface EventGoal {
+  type: string
+  amount: string
+  unit: string
+}
+
+export class EventPrefs {
+  goals: EventGoal[] = []
+  period: string = '不限时段'
+  interests: string[] = []
+  tasks: boolean = false
+}
+
+function overlaps(a: Period, b: Period): boolean {
   return (a.end ? b.start < a.end : b.start <= a.start) && (b.end ? a.start < b.end : a.start <= b.start)
 }
 
-export function choices(page: EventPage, marks: Mark[], now: string): Choice[] {
+function inPeriod(slot: Slot, period: string): boolean {
+  const hour = Number(slot.start.slice(11, 13))
+  if (period === '周末') return (new Date(slot.start.slice(0, 10) + 'T00:00:00Z').getUTCDay() + 6) % 7 >= 5
+  return period === '不限时段' || period === (hour < 12 ? '上午' : hour < 18 ? '下午' : '晚上')
+}
+
+export function choices(page: EventPage, marks: Mark[], now: string, prefs: EventPrefs = new EventPrefs(),
+  blocks: Block[] = []): Choice[] {
   const registered = new Map<string, Slot>()
   const school = new Set<string>()
   const others = new Set<string>()
@@ -206,22 +249,41 @@ export function choices(page: EventPage, marks: Mark[], now: string): Choice[] {
   page.items.forEach((event: Activity) => {
     const scope = event.eligible
     const status = event.source === 'school' && !scope.colleges.length && !scope.grades.length ? '待核对' : fit(scope, page.me)
+    let goalScore = 0
+    let goalReason = ''
+    if (status === '符合范围' && (event.creditVerified || event.verified)) {
+      event.benefits.forEach((b: Benefit) => {
+        const goal = prefs.goals.find((v: EventGoal) => b.type === v.type && b.unit === v.unit)
+        const amount = Number(b.amount)
+        if (!goal || fit(b.scope ?? scope, page.me) !== '符合范围' || !Number.isFinite(amount) || amount <= 0) return
+        const score = (event.creditVerified ? 60 : 30) + Math.floor(10 * Math.min(1, amount / Number(goal.amount)))
+        if (score > goalScore) {
+          goalScore = score
+          goalReason = '匹配' + benefits[b.type] + '目标 · ' + (event.creditVerified ? '认定有条件' : '组织声明待核实')
+        }
+      })
+    }
     event.sessions.forEach((slot: Slot) => {
       const mark: Mark = keyed.get(event.id + ':' + slot.id) ??
         { id: event.id, session: slot.id, followed: false, registered: false }
       const block = closed(event, slot, status, now)
       const waiting = !!slot.opens && slot.opens > now
-      let conflict = false
+      let conflict = blocks.find((item: Block) => overlaps(slot, item))?.label ?? ''
       registered.forEach((other: Slot, key: string) => {
-        if (key !== event.id + ':' + slot.id && overlaps(slot, other)) conflict = true
+        if (!conflict && key !== event.id + ':' + slot.id && overlaps(slot, other)) conflict = '已报名活动'
       })
-      const problem = block || (mark.registered ? '已标记报名' : status === '待核对' ? '参加资格待核对' :
-        conflict ? '与已报名活动时间冲突' : '')
+      const problem = block || (mark.registered ? '已标记报名' : mark.attended ? '已参加' : status === '待核对' ? '参加资格待核对' :
+        conflict ? '与' + conflict + '时间冲突' : '')
       const key = JSON.stringify([event.link, event.title, slot.start])
       const duplicate = event.state === 'published' && school.has(key) && others.has(key)
-      const score = problem ? -1 : (event.creditVerified ? 3 : event.verified ? 2 : 1) + (waiting ? 0 : 1)
+      const interested = prefs.interests.includes(event.kind)
+      const preferred = prefs.period !== '不限时段' && inPeriod(slot, prefs.period)
+      const reason = problem || goalReason || (interested && preferred ? '符合兴趣和时段' :
+        interested ? '符合你的兴趣' : preferred ? '符合偏好时段' : waiting ? '报名即将开放' : event.kind)
+      const score = problem ? -1 : (event.creditVerified ? 3 : event.verified ? 2 : 1) + (waiting ? 0 : 1) +
+        goalScore + (interested ? 10 : 0) + (preferred ? 5 : 0)
       rows.push({ event: event, slot: slot, mark: mark, fit: status, primary: !problem, score: score,
-        signup: !block && !waiting, reason: problem || (waiting ? '报名即将开放' : event.kind),
+        signup: !block && !waiting, reason: reason,
         folded: duplicate && event.source === 'school', alsoSchool: duplicate && event.source !== 'school' })
     })
   })
@@ -234,17 +296,73 @@ export function filterChoices(rows: Choice[], filters: string[], search: string,
   return rows.filter((row: Choice) => {
     const e = row.event
     const day = row.slot.start.slice(0, 10)
-    const hour = Number(row.slot.start.slice(11, 13))
     if (!mine && row.folded || only && !row.primary) return false
     if (filters[0] !== '全部类型' && filters[0] !== e.kind) return false
     if (filters[1] !== '全部认定' && !e.benefits.some((b: Benefit) => benefits[b.type] === filters[1])) return false
     if (filters[2] !== '全部来源' && sources[e.source] !== filters[2] && !(filters[2] === '官网' && row.alsoSchool)) return false
     if (filters[3] === '今天' && day !== today || filters[3] === '明天' && day !== shift(today, 1) ||
       filters[3] === '近 7 天' && (day < today || day > shift(today, 6))) return false
-    if (filters[4] === '周末') {
-      if ((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7 < 5) return false
-    } else if (filters[4] !== '不限时段' && filters[4] !== (hour < 12 ? '上午' : hour < 18 ? '下午' : '晚上')) return false
+    if (!inPeriod(row.slot, filters[4])) return false
     return !query || [e.title, e.kind, e.host, e.nickname, e.summary, row.slot.place]
       .some((v: string | undefined) => !!v && v.toLowerCase().includes(query))
   })
+}
+
+export function moveMonth(day: string, n: number): string {
+  const month = new Date(day.slice(0, 8) + '01T00:00:00Z')
+  month.setUTCMonth(month.getUTCMonth() + n + 1, 0)
+  month.setUTCDate(Math.min(month.getUTCDate(), Number(day.slice(8))))
+  return month.toISOString().slice(0, 10)
+}
+
+export function eventRows(rows: Choice[], tab: string, section: string, date: string, today: string): Choice[] {
+  const end = shift(today, 30)
+  const found = new Set<string>()
+  const list = rows.filter((c: Choice) => {
+    const day = c.slot.start.slice(0, 10)
+    if (tab === '日历') return day === date
+    if (tab === '我的') {
+      if (section === '关注') return c.mark.followed
+      if (section === '报名') return c.mark.registered
+      if (section === '已参加') return !!c.mark.attended
+      if (!c.event.owned) return false
+    } else if (c.event.state !== 'published' || day < today || day > end) return false
+    if (found.has(c.event.id)) return false
+    found.add(c.event.id)
+    return true
+  })
+  if (tab === '日历' || tab === '我的' && section !== '发布') list.sort((a: Choice, b: Choice) => a.slot.start.localeCompare(b.slot.start))
+  return list
+}
+
+export function linkHost(link: string): string {
+  return /^https?:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)(?::\d{1,5})?(?:[/?#][^\s\\]*)?$/.exec(link)?.[1] ?? ''
+}
+
+function minute(value: string): boolean {
+  const time = Date.parse(value + ':00Z')
+  return /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value) && Number.isFinite(time) && new Date(time).toISOString().slice(0, 16) === value
+}
+
+export function draftProblem(draft: Activity): string {
+  if (draft.id && (draft.version < 1 || !draft.owned || draft.state === 'cancelled')) return '请从我的发布管理最新版本'
+  if (!draft.title.trim() || draft.title.length > 100) return '请填写不超过 100 字的标题'
+  if (!draft.orgId && (!draft.nickname.trim() || draft.nickname.length > 30)) return '请填写不超过 30 字的昵称'
+  if ((draft.summary ?? '').length > 3000 || (draft.host ?? '').length > 100) return '概述最多 3000 字，主办方最多 100 字'
+  if (draft.link && !linkHost(draft.link)) return '请检查活动来源链接'
+  const slots = draft.sessions
+  if (!slots.length || slots.length > 20 || new Set(slots.map((s: Slot) => s.id)).size !== slots.length) return '请保留 1 到 20 个不同场次'
+  if (draft.benefits.length > 10) return '认定信息最多 10 条'
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i]
+    const prefix = '第 ' + (i + 1) + ' 场 · '
+    if (!s.id.trim() || s.id.length > 64) return prefix + '请检查场次标识'
+    if (!minute(s.start) || s.end && !minute(s.end) || s.opens && !minute(s.opens) || s.deadline && !minute(s.deadline)) return prefix + '请检查日期和时间'
+    if (s.end && s.end <= s.start) return prefix + '结束时间须晚于开始时间'
+    if (s.limit && (s.limit < 0 || !Number.isInteger(s.limit))) return prefix + '请检查限额'
+    if (s.deadline && s.deadline > (s.end || s.start)) return prefix + '请检查报名截止时间'
+    if (s.opens && s.opens > (s.deadline || s.end || s.start)) return prefix + '请检查开放报名时间'
+    if (s.signup && !linkHost(s.signup)) return prefix + '请检查报名链接'
+  }
+  return ''
 }

@@ -37,6 +37,10 @@ export interface MarketThread {
   state: string
   ended: string
   title: string
+  price: number
+  photo: boolean
+  reserved: boolean
+  reservedHere: boolean
   lastAt: number
   lastId: string
   unread: number
@@ -53,6 +57,7 @@ export interface MarketRelation {
 export interface MarketBox {
   me: MarketPerson
   threads: MarketThread[]
+  restricted: MarketThread[]
   relations: MarketRelation[]
   schoolsReady: boolean
 }
@@ -98,6 +103,20 @@ export function marketTime(at: number): string {
   return at ? new Date(at + 28800000).toISOString().slice(0, 16).replace('T', ' ') : ''
 }
 
+export function marketMeeting(when: string, place: string, now: number): string {
+  const at = Date.parse(when.replace(' ', 'T') + ':00+08:00')
+  if (!Number.isFinite(at) || at <= now || marketTime(at) !== when || !place.trim() ||
+    place.length > 80 || /[\x00-\x1f]/.test(place)) return ''
+  return when + ' · ' + place.trim()
+}
+
+export function marketInvitation(row: MarketThread, latest: MarketMessage | undefined, now: number): string {
+  if (row.ended || row.state !== 'accepted' || !visibleThread(row) || !latest || latest.mine ||
+    latest.thread !== row.id || latest.id !== row.lastId || !latest.text.startsWith('面交邀请 · ')) return ''
+  const detail = latest.text.slice('面交邀请 · '.length)
+  return marketMeeting(detail.slice(0, 16), detail.slice(19), now) === detail ? detail : ''
+}
+
 export function cents(value: string): number {
   const text = value.trim()
   if (!/^[0-9]{1,7}(\.[0-9]{1,2})?$/.test(text)) return -1
@@ -118,6 +137,24 @@ export class MarketFilter {
   max: string = ''
   sort: number = 0
   period: number = 0
+
+  copy(): MarketFilter {
+    const draft = new MarketFilter()
+    draft.term = this.term
+    draft.category = this.category
+    draft.condition = this.condition
+    draft.school = this.school
+    draft.min = this.min
+    draft.max = this.max
+    draft.sort = this.sort
+    draft.period = this.period
+    return draft
+  }
+
+  count(): number {
+    return [!!this.condition, !!this.school, !!this.period, !!(this.min.trim() || this.max.trim()), !!this.sort]
+      .filter((selected: boolean) => selected).length
+  }
 
   valid(): boolean {
     const low = this.min.trim() ? cents(this.min) : 0
@@ -180,10 +217,13 @@ export async function readMarket(s: Session, enter: boolean): Promise<MarketBox 
   const box = JSON.parse(await s.api('market/inbox')) as MarketBox
   if (s.account !== owner) throw new Error('Session changed')
   id(box.me.id)
+  box.restricted = box.threads.filter((r: MarketThread) => (r.state === 'accepted' || r.state === 'pending') &&
+    (r.mode === 'mute' || r.mode === 'block' || r.blocked))
   box.threads = box.threads.filter(visibleThread)
-  for (const row of box.threads) {
+  for (const row of box.threads.concat(box.restricted)) {
     id(row.id)
     id(row.item)
+    id(row.peer.id)
   }
   if (enter) s.saveLocal('market.opened', '1')
   return box
@@ -229,13 +269,13 @@ async function postMarket(s: Session, body: string): Promise<TradeResult> {
 
 // 仅按用户选中的会话查阅临时中转件。不会标为已读、确认接收或删除。
 export async function pendingPage(s: Session, row: MarketThread, after: string,
-  active: () => boolean = () => true): Promise<Pending> {
+  active: () => boolean = () => true, me: string = ''): Promise<Pending> {
   const owner = s.account
   if (!owner || s.demo || !visibleThread(row)) throw new Error('Unavailable thread')
   const path = 'market/pending?images=true&thread=' + id(row.id) + (after ? '&after=' + id(after) : '')
   // 中转件仍会包含静默消息，展开前复核其他设备修改过的联系限制。
   const box = JSON.parse(await s.api('market/inbox')) as MarketBox
-  if (!active() || owner !== s.account || !box.threads.some((current: MarketThread) =>
+  if (!active() || owner !== s.account || (me && box.me.id !== me) || !box.threads.some((current: MarketThread) =>
     current.id === row.id && current.item === row.item && current.peer.id === row.peer.id && visibleThread(current))) {
     throw new Error('Unavailable thread')
   }
@@ -338,6 +378,52 @@ export class TradeActions {
     return box
   }
 
+  async item(row: MarketThread): Promise<MarketItem> {
+    const box = await this.verify(row)
+    this.check()
+    if (row.ended || box.threads.find((r: MarketThread) => r.id === row.id)?.ended) throw new Error('Ended')
+    const scopes = row.selling ? ['mine'] : box.me.student ? ['campus', 'city'] : ['city']
+    for (const scope of scopes) {
+      const goods = await readGoods(this.s, scope)
+      this.check()
+      const item = goods.find((r: MarketItem) => r.id === row.item)
+      if (item && item.seller.id === (row.selling ? this.me : row.peer.id)) return item
+    }
+    throw new Error('Unavailable item')
+  }
+
+  async moderate(op: string, peer: MarketPerson, mode: string, reason: string, item?: MarketItem,
+    row?: MarketThread): Promise<void> {
+    this.check()
+    if (this.busy || id(peer.id) === this.me || (row && row.peer.id !== peer.id)) throw new Error('Invalid peer')
+    this.busy = true
+    try {
+      const box = row ? await this.verify(row) : JSON.parse(await this.s.api('market/inbox')) as MarketBox
+      this.check()
+      const rule = box.relations.find((r: MarketRelation) => r.peer.id === peer.id)
+      if (box.me.id !== this.me || (rule?.mode ?? 'normal') !== mode || (!rule && !row && !item)) {
+        throw new Error('Changed contact')
+      }
+      if (item) {
+        const items = await readGoods(this.s, item.scope)
+        this.check()
+        if (item.seller.id !== peer.id || !items.some((r: MarketItem) =>
+          r.id === item.id && r.seller.id === peer.id)) throw new Error('Unavailable item')
+      }
+      if (op === 'report' || op === 'reportItem') {
+        if (!reason.trim() || reason.length > 300 || reason.includes('\0') ||
+          (op === 'reportItem' && !item)) throw new Error('Invalid report')
+        await postMarket(this.s, JSON.stringify({ op: 'report', peer: op === 'report' ? peer.id : undefined,
+          item: op === 'reportItem' ? item?.id : undefined, reason: reason.trim() }))
+      } else if ((op === 'mute' && mode === 'normal') || (op === 'block' && mode !== 'block') ||
+        (op === 'normal' && rule)) {
+        await postMarket(this.s, JSON.stringify({ op: 'relation', peer: peer.id, mode: op }))
+      } else throw new Error('Invalid action')
+    } finally {
+      this.busy = false
+    }
+  }
+
   async receive(row: MarketThread, page: MarketMessage[]): Promise<void> {
     if (this.busy || !page.length || page.length > 100) throw new Error('Invalid page')
     this.busy = true
@@ -399,7 +485,12 @@ export class TradeActions {
       const target = id(row?.id ?? item?.id ?? '')
       if (row) {
         if (item || row.state !== 'accepted') throw new Error('Unavailable thread')
-        await this.verify(row)
+        const box = await this.verify(row)
+        if (text.startsWith('面交邀请 · ') || text.startsWith('确认面交 · ') ||
+          text === '这个安排不方便，暂不接受面交邀请。') {
+          const current = box.threads.find((r: MarketThread) => r.id === row.id)
+          if (!current || current.ended || row.ended || current.lastId !== row.lastId) throw new Error('Changed meeting')
+        }
       } else if (!item || item.seller.id === this.me || item.reserved) {
         throw new Error('Unavailable item')
       } else {
@@ -407,8 +498,13 @@ export class TradeActions {
         const box = JSON.parse(await this.s.api('market/inbox')) as MarketBox
         this.check()
         if (box.me.id !== this.me || box.relations.some((r: MarketRelation) => r.peer.id === seller) ||
-          box.threads.some((r: MarketThread) => r.peer.id === seller && !visibleThread(r))) {
+          box.threads.some((r: MarketThread) => r.peer.id === seller && (r.mode !== 'normal' || r.blocked))) {
           throw new Error('Unavailable seller')
+        }
+        const goods = await readGoods(this.s, item.scope)
+        this.check()
+        if (!goods.some((r: MarketItem) => r.id === target && r.seller.id === seller && !r.reserved)) {
+          throw new Error('Unavailable listing')
         }
       }
       const key = this.key(target)
@@ -417,7 +513,7 @@ export class TradeActions {
         thread: row?.id, item: item?.id, text: text || undefined, photo: photo || undefined }
       if (previous && JSON.stringify(previous) !== JSON.stringify(request)) throw new Error('Pending message')
       const body = JSON.stringify(request)
-      if (!this.s.saveLocal(key, body)) throw new Error('storage')
+      if (!this.s.saveLocal(key, body) || this.s.readLocal(key) !== body) throw new Error('storage')
       let result: TradeResult
       try {
         result = await postMarket(this.s, body)

@@ -1,9 +1,11 @@
+import { setInboxForeground, tapNotice } from './InboxService'
 import { usage } from './StatsUsage'
-import { UIAbility, ConfigurationConstant } from '@kit.AbilityKit'
+import { UIAbility, ConfigurationConstant, Want } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
 
 export default class EntryAbility extends UIAbility {
-  onCreate(): void {
+  onCreate(want:Want): void {
+    this.onNewWant(want)
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET)
     } catch {
@@ -11,7 +13,13 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  onBackground(): void { usage.background() }
+  onNewWant(want:Want):void {
+    if (want.action === 'wenxiaodong.INBOX') tapNotice()
+  }
+
+  onForeground(): void { setInboxForeground(true) }
+
+  onBackground(): void { setInboxForeground(false); usage.background() }
 
   onWindowStageDestroy(): void { usage.background() }
 

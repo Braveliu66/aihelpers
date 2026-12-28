@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 const source = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/InboxModel.ets', import.meta.url), 'utf8'))
-const { messages, changes, filtered, syncInbox } =
+const { messages, changes, filtered, syncInbox, delivery, noticeTarget, showMessages } =
   await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const hash = s => createHash('sha256').update(s).digest('hex')
 const notice = { id: 'a', title: '公告', body: '公告正文', created: 1, read: false, deleted: false, favorite: false }
@@ -70,4 +70,30 @@ test('denied access to message state cannot expose deleted interaction summaries
     throw new Error('HTTP 401')
   }
   await assert.rejects(syncInbox([], send, () => true, hash), /HTTP 401/)
+})
+test('delivery can only follow durable save and is unrelated to opening and bulk read',async()=>{
+ const items=messages({...notices,items:[{...notice,delivered:false},{...notice,id:'b',delivered:true}]},[],hash)
+ const writes=[]
+ const send=async(path,method,body)=>writes.push([path,method,JSON.parse(body)])
+ assert.equal(await delivery(items,()=>false,send,()=>true),false)
+ assert.equal(writes.length,0)
+ assert.equal(await delivery(items,()=>true,send,()=>false),false)
+ assert.equal(writes.length,0)
+ assert.equal(await delivery(items,()=>true,send,()=>true),true)
+ assert.deepEqual(writes,[['notices/state','POST',{ids:['a'],action:'delivered'}]])
+})
+test('untrusted target is not a navigation path; categories, expiry and local marks use Android rules',()=>{
+ const target='c8df8a71-20ec-457a-89af-a4e62e08595d'
+ const list=messages({...notices,activities:[{...activity,target}]},[],hash)
+ assert.deepEqual(noticeTarget(list[0]),{page:'好物详情',param:target})
+ assert.deepEqual(noticeTarget({...list[0],target:'https://untrusted'}),{page:'好物分享',param:''})
+ assert.equal(noticeTarget({...list[0],type:'unknown'}).page,'')
+ const local={...list[0],type:'task',local:true}
+ assert.deepEqual(changes([local],'mark'),[])
+ assert.equal(filtered([local],'规划',true).length,1)
+ const old=90*86400000+2
+ assert.equal(showMessages([local],old).length,0)
+ assert.equal(showMessages([{...local,favorite:true}],old).length,1)
+ assert.equal(showMessages([{...local,important:true}],old).length,1)
+ assert.equal(showMessages([local,local],2).length,1)
 })

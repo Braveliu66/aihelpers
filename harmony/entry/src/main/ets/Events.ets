@@ -1,14 +1,18 @@
+import { common } from '@kit.AbilityKit'
+import { EventEditor } from './EventEditor'
+import { EventSettings } from './EventSettings'
 import { Session } from './Session'
 import { RemotePhoto } from './RemotePhoto'
 import { Activity, Benefit, Choice, EventPage, Mark, benefits, sources, options, choices, beijingMinute, dates,
-  shift, rangeQuery, detailQuery, filterChoices, scopeLabel, fit } from './EventData'
-import { saved, refreshEvents, setSync, setMark, loadEventCard } from './EventService'
+  Block, linkHost, moveMonth, eventRows, shift, rangeQuery, detailQuery, filterChoices, scopeLabel, fit } from './EventData'
+import { eventAction, eventBlocks, eventPreferences, saved, refreshEvents, setSync, setMark, loadEventCard } from './EventService'
 
 export { loadEventCard }
 
 interface DayCell {
   day: string
   marked: boolean
+  scheduled: boolean
 }
 
 @Extend(Text)
@@ -39,13 +43,23 @@ export struct Events {
   @State busy: boolean = false
   @State errorText: string = ''
   @State selected: string = ''
+  @State actionName: string = ''
+  @State note: string = ''
   private timer: number = -1
   private generation: number = 0
   private ownerId: string = ''
   private publishedByMe: boolean = false
 
   aboutToAppear(): void {
-    if (this.page === '我的活动') this.tab = '我的'
+    if (this.page === '偏好与目标') return
+    if (this.page === '我的活动') {
+      this.tab = '我的'
+      if (this.param === '发布') this.section = '发布'
+    }
+    if (this.page === '编辑活动') {
+      this.ownerId = this.param
+      this.publishedByMe = true
+    }
     if (this.page === '活动详情') {
       this.publishedByMe = this.param.startsWith('mine:')
       const key = this.publishedByMe ? this.param.slice(5) : this.param
@@ -62,11 +76,11 @@ export struct Events {
   }
 
   fail(message: string): void {
-    if (['HTTP 401', 'HTTP 403', 'HTTP 404'].includes(message)) {
+    if (['HTTP 401', 'HTTP 403', 'HTTP 404', 'HTTP 409'].includes(message)) {
       this.s.replace('活动日历', [])
       this.data = undefined
     }
-    this.errorText = message === 'HTTP 403' ? '请先核实威海校区教务身份' :
+    this.errorText = message === 'HTTP 409' ? '活动版本已变化，请刷新后重新核对' : message === 'HTTP 403' ? '请先核实威海校区教务身份' :
       message === 'HTTP 404' ? '活动已不可见' : message === 'HTTP 401' ? '请重新登录' :
         message === 'Local save' ? '本机保存失败，请刷新核对状态' : '暂时无法核对活动，请刷新重试'
   }
@@ -76,18 +90,21 @@ export struct Events {
     if (!owner || this.s.demo || !this.s.signedIn) return
     const seq = ++this.generation
     this.errorText = ''
+    this.actionName = ''
+    this.note = ''
     this.data = undefined
     this.busy = true
     try {
       const mine = this.tab === '我的'
       const calendar = this.tab === '日历'
-      const query = this.page === '活动详情' ? detailQuery(this.ownerId, this.publishedByMe) :
+      const query = this.page === '活动详情' || this.page === '编辑活动' ? detailQuery(this.ownerId, this.publishedByMe) :
         mine && this.section === '发布' ? 'mine=true' : rangeQuery(calendar ? this.day : this.now.slice(0, 10), calendar)
       const page = await refreshEvents(this.s, query, false, mine && this.section !== '发布')
       if (seq !== this.generation || this.s.account !== owner) return
-      if (this.page === '活动详情' && (page.items.length !== 1 || page.items[0].id !== this.ownerId)) {
+      if ((this.page === '活动详情' || this.page === '编辑活动') && (page.items.length !== 1 || page.items[0].id !== this.ownerId)) {
         throw new Error('HTTP 404')
       }
+      if (this.page === '编辑活动' && (!page.items[0].owned || page.items[0].state === 'cancelled')) throw new Error('HTTP 403')
       if (this.page === '活动详情' && !this.selected) this.selected = page.items[0].sessions[0].id
       this.data = page
     } catch (error) {
@@ -117,7 +134,8 @@ export struct Events {
 
   all(): Choice[] {
     if (!this.data) return []
-    return choices(this.data, saved(this.s).items, this.now)
+    const prefs = eventPreferences(this.s)
+    return choices(this.data, saved(this.s).items, this.now, prefs, eventBlocks(this.s, prefs))
   }
 
   visible(): Choice[] {
@@ -125,22 +143,49 @@ export struct Events {
   }
 
   rows(): Choice[] {
+    return eventRows(this.visible(), this.tab, this.section, this.day, this.now.slice(0, 10))
+  }
+
+  blocks(): Block[] {
+    return eventBlocks(this.s, eventPreferences(this.s))
+  }
+
+  publishDay(): string {
     const today = this.now.slice(0, 10)
-    const end = shift(today, 30)
-    const found = new Set<string>()
-    const list = this.visible().filter((c: Choice) => {
-      const day = c.slot.start.slice(0, 10)
-      if (this.tab === '日历') return day === this.day
-      if (this.tab === '我的') {
-        if (this.section === '关注') return c.mark.followed
-        if (this.section === '报名') return c.mark.registered
-      } else if (c.event.state !== 'published' || day < today || day > end) return false
-      if (found.has(c.event.id)) return false
-      found.add(c.event.id)
-      return true
-    })
-    if (this.tab !== '推荐') list.sort((a: Choice, b: Choice) => a.slot.start.localeCompare(b.slot.start))
-    return list
+    return this.param > today && /^\d{4}-\d\d-\d\d$/.test(this.param) ? this.param : shift(today, 1)
+  }
+
+  visit(link: string): void {
+    if (!linkHost(link)) return
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+    context.openLink(link).catch(() => this.s.notify('无法打开链接，请检查网址或浏览器'))
+  }
+
+  mark(row: Choice, followed: boolean, registered: boolean, attended: boolean): void {
+    this.change({ id: row.event.id, session: row.slot.id, followed: followed, registered: registered,
+      attended: attended, version: row.event.version })
+  }
+
+  async respond(event: Activity): Promise<void> {
+    const owner = this.s.account
+    if (!owner || this.busy || !this.actionName) return
+    const seq = this.generation
+    const cancel = this.actionName === '取消活动'
+    this.busy = true
+    try {
+      await eventAction(this.s, event, cancel, this.note)
+      if (this.s.account !== owner || this.generation !== seq) return
+      this.actionName = ''
+      this.s.notify(cancel ? '活动已取消' : '反馈已提交')
+      if (cancel) {
+        loadEventCard(this.s)
+        await this.load()
+      }
+    } catch (error) {
+      if (this.s.account === owner && this.generation === seq) this.fail((error as Error).message)
+    } finally {
+      this.busy = false
+    }
   }
 
   calendarDays(): DayCell[] {
@@ -148,7 +193,8 @@ export struct Events {
     const start = Math.floor(grid.indexOf(this.day) / 7) * 7
     const shown = this.week ? grid.slice(start, start + 7) : grid
     const active = new Set<string>(this.visible().map((c: Choice) => c.slot.start.slice(0, 10)))
-    return shown.map((d: string): DayCell => ({ day: d, marked: active.has(d) }))
+    const planned = new Set<string>(this.blocks().map((b: Block) => b.start.slice(0, 10)))
+    return shown.map((d: string): DayCell => ({ day: d, marked: active.has(d), scheduled: planned.has(d) }))
   }
 
   move(day: string): void {
@@ -159,7 +205,7 @@ export struct Events {
 
   step(n: number): void {
     if (this.week) this.move(shift(this.day, n * 7))
-    else this.move(shift(this.day.slice(0, 8) + '01', n < 0 ? -1 : 31).slice(0, 8) + '01')
+    else this.move(moveMonth(this.day, n))
   }
 
   @Styles
@@ -210,6 +256,12 @@ export struct Events {
       Image($r('app.media.mint_sliders_horizontal')).width(36).height(36).padding(8).backgroundColor($r('app.color.paper')).borderRadius(18)
         .accessibilityText('筛选').onClick(() => this.expanded = !this.expanded)
     }.width('100%')
+    if (this.data) {
+      Row({ space: 8 }) {
+        this.action('偏好与目标', () => this.s.open('偏好与目标'))
+        this.action('＋ 发布活动', () => this.s.open('发布活动', this.tab === '日历' ? this.day : ''))
+      }.width('100%').justifyContent(FlexAlign.End)
+    }
     if (this.expanded) {
       Search({ value: this.search, placeholder: '活动、主办方或地点' }).height(44).backgroundColor($r('app.color.paper'))
         .onChange((text: string) => this.search = text)
@@ -229,7 +281,7 @@ export struct Events {
       this.action('筛选中 · 调整条件 ›', () => this.expanded = true)
     }
     if (this.tab === '我的') {
-      this.chips(['关注', '报名', '发布'], -1)
+      this.chips(['关注', '报名', '已参加', '发布'], -1)
     }
   }
 
@@ -250,26 +302,45 @@ export struct Events {
           Column({ space: 3 }) {
             Text(Number(cell.day.slice(8)).toString()).fontSize(14).fontColor(cell.day === this.day ? Color.White :
               cell.day.slice(0, 7) === this.day.slice(0, 7) ? $r('app.color.ink') : $r('app.color.muted'))
-            Circle().width(5).height(5).fill(cell.day === this.day ? Color.White : $r('app.color.teal'))
-              .opacity(cell.marked ? 1 : 0)
+            Row({ space: 3 }) {
+              Circle().width(5).height(5).fill(cell.day === this.day ? Color.White : $r('app.color.teal')).opacity(cell.marked ? 1 : 0)
+              if (cell.scheduled) {
+                Circle().width(5).height(5).fill($r('app.color.amber'))
+              }
+            }
           }.width('14.28%').height(42).justifyContent(FlexAlign.Center).borderRadius(16)
             .backgroundColor(cell.day === this.day ? '#005E70' : cell.day === this.now.slice(0, 10) ? $r('app.color.foam') : Color.Transparent)
             .onClick(() => this.move(cell.day))
-        }, (cell: DayCell) => cell.day + cell.marked)
+        }, (cell: DayCell) => cell.day + cell.marked + cell.scheduled)
       }.width('100%')
-      this.action('回到今天', () => this.move(this.now.slice(0, 10)))
+      Row({ space: 10 }) {
+        Text('●  活动').eventCaption().fontColor($r('app.color.teal'))
+        if (this.blocks().length) {
+          Text('●  待办').eventCaption().fontColor($r('app.color.amber'))
+        }
+        this.action('回到今天', () => this.move(this.now.slice(0, 10)))
+      }
+      ForEach(this.blocks().filter((b: Block) => b.start.slice(0, 10) === this.day), (b: Block) => {
+        Text(b.label + ' · ' + b.start.slice(11) + (b.end ? ' – ' + b.end.slice(11) : '')).eventCaption()
+      })
     }.panel().padding(10)
   }
 
   @Builder
   item(row: Choice, featured: boolean) {
     Column({ space: 7 }) {
+      if (featured && row.event.poster) {
+        RemotePhoto({ s: this.s, path: 'campus/events/photos/' + row.event.poster, photoHeight: 160 })
+      }
       Text((featured ? '为你推荐  /  ' : '') + row.event.kind + ' · ' + sources[row.event.source])
         .fontSize(13).fontColor($r('app.color.teal')).fontWeight(FontWeight.Bold)
       Text(row.event.title).eventHeading().fontSize(featured ? 22 : 17).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(row.slot.start.replace('T', ' ') + '  ·  ' + (row.slot.place || '地点待定')).eventCaption()
       if (row.reason !== row.event.kind) {
         Text(row.reason).eventCaption().fontColor($r('app.color.amber'))
+      }
+      if (row.event.benefits.length) {
+        Text(row.event.benefits.map((b: Benefit) => benefits[b.type] + (b.amount ? ' ' + b.amount + (b.unit ?? '') : '')).join(' · ')).eventCaption()
       }
       Text((row.event.nickname || '校方公开信息') + (row.event.sessions.length > 1 ? '  ·  共 ' + row.event.sessions.length + ' 场' : ''))
         .eventCaption()
@@ -307,7 +378,7 @@ export struct Events {
           event.source === 'school' ? '官网信息 · 未核对认定' : '同学线索 · 未核对').eventCaption()
         ForEach(event.benefits, (b: Benefit) => {
           Text(benefits[b.type] + ' · ' + (b.amount ? b.amount + (b.unit ?? '') : '数量未说明')).eventHeading()
-          Text(scopeLabel(b.scope) + ' · ' + (this.data ? fit(b.scope, this.data.me) : '待核对')).eventCaption()
+          Text(scopeLabel(b.scope ?? event.eligible) + ' · ' + (this.data ? fit(b.scope ?? event.eligible, this.data.me) : '待核对')).eventCaption()
           if (b.label || b.condition) {
             Text([b.label, b.condition].filter((v: string | undefined) => !!v).join(' · ')).eventCaption()
           }
@@ -320,6 +391,11 @@ export struct Events {
   @Builder
   detail(row: Choice) {
     Column({ space: 10 }) {
+      if (row.event.avatar) {
+        Row() {
+          RemotePhoto({ s: this.s, path: 'campus/events/photos/' + row.event.avatar, photoHeight: 48 })
+        }.width(48).height(48).borderRadius(24).clip(true)
+      }
       Text(row.event.kind + ' · ' + sources[row.event.source] + ' · ' + row.event.nickname).eventCaption()
       Text(row.event.title).eventHeading().fontSize(22).lineHeight(31)
       if (row.event.poster) {
@@ -331,7 +407,10 @@ export struct Events {
       if (row.event.summary) {
         Text(row.event.summary).fontSize(15).lineHeight(23).fontColor($r('app.color.ink'))
       }
-      if (row.event.note) {
+      if (row.event.link && linkHost(row.event.link)) {
+        this.action('查看原文 · ' + linkHost(row.event.link), () => this.visit(row.event.link ?? ''))
+      }
+      if (row.event.owned && row.event.note) {
         Text(row.event.note).eventCaption().fontColor($r('app.color.amber'))
       }
     }.panel().alignItems(HorizontalAlign.Start)
@@ -355,8 +434,11 @@ export struct Events {
         Text('报名二维码 · 提交前请核对主办方').eventCaption()
         RemotePhoto({ s: this.s, path: 'campus/events/photos/' + row.event.qr })
       }
-      if (row.slot.signup) {
-        Text('报名方式  ' + row.slot.signup).eventCaption().copyOption(CopyOptions.LocalDevice)
+      if (row.slot.signup && linkHost(row.slot.signup)) {
+        Button('前往报名 · ' + linkHost(row.slot.signup)).enabled(row.signup && !this.busy).fontSize(14)
+          .backgroundColor('#005E70').onClick(() => this.visit(row.slot.signup ?? ''))
+      } else if (!row.slot.instructions && !row.event.qr) {
+        Text('报名方式待核对').eventCaption()
       }
       if (row.reason !== row.event.kind) {
         Text(row.reason).eventCaption().fontColor($r('app.color.amber'))
@@ -373,16 +455,52 @@ export struct Events {
           Button(row.mark.followed ? '取消关注' : '关注').layoutWeight(1).fontSize(14)
             .fontColor($r('app.color.teal')).backgroundColor($r('app.color.foam'))
             .enabled(!this.busy && (row.event.state === 'published' || row.mark.followed))
-            .onClick(() => this.change({ id: row.event.id, session: row.slot.id,
-              followed: !row.mark.followed, registered: row.mark.registered }))
+            .onClick(() => this.mark(row, !row.mark.followed, row.mark.registered, !!row.mark.attended))
           Button(row.mark.registered ? '撤销报名标记' : '标记已报名').layoutWeight(1.4).fontSize(14)
             .fontColor(Color.White).backgroundColor('#005E70').enabled(!this.busy && (row.signup || row.mark.registered))
-            .onClick(() => this.change({ id: row.event.id, session: row.slot.id,
-              followed: row.mark.followed, registered: !row.mark.registered }))
+            .onClick(() => this.mark(row, row.mark.followed, !row.mark.registered, !!row.mark.attended))
         }.width('100%')
       }
     }.panel().alignItems(HorizontalAlign.Start)
     this.recognition(row.event)
+    Column({ space: 8 }) {
+      Text('我的安排').eventHeading()
+      if (row.mark.version && row.mark.version !== row.event.version) {
+        Text('活动有更新，请核对场次、报名和认定变化。').eventCaption()
+        this.action('已核对变化', () => this.mark(row, row.mark.followed, row.mark.registered, !!row.mark.attended))
+      }
+      Row() {
+        Text('已参加 · 仅本机').eventCaption().layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: !!row.mark.attended })
+          .enabled(!this.busy && (!!row.mark.attended || row.event.state === 'published' && this.now >= row.slot.start))
+          .onChange((v: boolean) => this.mark(row, row.mark.followed, row.mark.registered, v))
+      }.width('100%')
+      if (row.event.owned && row.event.state !== 'cancelled') {
+        if (this.publishedByMe) {
+          Row({ space: 10 }) {
+            this.action('编辑活动', () => this.s.open('编辑活动', row.event.id))
+            this.action('取消活动', () => this.actionName = '取消活动')
+          }
+        } else {
+          this.action('前往我的发布管理最新版本', () => this.s.open('我的活动', '发布'))
+        }
+      } else if (!row.event.owned) {
+        this.action('信息有误或举报', () => this.actionName = '举报活动')
+      }
+      if (this.actionName) {
+        if (this.actionName === '取消活动') {
+          Text('将取消整个活动及全部场次，请确认。').eventCaption()
+        } else {
+          TextArea({ text: this.note, placeholder: '请描述需要核对的问题' }).maxLength(500).height(100)
+            .onChange((v: string) => this.note = v)
+        }
+        Row({ space: 8 }) {
+          this.action('返回', () => { this.actionName = ''; this.note = '' })
+          Button('确认' + this.actionName).fontSize(14).enabled(!this.busy && (this.actionName === '取消活动' || !!this.note.trim()))
+            .backgroundColor('#005E70').onClick(() => this.respond(row.event))
+        }
+      }
+    }.panel().alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -424,7 +542,9 @@ export struct Events {
         this.action('教务处登录', () => this.s.open('教务处登录'))
         this.action('账号登录', () => this.s.open('账号登录'))
       } else {
-        if (this.page !== '活动详情') {
+        if (this.page === '偏好与目标') {
+          EventSettings({ s: this.s })
+        } else if (this.page === '活动日历' || this.page === '我的活动') {
           this.eventFilters()
         }
         if (this.busy) {
@@ -435,7 +555,10 @@ export struct Events {
           this.action('刷新', () => this.load())
         }
         if (this.data) {
-          if (this.page === '活动详情') {
+          if (this.page === '编辑活动' || this.page === '发布活动') {
+            EventEditor({ s: this.s, page: this.data, day: this.page === '发布活动' ? this.publishDay() : '',
+              denied: (reason: string) => this.fail(reason) })
+          } else if (this.page === '活动详情') {
             this.details()
           } else {
             if (this.tab === '日历') {

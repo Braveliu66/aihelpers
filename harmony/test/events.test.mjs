@@ -72,7 +72,7 @@ test('marks retain independent per-session flags, union on opt-in only and seria
 
 const service = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/EventService.ets', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, ''))
-const { loadEventCard, refreshEvents, setMark, setSync } = await import('data:text/javascript;base64,' +
+const { loadEventCard, refreshEvents, setMark, setSync, saved, submitEvent, eventAction, draftProblem, moveMonth, eventRows } = await import('data:text/javascript;base64,' +
   Buffer.from(source + '\n' + service).toString('base64'))
 
 function session(api) {
@@ -149,4 +149,87 @@ test('registration marks respect opening, deadline and capacity, retained marks 
   assert.equal(kept.signup,false)
   assert.equal(kept.mark.registered,true)
   assert.deepEqual(updateMark([kept.mark], { ...kept.mark, registered:false }), [mark])
+})
+
+const draft = { ...event, id:'', version:0, visible:meScope(), sessions:[slot], benefits:[{type:'culture'}] }
+function meScope() { return {colleges: ['甲'], grades: []} }
+
+test('event draft rejects unsafe links and inconsistent Beijing session times', () => {
+  assert.equal(draftProblem(draft), '')
+  for (const link of ['javascript:alert(1)', 'https://a:b@abc.cn', 'http://', 'https://abc.cn/a b']) {
+    assert.ok(draftProblem({...draft, link}))
+  }
+  for (const change of [{end:slot.start},{start:'2027-02-29T10:00'}, {deadline:'2027-01-03T10:00'},
+    {opens:slot.end,deadline:slot.start}, {limit:-1}, {signup:'file:///x'}]) {
+    assert.ok(draftProblem({...draft,sessions:[{...slot,...change}]}))
+  }
+  assert.ok(draftProblem({...draft,sessions:[slot,slot]}))
+})
+
+test('submit only sends editable fields, keeps session id and photo deletion, versioned actions require ownership', async () => {
+  const writes = []
+  const s = session(async (path, method, body) => {
+    assert.equal(path,'campus/events')
+    assert.equal(method,'POST')
+    writes.push(JSON.parse(body))
+    return JSON.stringify({id,version:2,state:'pending'})
+  })
+  await submitEvent(s,draft,{qr:'jpg'})
+  const body = writes[0]
+  for(const field of ['owned','id','version','source','verified','state','avatar','poster']) assert.equal(field in body,false)
+  assert.equal(body.sessions[0].id,slot.id)
+  assert.equal(body.qr,'jpg')
+  assert.deepEqual(body.benefits[0].scope,event.eligible)
+  await assert.rejects(submitEvent(s,event,{}))
+  await assert.rejects(eventAction(s,event,true,''))
+  await assert.rejects(eventAction(s,event,false,'  '))
+  assert.equal(writes.length,1)
+  const owned = {...event,owned:true,visible:meScope(),poster:'keep'}
+  await submitEvent(s,owned,{qr:''})
+  assert.equal(writes[1].version,1)
+  assert.equal(writes[1].id,id)
+  assert.equal(writes[1].qr,'')
+  assert.equal('poster' in writes[1],false)
+  await eventAction(s,owned,true,'')
+  await eventAction(s,event,false,'  错误  ')
+  assert.deepEqual(writes.slice(2),[{op:'cancel',id,version:1},{op:'report',id,version:1,note:'错误'}])
+  s.demo=true
+  await assert.rejects(submitEvent(s,draft,{}))
+  assert.equal(writes.length,4)
+})
+
+test('local attendance survives mark refresh without uploading personal status', async () => {
+  const writes=[]
+  const s=session(async (path,method,body) => {
+    if(method==='POST') writes.push(JSON.parse(body))
+    return JSON.stringify(path.endsWith('marks')?{items:[]}:page([event]))
+  })
+  const attended={...mark,followed:false,attended:true,version:1}
+  await setMark(s,attended)
+  await setSync(s,true)
+  await refreshEvents(s,'mine=true',false,false)
+  await setMark(s,{...attended,version:2})
+  assert.deepEqual(writes,[])
+  assert.equal(saved(s).items[0].attended,true)
+  await setMark(s,{...attended,followed:true})
+  assert.deepEqual(writes,[{op:'mark',...mark}])
+})
+
+test('calendar retains day or clamps month end and mine keeps sessions grouped only for publications', () => {
+  assert.equal(moveMonth('2028-01-31',1),'2028-02-29')
+  assert.equal(moveMonth('2027-01-15',-1),'2026-12-15')
+  const rows=choices(page([{...event,owned:true,sessions:[slot,{...slot,id:'pm'}]}]),[{...mark,attended:true}],now)
+  assert.equal(eventRows(rows,'我的','已参加','',now.slice(0,10)).length,1)
+  assert.equal(eventRows(rows,'我的','发布','',now.slice(0,10)).length,1)
+  assert.equal(eventRows(rows,'日历','','2027-01-02',now.slice(0,10)).length,2)
+})
+
+test('preference scoring matches verified amounts, unit, fit and interest; local schedule excludes conflicts', () => {
+  const prefs={interests:['文化艺术'],period:'上午',goals:[{type:'culture',amount:'2',unit:'次'}]}
+  const verified={...event,verified:true,benefits:[{type:'culture',amount:'1',unit:'次',scope:meScope()}]}
+  const choose=(item,blocks=[])=>choices(page([item]),[],now,prefs,blocks)[0]
+  assert.equal(choose(verified).score,53)
+  assert.equal(choose({...verified,verified:false}).score,17)
+  assert.equal(choose({...verified,benefits:[{...verified.benefits[0],unit:'学分'}]}).score,18)
+  assert.equal(choose(verified,[{label:'待办',start:slot.start,end:slot.end}]).reason,'与待办时间冲突')
 })

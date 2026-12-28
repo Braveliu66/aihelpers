@@ -1,6 +1,7 @@
 import { Account } from './Account'
 import { Session, icon } from './Session'
 import { FriendsEditor } from './FriendsEditor'
+import { FriendSocial } from './FriendSocial'
 import { FriendDraft, loadEditor, submitFriend, FriendsSnapshot, friendError, readFriends } from './FriendsData'
 
 @Extend(Text)
@@ -22,6 +23,7 @@ export struct Friends {
   @State draft: FriendDraft | undefined = undefined
   @State saving: boolean = false
   @State expanded: boolean = false
+  @State social: string = ''
 
   aboutToAppear(): void {
     this.owner = this.s.account
@@ -44,6 +46,7 @@ export struct Friends {
     this.error = ''
     this.limit = 12
     this.expanded = false
+    this.social = ''
     this.busy = false
   }
 
@@ -189,6 +192,10 @@ export struct Friends {
       ForEach(this.result.history.slice(0, this.limit), (label: string) => {
         Divider().color($r('app.color.rule'))
         Text(label).fontSize(15).fontColor($r('app.color.ink'))
+        if (this.result.openRounds.includes(label.slice(0, 10))) {
+          Button('查看匹配结果').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+            .onClick(() => this.social = label.slice(0, 10))
+        }
       })
       if (this.result.history.length > this.limit) {
         Button('查看更多').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
@@ -199,7 +206,9 @@ export struct Friends {
 
   build() {
     Column({ space: 12 }) {
-      if (this.active() && this.draft) {
+      if (this.active() && this.social) {
+        FriendSocial({ s: this.s, initial: this.social, back: () => this.check() })
+      } else if (this.active() && this.draft) {
         FriendsEditor({ draft: this.draft, direct: this.s.school,
           send: (student: string, d: FriendDraft) => this.save(student, d), cancel: () => { this.draft = undefined; this.error = '' } })
           .enabled(!this.saving)
@@ -214,6 +223,10 @@ export struct Friends {
         Text('正在核对本人状态…').friendCaption()
       } else if (this.active() && this.result.round) {
         this.roundPanel()
+        Button('好友与交友消息').width('100%').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+          .onClick(() => this.social = 'list')
+        Button('黑名单').backgroundColor($r('app.color.paper')).fontColor($r('app.color.teal'))
+          .onClick(() => this.social = 'blocks')
         Button(this.result.registered ? '更新报名' : '参加本周匹配').width('100%').backgroundColor('#005E70')
           .onClick(() => this.edit('register'))
         if (this.result.registered) {
@@ -234,7 +247,7 @@ export struct Friends {
       } else {
         this.welcome()
       }
-      if (this.active() && this.result.checkedAccess && !this.draft && !this.busy) {
+      if (this.active() && this.result.checkedAccess && !this.draft && !this.busy && !this.social) {
         if (this.result.paused) {
           Button('编辑交友卡并恢复匹配').onClick(() => this.edit('profile'))
         }
