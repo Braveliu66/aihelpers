@@ -4,14 +4,9 @@
 
 **接着上次工作，只需先看 [当前项目状态](docs/00-当前项目状态.md)。** 这里记录当前目标、最近一次实际结果和下一步。查架构先看[系统边界](.arch/context.mmd)和[业务依赖](.arch/domains.mmd)，再到[系统架构](docs/02-系统架构.md)按业务找主流程、关键机制、源码和验收。
 
-**本地架构图网页**　Windows 安装 Node.js 22 或更新版本后，双击 [docs/architecture/open.cmd](docs/architecture/open.cmd)。首次通过 npm 下载固定版本的 Mermaid，后续离线生成并打开页面。可搜索业务、机制和源码名，点击图源或核对依据查看文件。改图后重新运行即可。
+**架构工作台 2.0**　Windows 双击 [open.cmd](docs/architecture/open.cmd)，首次需 Node.js 22 和 npm 联网下载 Mermaid。可沿依赖看源码和验证结果、对照三端、复核 Git 变更，在沙盘试改后导出提案。页面离线运行，图源、代码或报告变动后重新生成。其他系统、命令和证据口径见[工作台指南](docs/architecture/README.md)。
 
-其他平台在仓库根目录执行以下命令，再用浏览器打开 `.local/arch-preview/index.html`。生成目录不提交，页面不启动服务、不上传图源。
-
-```sh
-npm install --prefix .local/arch-preview --no-save --ignore-scripts --no-audit --no-fund mermaid@11.17.2
-node docs/architecture/build.mjs
-```
+只想找相关流程时，在仓库根目录运行 `node docs/architecture/build.mjs --context 奶蛙记忆`。交付前用 `node docs/architecture/build.mjs --check` 反查受影响的图。这两步无需安装 Mermaid。
 
 | 要解决的问题 | 维护位置 |
 |---|---|

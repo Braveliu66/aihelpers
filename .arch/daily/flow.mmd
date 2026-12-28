@@ -2,6 +2,8 @@
 title: AI 日报 · 公共出刊和个人阅读
 ---
 %% 核对依据（仓库根目录） server/crates/school/src/daily.rs server/crates/school/src/bin/ai_daily.rs server/crates/demo/src/daily.rs Android/app/src/main/java/cn/youpu/campus/DailyWorker.kt scripts/register-ai-daily.ps1
+%% @test Android/app/src/test/java/cn/youpu/campus/DailyTest.kt | recheckingSameIssueDetectsCorrectionsAndWithdrawalsInsideSections | 同期复核识别栏目内的更正与撤回
+%% @test server/crates/demo/src/daily_tests.rs | subscription_finished_and_favorites_follow_account | 日报订阅、读完和收藏按账号隔离
 flowchart TD
     Schedule["每日出刊任务"] --> Load["核对当期缓存与来源状态"]
     Client["客户端查询平台"] --> Load

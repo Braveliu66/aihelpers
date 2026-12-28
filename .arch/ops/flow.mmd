@@ -2,6 +2,8 @@
 title: 运行与监控 · 服务、采集和告警的边界
 ---
 %% 核对依据（仓库根目录） scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml
+%% @test server/crates/admin/src/monitor.rs | live_sampling_expires_without_heartbeats | 失去心跳后恢复常规采样频率
+%% @adr docs/decisions/ADR-0005-个人公网配对与迁移.md
 flowchart TD
     Start["启动对应环境"] --> API["学生业务服务与授权采集任务"]
     Start --> Admin["本机管理服务"]

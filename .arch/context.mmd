@@ -2,6 +2,10 @@
 title: 问小懂 · 谁可以访问哪些系统
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/paired.rs server/crates/admin/src/main.rs web/serve.mjs harmony/entry/src/main/ets/Transport.ets Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt
+%% @test server/crates/demo/src/tests.rs | paired_router_excludes_registration_and_keeps_mobile_login | 个人配对入口保留登录且不提供注册
+%% @adr docs/decisions/ADR-0005-个人公网配对与迁移.md
+%% @adr docs/decisions/ADR-0008-学生测试入口.md
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TB
     Android["Android"] --> Personal["本机直连或个人配对入口"]
     Android --> Student["学生入口 · 按配置开放"]

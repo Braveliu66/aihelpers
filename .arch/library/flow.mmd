@@ -2,6 +2,12 @@
 title: 个人知识库 · 区分本机资料与配对空间
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/KnowledgeStore.kt Android/app/src/main/java/cn/youpu/campus/LibrarySync.kt web/src/libraryData.ts server/crates/demo/library/library.js server/crates/demo/src/library.rs harmony/entry/src/main/ets/LibraryData.ets
+%% @test Android/app/src/test/java/cn/youpu/campus/KnowledgeTest.kt | conflictPreservesEditsAndDeleteIntentionWithoutResurrecting | 冲突时保留编辑与删除意图
+%% @adr docs/decisions/ADR-0007-个人知识库与跨端同步.md
+%% @pattern 增量同步 | 配对限定知识库，整页保存后推进游标，冲突保留整条记录待选
+%% @platform Android | 本机资料可与独立知识库网页配对同步
+%% @platform 鸿蒙 | 本机检索与原件管理，配对同步待接入
+%% @platform 学生 Web | 学生入口使用本机资料，配对网页另有独立凭据
 flowchart TD
     Add["导入文件、链接或笔记"] --> Local["在所属端和账号保存正文、原件与索引"]
     Local --> Read["本机检索与阅读"]

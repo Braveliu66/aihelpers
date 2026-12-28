@@ -2,6 +2,8 @@
 title: 临时组队 · 个人入口与学生开关
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql
+%% @test Android/app/src/test/java/cn/youpu/campus/TeamsTest.kt | onlyHallPagesCanBeRevalidatedInMemory | 仅大厅页可在内存中复用并复核
+%% @adr docs/decisions/ADR-0008-学生测试入口.md
 flowchart TD
     Enter["进入组队"] --> Gate{"入口开放且资格有效？"}
     Gate -->|否| Stop["不提供队内资料"]

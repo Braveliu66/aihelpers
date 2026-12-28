@@ -2,6 +2,7 @@
 title: 交友轮次 · 并发与互选
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/social.rs
+%% @test server/crates/demo/src/friendship/tests.rs | registration_to_mutual_once | 互选不能重复建立关系
 flowchart TD
     A["锁定截止轮次"] --> B["排除不符偏好、拉黑、已有关系与近期推荐"]
     B --> C["按轮次规则计算双向候选并限制名额"]

@@ -1,7 +1,11 @@
 ---
 title: 身份与授权 · 同一设备的多种入口
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/CampusModel.kt server/crates/demo/src/auth.rs server/crates/demo/src/paired.rs harmony/entry/src/main/ets/Session.ets web/serve.mjs
+%% 核对依据（仓库根目录） Android/app/src/main/AndroidManifest.xml Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/CampusModel.kt server/crates/demo/src/auth.rs server/crates/demo/src/paired.rs harmony/entry/src/main/ets/Session.ets web/serve.mjs
+%% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | refreshingNeverRenewsTheAnnualDeadlineOrChangesIdentity | 续期不改变身份或延长设备期限
+%% @test harmony/test/session.test.mjs | an old response cannot cross logout or restart token renewal | 鸿蒙退出后旧响应不得恢复会话
+%% @adr docs/decisions/ADR-0008-学生测试入口.md
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TD
     Start["选择入口"] --> Guest["访客或离线演示"]
     Guest --> Local["仅展示对应的本机或演示内容"]

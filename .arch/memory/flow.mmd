@@ -2,6 +2,9 @@
 title: 记忆与技能 · 从来源到本次引用
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/LongMemory.kt Android/app/src/main/java/cn/youpu/campus/SkillImport.kt Android/app/src/main/java/cn/youpu/campus/SkillMatch.kt Android/app/src/main/java/cn/youpu/campus/AgentContextPanel.kt Android/app/src/main/java/cn/youpu/campus/SkillFeedback.kt
+%% @test Android/app/src/test/java/cn/youpu/campus/LongMemoryTest.kt | consentScopeAndRelevanceAreCheckedBeforeUse | 引用记忆前核对许可范围和相关性
+%% @test Android/app/src/test/java/cn/youpu/campus/SkillImportTest.kt | batchSkipsLockedAndDuplicateSourcesAndKeepsTheChosenScope | 批量导入跳过锁定和重复来源，保留所选范围
+%% @adr docs/decisions/ADR-0011-本机记忆与技能复用.md
 flowchart TD
     Sources["自述、授权记录或预览后的导入内容"] --> Memory["整理本机记忆与候选"]
     Reuse["可复用的做法或导入方法"] --> Skill["检查适用条件与使用方式"]

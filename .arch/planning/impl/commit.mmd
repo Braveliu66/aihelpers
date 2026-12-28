@@ -2,6 +2,8 @@
 title: 多目标试排与撤销保护
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/UnifiedPlanner.kt Android/app/src/main/java/cn/youpu/campus/PlanUndo.kt Android/app/src/main/java/cn/youpu/campus/AgentTaskStore.kt
+%% @test Android/app/src/test/java/cn/youpu/campus/AgentPlanTest.kt | undoRequiresUnmodifiedTaskAndLinks | 待办或关联被修改后禁止直接撤销
+%% @test Android/app/src/test/java/cn/youpu/campus/UnifiedPlannerTest.kt | interruptedDraftKeepsIdAndOperationScopedToTheSelectedTasks | 恢复草稿时保持原实例与勾选范围
 flowchart TD
     A["汇总有效目标与待办"] --> B["共享事项只计一次，合并限制条件"]
     B --> C["避开已有占用与锁定安排，报告缺口"]

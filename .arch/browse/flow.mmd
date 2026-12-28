@@ -2,6 +2,8 @@
 title: 浏览复用 · 区分可清理副本与业务记录
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/ContentCache.kt web/src/browseCache.ts harmony/entry/src/main/ets/ContentCache.ets server/crates/demo/src/browse.rs
+%% @test Android/app/src/test/java/cn/youpu/campus/ContentCacheTest.kt | previewNeedsVisitAndOnlineCheckInTheSameSession | 只读预览要求同会话已访问并已在线核验
+%% @test harmony/test/session.test.mjs | clearing browse data does not remove school, drafts or study records | 鸿蒙清理浏览缓存不删教务、草稿与学习记录
 flowchart TD
     Request["打开页面"] --> Type{"这类数据允许浏览复用吗？"}
     Type -->|不允许| Owner["交给原业务处理"]

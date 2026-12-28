@@ -2,6 +2,8 @@
 title: 专注 · 计时、有效时长与统计
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/FocusTimer.kt Android/app/src/main/java/cn/youpu/campus/FocusStore.kt Android/app/src/main/java/cn/youpu/campus/FocusSystem.kt harmony/entry/src/main/ets/FocusLogic.ets Android/app/src/test/java/cn/youpu/campus/FocusTest.kt
+%% @test Android/app/src/test/java/cn/youpu/campus/JournalTest.kt | splitAcrossMidnightAndOnlyCountCompletedRoundsOnce | 跨日分配专注时长，完整轮次只计一次
+%% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TD
     Select["配置专注与休息时长"] --> Start["开始专注"]
     Start --> Run["记录有效专注时段"]

@@ -2,6 +2,7 @@
 title: 求助转经验 · 保护原讨论
 ---
 %% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/crates/demo/src/experience.rs server/migrations/016_experience.sql
+%% @test server/crates/demo/src/experience_tests.rs | experience_archive_needs_latest_discussion | 转帖归档必须对应最新讨论
 flowchart TD
     A["提交设备保存讨论快照与图片"] --> B["回读成功后确认讨论版本"]
     B --> C{"审核通过且复核权限、正文与讨论版本？"}

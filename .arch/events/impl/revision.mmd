@@ -2,6 +2,8 @@
 title: 活动版本的公开与撤回
 ---
 %% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/admin/src/events.rs server/migrations/032_campus_events.sql
+%% @test server/crates/admin/src/event_tests.rs | events_moderation_is_version_bound_and_audited | 审核绑定当前活动版本并记录审计
+%% @test server/crates/demo/src/events_tests.rs | organization_handover_scope_revocation_and_competing_edits | 核对组织交接、撤权和并发编辑
 flowchart TD
     A["编辑已有活动"] --> B{"锁定后版本与权限仍有效？"}
     B -->|否| C["拒绝覆盖，请重新核对"]

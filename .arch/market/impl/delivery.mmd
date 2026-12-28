@@ -1,7 +1,9 @@
 ---
 title: 消息中转 · 收妥与已读分开
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/market/relay.rs server/crates/demo/src/market/chat.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt
+%% 核对依据（仓库根目录） server/crates/demo/src/market/relay.rs server/crates/demo/src/market/chat.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt harmony/entry/src/main/ets/MarketInbox.ets harmony/entry/src/main/ets/MarketData.ets
+%% @test harmony/test/market.test.mjs | only an explicit receipt archives the displayed page before acknowledgement, even after failed writes | 鸿蒙本人确认后先归档当前页再收妥
+%% @test harmony/test/market.test.mjs | a storage layer accepting a write without retaining its body cannot acknowledge a page | 本机未保留正文不得发送收妥回执
 sequenceDiagram
     participant A as 发送设备
     participant P as 业务服务
@@ -12,7 +14,10 @@ sequenceDiagram
     P->>P: 中转成功后提交投递引用
     B->>P: 按账号领取待收消息
     P-->>B: 返回允许领取的内容
-    B->>B: 校验并保存到本机会话
+    opt 鸿蒙手动收妥
+        B->>B: 预览本批，等待本人确认
+    end
+    B->>B: 校验并保存到本机会话，失败不确认
     B->>P: 确认收妥
     P->>R: 撤销领取资格后清理，失败重试
     Note over P,B: 收妥不代表已读，其他设备不能据此恢复历史

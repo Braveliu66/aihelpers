@@ -2,6 +2,8 @@
 title: 教务分项更新与失败边界
 ---
 %% 核对依据（仓库根目录） server/crates/school/src/sync.rs server/crates/school/src/worker.rs server/crates/school/src/scheduler.rs Android/app/src/main/java/cn/youpu/campus/AcademicStore.kt
+%% @test harmony/test/academicData.test.mjs | device refresh checks the returned ticket, pauses for verification, never sends a second refresh | 鸿蒙分项同步遇验证暂停，不重复提交
+%% @test harmony/test/academicData.test.mjs | a failed reread after revocation cannot redisplay the old school records | 撤权后重读失败不得恢复旧记录
 flowchart TD
     A["按本人、栏目与范围提交"] --> B["排队并核对会话"]
     B -->|失效| C["等待本人重新验证"]
