@@ -84,8 +84,7 @@ internal class PersonalLibrary(context: Context, private val owner: String, priv
 
     suspend fun download(item: KnowledgeItem) = withContext(Dispatchers.IO) {
         val run = requireEnabled()
-        val file = sessions.libraryFile(owner, "${item.id}/file") { connection ->
-            checkRun(run)
+        val file = sessions.libraryFile(owner, "${item.id}/file", { checkRun(run) }) { connection ->
             if (connection.responseCode != 200) throw ApiError(connection.responseCode)
             connection.inputStream.use { files.receive(item.fileName, item.sha256, item.size, it) }
         }
@@ -96,12 +95,14 @@ internal class PersonalLibrary(context: Context, private val owner: String, priv
     }
 
     private suspend fun upload(item: KnowledgeItem, run: Long) =
-        sessions.libraryFile(owner, "${item.id}/file?base=${item.revision}") { connection ->
+        sessions.libraryFile(owner, "${item.id}/file?base=${item.revision}", {
             checkRun(run)
-            connection.requestMethod = "PUT"
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/octet-stream")
-            connection.setFixedLengthStreamingMode(item.size)
+            requestMethod = "PUT"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/octet-stream")
+            setFixedLengthStreamingMode(item.size)
+        }) { connection ->
+            checkRun(run)
             connection.outputStream.use { files.upload(item.sha256, it) }
             if (connection.responseCode != 200) throw ApiError(connection.responseCode)
             connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }

@@ -31,6 +31,7 @@ pub(crate) async fn review_db() -> PgPool {
         ("campus.profile_revision", include_str!("../../../migrations/039_appearance.sql")),
         ("teams.publisher", include_str!("../../../migrations/040_pairing.sql")),
         ("management.review_device", include_str!("../../../migrations/041_moderation.sql")),
+        ("management.feedback_read", include_str!("../../../migrations/045_mobile_feedback.sql")),
     ] {
         if !sqlx::query_scalar::<_,bool>("SELECT to_regclass($1) IS NOT NULL")
             .bind(table).fetch_one(&mut *tx).await.unwrap() {

@@ -1,7 +1,7 @@
 ---
 title: 同频交友 · 从自愿报名到双方建立联系
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets server/crates/demo/src/friendship/moderation.rs server/crates/admin/src/friendship.rs server/crates/demo/src/moderation/reports.rs
 %% @test harmony/test/friends.test.mjs | school sign-in or binding replaces separate verification, gender is required for matching | 教务登录或有效绑定，匹配还需性别资料
 %% @test harmony/test/friendSocial.test.mjs | explicit task import checks confirmation, end, revision, epoch and unique origin including trashed tasks | 确认邀约后方可导入，过期或重复不得新增
 %% @test harmony/test/friendSocial.test.mjs | lost authorization, a failed task store or account change cannot be reported as successful import | 撤权、写入失败或切号时不得报告导入成功
@@ -37,3 +37,7 @@ flowchart TD
     Import -->|有效且来源未导入| Task["保存本机待办，后续改约需手动调整"]
     Import -->|过期、已变更或重复| Skip["不新增待办"]
     Chat --> End["可结束关系、拉黑或举报"]
+    End -->|举报| Report["用户主动提交原因和可选证据"]
+    Report --> Handle["本机管理员或手机超级管理员按编号核对并结案"]
+    Handle --> Answer["举报人查看回复"]
+    Answer -->|首次申诉| Handle

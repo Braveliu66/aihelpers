@@ -1,4 +1,9 @@
 //! 仅挂在显式开启的 HTTPS 入口。绝不接受学生令牌、后台 cookie 或管理员密码。
+mod posts;
+mod reports;
+#[cfg(test)]
+#[path = "moderation/reports_tests.rs"]
+mod reports_tests;
 #[path = "../../admin/src/review.rs"]
 mod review;
 #[cfg(test)]
@@ -7,7 +12,10 @@ mod tests;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{
+        DefaultBodyLimit, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{HeaderMap, StatusCode as Code, header},
     response::{
         IntoResponse, Response,
@@ -48,6 +56,12 @@ pub fn routes(db: PgPool) -> Router {
         .route("/pair", post(pair))
         .route("/queue", get(queue))
         .route("/stream", get(live))
+        .route("/feedback", get(feedback))
+        .route("/feedback/read", post(mark_feedback_read))
+        .route("/posts", get(posts::list))
+        .route("/posts/remove", post(posts::remove))
+        .route("/reports", get(reports::list))
+        .route("/reports/resolve", post(reports::resolve))
         .route("/detail", post(detail))
         .route("/decision", post(decide))
         .route("/results", get(results))
@@ -120,11 +134,17 @@ fn credential(h: &HeaderMap) -> Result<Vec<u8>, Code> {
     )
 }
 
-// 所有读写都在同一事务内复核设备。撤销与正在提交的审核按设备行锁排序。
-async fn authorize(db: &PgPool, token: &[u8]) -> Result<(Tx, Uuid, String), Code> {
+struct Device {
+    id: Uuid,
+    actor: String,
+    role: String,
+}
+
+// 锁住设备及其管理员账号直至事务结束，撤销、改绑、降级都与当前操作排序。
+async fn authorize(db: &PgPool, token: &[u8]) -> Result<(Tx, Device), Code> {
     let mut tx = db.begin().await.map_err(unavailable)?;
-    let (id, actor): (Uuid, String) = sqlx::query_as(
-        "SELECT id,actor FROM management.review_device
+    let (id, issuer, admin): (Uuid, String, Option<Uuid>) = sqlx::query_as(
+        "SELECT id,actor,admin_id FROM management.review_device
         WHERE token_digest=$1 AND revoked IS NULL FOR SHARE",
     )
     .bind(token)
@@ -132,7 +152,18 @@ async fn authorize(db: &PgPool, token: &[u8]) -> Result<(Tx, Uuid, String), Code
     .await
     .map_err(unavailable)?
     .ok_or(DENIED)?;
-    Ok((tx, id, actor))
+    let (actor, role) = match admin {
+        Some(admin) => {
+            sqlx::query_as("SELECT name,role FROM management.mobile_admin WHERE id=$1 FOR SHARE")
+                .bind(admin)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unavailable)?
+                .ok_or(DENIED)?
+        }
+        None => (issuer, "admin".into()),
+    };
+    Ok((tx, Device { id, actor, role }))
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
@@ -148,37 +179,77 @@ struct Item {
     #[serde(flatten)]
     key: Key,
 }
-type Pending = BTreeSet<Item>;
+#[derive(PartialEq)]
+struct Snapshot {
+    items: BTreeSet<Item>,
+    role: String,
+    feedback: Option<Value>,
+    reports: Option<Value>,
+}
 
-async fn snapshot(db: &PgPool, token: &[u8]) -> Result<Pending, Code> {
-    let (mut tx, _, _) = authorize(db, token).await?;
+async fn snapshot(db: &PgPool, token: &[u8]) -> Result<Snapshot, Code> {
+    let (mut tx, device) = authorize(db, token).await?;
     let items: Vec<(i64, String, Uuid, String)> = sqlx::query_as(
         "SELECT extract(epoch FROM created)::bigint,kind,id,version FROM management.review_queue",
     )
     .fetch_all(&mut *tx)
     .await
     .map_err(unavailable)?;
+    let feedback = if device.role == "super_admin" {
+        Some(sqlx::query_scalar(
+            "SELECT jsonb_build_object('total', count(*), 'unread', count(*) FILTER (WHERE r.device IS NULL),
+             'latestId', (SELECT id FROM management.feedback ORDER BY id DESC LIMIT 1))
+             FROM management.feedback f LEFT JOIN management.feedback_read r
+             ON r.device=$1 AND r.feedback=f.id",
+        )
+        .bind(device.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(unavailable)?)
+    } else {
+        None
+    };
+    let reports = if device.role == "super_admin" {
+        Some(reports::summary(&mut tx).await?)
+    } else {
+        None
+    };
     tx.commit().await.map_err(unavailable)?;
-    Ok(items
+    let items = items
         .into_iter()
         .map(|(created, kind, id, version)| Item {
             created,
             key: Key { kind, id, version },
         })
-        .collect())
+        .collect();
+    Ok(Snapshot {
+        items,
+        role: device.role,
+        feedback,
+        reports,
+    })
 }
 
-fn update(items: &Pending, previous: Option<&Pending>) -> Value {
+fn update(current: &Snapshot, previous: Option<&Snapshot>) -> Value {
+    let items = &current.items;
     let mut counts = BTreeMap::<&str, usize>::new();
     for item in items {
         *counts.entry(&item.key.kind).or_default() += 1;
     }
-    match previous {
+    let mut packet = match previous {
         None => json!({"counts":counts,"reset":true,"items":items}),
         Some(old) => json!({"counts":counts,"reset":false,
-            "items":items.difference(old).collect::<Vec<_>>(),
-            "removed":old.difference(items).collect::<Vec<_>>()}),
+            "items":items.difference(&old.items).collect::<Vec<_>>(),
+            "removed":old.items.difference(items).collect::<Vec<_>>()}),
+    };
+    packet["role"] = json!(current.role);
+    if let Some(summary) = &current.feedback {
+        packet["feedback"] = summary.clone();
     }
+    if let Some(summary) = &current.reports {
+        packet["reports"] = summary.clone();
+    }
+    packet
 }
 
 async fn queue(State(s): State<Service>, h: HeaderMap) -> Reply {
@@ -247,8 +318,77 @@ async fn live(State(mut s): State<Service>, h: HeaderMap) -> Result<impl IntoRes
     ))
 }
 
+async fn super_admin(db: &PgPool, h: &HeaderMap) -> Result<(Tx, Device), Code> {
+    let (tx, device) = authorize(db, &credential(h)?).await?;
+    if device.role != "super_admin" {
+        return Err(Code::FORBIDDEN);
+    }
+    Ok((tx, device))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedbackPage {
+    before: Option<Uuid>,
+}
+
+async fn feedback(
+    State(s): State<Service>,
+    h: HeaderMap,
+    query: Result<Query<FeedbackPage>, QueryRejection>,
+) -> Reply {
+    let (mut tx, device) = super_admin(&s.db, &h).await?;
+    let Query(page) = query.map_err(|_| BAD)?;
+    let mut items: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',f.id,'category',f.category,'content',f.content,
+         'platform',f.platform,'version',f.version,'created',floor(extract(epoch FROM f.created))::bigint,
+         'unread',r.device IS NULL)
+         FROM management.feedback f LEFT JOIN management.feedback_read r ON r.device=$1 AND r.feedback=f.id
+         WHERE $2::uuid IS NULL OR f.id<$2 ORDER BY f.id DESC LIMIT 21",
+    )
+    .bind(device.id)
+    .bind(page.before)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(unavailable)?;
+    tx.commit().await.map_err(unavailable)?;
+    let more = items.len() > 20;
+    items.truncate(20);
+    Ok(Json(json!({"items":items,"hasMore":more})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedbackRead {
+    ids: Vec<Uuid>,
+}
+
+async fn mark_feedback_read(
+    State(s): State<Service>,
+    h: HeaderMap,
+    body: Result<Json<FeedbackRead>, JsonRejection>,
+) -> Reply {
+    let (mut tx, device) = super_admin(&s.db, &h).await?;
+    let Json(input) = body.map_err(|_| BAD)?;
+    if !(1..=20).contains(&input.ids.len()) {
+        return Err(BAD);
+    }
+    sqlx::query(
+        "INSERT INTO management.feedback_read(device,feedback)
+         SELECT $1,id FROM management.feedback WHERE id=ANY($2) ORDER BY id FOR KEY SHARE
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(device.id)
+    .bind(input.ids)
+    .execute(&mut *tx)
+    .await
+    .map_err(unavailable)?;
+    tx.commit().await.map_err(unavailable)?;
+    Ok(Json(json!({"ok":true})))
+}
+
 async fn detail(State(s): State<Service>, h: HeaderMap, Json(key): Json<Key>) -> Reply {
-    let (mut tx, _, _) = authorize(&s.db, &credential(&h)?).await?;
+    let (mut tx, _) = authorize(&s.db, &credential(&h)?).await?;
     // 同一快照匹配编号和版本，只读取正在审核的公开字段及该版图片。
     let v: Option<Value> = sqlx::query_scalar("SELECT CASE q.kind
         WHEN 'event' THEN (SELECT jsonb_build_object('data',r.data - ARRAY['avatar','poster','qr'],
@@ -283,7 +423,12 @@ struct Decision {
 }
 
 async fn decide(State(s): State<Service>, h: HeaderMap, Json(v): Json<Decision>) -> Reply {
-    let (mut tx, device, actor) = authorize(&s.db, &credential(&h)?).await?;
+    let (
+        mut tx,
+        Device {
+            id: device, actor, ..
+        },
+    ) = authorize(&s.db, &credential(&h)?).await?;
     let action = v.action.as_str();
     let approve = match action {
         "approve" => true,
@@ -363,7 +508,7 @@ async fn decide(State(s): State<Service>, h: HeaderMap, Json(v): Json<Decision>)
 }
 
 async fn results(State(s): State<Service>, h: HeaderMap) -> Reply {
-    let (mut tx, device, _) = authorize(&s.db, &credential(&h)?).await?;
+    let (mut tx, device) = authorize(&s.db, &credential(&h)?).await?;
     let items: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('kind',r.kind,'id',r.id,
         'version',r.version,'action',split_part(a.action,'/',2),'reason',a.reason,
@@ -371,7 +516,7 @@ async fn results(State(s): State<Service>, h: HeaderMap) -> Reply {
         FROM management.review_result r JOIN management.audit a ON a.id=r.audit
         WHERE r.device=$1 ORDER BY r.audit DESC LIMIT 50",
     )
-    .bind(device)
+    .bind(device.id)
     .fetch_all(&mut *tx)
     .await
     .map_err(unavailable)?;

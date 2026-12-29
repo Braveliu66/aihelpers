@@ -173,7 +173,7 @@ internal class DeviceSession(private val app: Application) {
         val image = photos.allows(owner, path)
         try {
             if (method != "GET" || (module == null && !image)) {
-                val result = authorized(owner) { api.authenticated(path, method, body, it) }
+                val result = authorized(owner) { api.authenticated(path, method, body, it) { assertActive(owner) } }
                 if (method != "GET") {
                     photos.reset()
                     val changed = path.substringBefore('/')
@@ -207,9 +207,10 @@ internal class DeviceSession(private val app: Application) {
 
     suspend fun eventPhoto(owner: String, id: String) = authorized(owner) { token ->
         withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val connection = CampusTransport.load(app).open("campus/events/photos/${UUID.fromString(id)}")
+            val connection = CampusTransport.load(app).connect("campus/events/photos/${UUID.fromString(id)}") {
+                setRequestProperty("Authorization", "Bearer $token")
+            }
             try {
-                connection.setRequestProperty("Authorization", "Bearer $token")
                 if (connection.responseCode != 200) throw ApiError(connection.responseCode)
                 require(connection.contentType?.substringBefore(';') == "image/jpeg")
                 val bytes = java.io.ByteArrayOutputStream()
@@ -239,16 +240,24 @@ internal class DeviceSession(private val app: Application) {
 
     suspend fun libraryRequest(owner: String, path: String, method: String, body: JSONObject?,
                                checkAccess: suspend () -> Unit) = authorized(owner) { token ->
-        checkAccess()
-        api.authenticated("library/$path", method, body, token)
+        api.authenticated("library/$path", method, body, token) {
+            assertActive(owner)
+            checkAccess()
+        }
     }
 
-    suspend fun <T> libraryFile(owner: String, path: String, transfer: suspend (javax.net.ssl.HttpsURLConnection) -> T) =
+    suspend fun <T> libraryFile(owner: String, path: String,
+                               prepare: suspend javax.net.ssl.HttpsURLConnection.() -> Unit,
+                               transfer: suspend (javax.net.ssl.HttpsURLConnection) -> T) =
         authorized(owner) { token ->
-            val connection = CampusTransport.load(app).open("library/items/$path")
+            val connection = CampusTransport.load(app).connect("library/items/$path") {
+                assertActive(owner)
+                readTimeout = 60_000
+                setRequestProperty("Authorization", "Bearer $token")
+                prepare()
+            }
             try {
-                connection.readTimeout = 60_000
-                connection.setRequestProperty("Authorization", "Bearer $token")
+                assertActive(owner)
                 transfer(connection)
             } finally {
                 connection.disconnect()

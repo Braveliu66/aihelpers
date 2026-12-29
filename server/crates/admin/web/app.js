@@ -156,7 +156,7 @@ function sourceList(){
 }
 const actions={events:'校园活动','notices/publish':'发布通知','notices/withdraw':'撤回通知','notices/receipts':'查看个人回执','auth/login':'管理员登录','auth/logout':'退出登录','auth/init':'初始化','auth/verify':'身份验证','auth/enroll':'开始绑定','auth/confirm':'验证器已更新','auth/password':'修改密码','accounts/status':'变更账号状态','accounts/revoke':'撤销会话','sources/pause':'调整采集','alerts/update':'处理告警','thresholds/update':'修改阈值'}
 const severity=a=>pill(({critical:'严重',warning:'警告',info:'提示'})[a.level]||a.level,({critical:'red',warning:'orange',info:'blue'})[a.level])
-Object.assign(actions,{'auth/review-device':'签发审核配对码','review-devices/revoke':'撤销审核手机','moderation/pair':'手机配对','moderation/approve':'手机审核通过','moderation/return':'手机退回修改','sources/enable':'启停采集来源','collectors/remove':'移除旧采集配置'})
+Object.assign(actions,{'auth/review-device':'签发审核配对码','review-devices/revoke':'撤销审核手机','moderation/pair':'手机配对','moderation/approve':'手机审核通过','moderation/return':'手机退回修改','moderation/remove':'手机删除帖子','sources/enable':'启停采集来源','collectors/remove':'移除旧采集配置'})
 function listing(){
  const filter=(name,options)=>select(name,options,filters[name])
  let controls='',content=''
@@ -164,10 +164,11 @@ function listing(){
  if(page==='events')return events.render(items,filters,index,tasks)
  if(page==='feedback'){
     const kinds={bug:'功能异常',suggestion:'改进建议',other:'其他'}
+    const platforms={harmony:'鸿蒙',android:'Android'}
     controls=filter('kind',{'':'全部类型',...kinds})
     content=table('类型|反馈内容|平台与版本|提交时间',items.map(x=>[
       pill(kinds[x.category]),'<div class="review-copy body">'+esc(x.content)+'</div>',
-      esc(x.platform==='harmony'?'鸿蒙':x.platform)+' '+esc(x.version),stamp(x.created)]))
+      esc(platforms[x.platform]??x.platform)+' '+esc(x.version),stamp(x.created)]))
  }else if(page==='teams'){
     controls=filter('status',{'':'招募待审',reports:'待处理举报'})
     content=table('操作|招募或举报依据|时间',items.map(x=>[
@@ -196,8 +197,8 @@ function listing(){
 }
 function security(devices){
  return group(panel('管理员安全',pairs({'当前管理员':user,'验证方式':'密码 + 验证器动态码'})+button('修改密码','password')+button('重新绑定验证器','enroll')),panel('桌面通知','<p>管理页面打开时通知新增待办、告警和恢复情况。</p>'+button('授权桌面通知','notify')))+
- panel('手机审核','<p>仅授予投稿审核权限。修改管理员密码或重新绑定验证器会撤销全部手机授权。</p>'+button('配对审核手机','review-pair')+
- table('设备|签发时间|状态|操作',devices.map(d=>[esc(d.label),stamp(d.created),d.paired?'已配对':'等待配对',btn('撤销','review-revoke',d.id)])))+
+ panel('管理员手机','<p>普通管理员可审核投稿、搜索和下架已发布帖子。超级管理员还可查看用户反馈，处理举报和交友申诉。修改管理员密码或重新绑定验证器会撤销全部手机授权。</p>'+button('配对审核手机','review-pair')+
+ table('设备|账号|角色|签发时间|状态|操作',devices.map(d=>[esc(d.label),esc(d.account??'未绑定账号'),d.role==='super_admin'?pill('超级管理员'):'普通管理员',stamp(d.created),d.paired?'已配对':'等待配对',btn('撤销','review-revoke',d.id)])))+
  panel('告警规则',table('监控项|触发阈值|持续条件|操作',values.map(v=>[esc(rules[v.key]),v.value,['cpu','memory','connections','p95','errors'].includes(v.key)?'连续 5 分钟'+(v.key==='errors'?'，至少 20 次请求':''):'超过阈值',btn('编辑','threshold',v.key)])))
 }
 const taskKinds={events:['校园活动待审','events'],eventReports:['活动举报与纠错','events/reports'],posts:['经验与求助待审','experiences'],reports:['经验举报','experiences/reports'],reviews:['交友资料待审','friendship/reviews'],appeals:['交友举报与申诉','friendship/reports'],sources:['采集失败或检查超期','sources'],rooms:['今日空闲教室未能更新','sources'],jobs:['近 24 小时任务失败或待核验','jobs']}
@@ -348,14 +349,27 @@ async function action(a,k){
  case 'confirm':case 'mute':confirmAction(a==='mute'?'静默一小时':'确认告警',rules[row.key],'alerts/update',{id,action:a});break
  case 'threshold':confirmAction('修改阈值',rules[k],'thresholds/update',{key:k},input('value','新阈值','number',`min="0" step="any" value="${values.find(v=>v.key===k).value}"`));break
  case 'notify':notify(window.Notification&&await Notification.requestPermission()==='granted'?'已开启桌面通知':'通知不可用，请检查浏览器权限和证书');break
- case 'review-revoke':confirmAction('撤销审核权限','该手机和未领取的配对码会立即失效。','review-devices/revoke',{id:k});break
+ case 'review-revoke':confirmAction('撤销手机授权','该手机的全部权限和未领取的配对码会立即失效。','review-devices/revoke',{id:k});break
  case 'review-pair':{
-    modal('配对审核手机',input('label','设备名称','text','maxlength="40"')+input('password','管理员密码','password')+
+    modal('配对审核手机',input('label','设备名称','text','maxlength="40"')+
+       '<label>角色'+select('role',{admin:'普通管理员',super_admin:'本人（超级管理员）'})+'</label>'+
+       '<label>管理员账号<input name="account" maxlength="40" placeholder="留空使用设备名称"></label>'+
+       '<p>超级管理员可查看用户反馈、举报与交友申诉，仅限配对本人的手机。</p>'+input('password','管理员密码','password')+
        input('code','新的 6 位动态码','text','pattern="[0-9]{6}" inputmode="numeric"'),async data=>{
+        if(!data.account?.trim())delete data.account
         const r=await api('auth/review-device',data)
-        modal('在审核手机上输入配对码','<p>5 分钟内使用一次，请勿转发。</p><code>'+esc(r.code.match(/.{4}/g).join(' '))+'</code>')
+        const target=data.role==='super_admin'?'超级管理员配对码，仅限本人手机。':'普通管理员配对码。'
+        modal('在「问小懂管理」输入配对码','<p>'+target+'5 分钟内使用一次，请勿转发。</p><code>'+esc(r.code.match(/.{4}/g).join(' '))+'</code>')
         dlg.addEventListener('close',()=>{dlg.replaceChildren();load()},{once:true})
-    });break}
+    })
+    const role=dlg.querySelector('[name=role]'),account=dlg.querySelector('[name=account]')
+    let ordinary=''
+    role.onchange=()=>{
+       if(!account.disabled)ordinary=account.value
+       account.disabled=role.value==='super_admin'
+       account.value=account.disabled?user:ordinary
+    }
+    break}
  case 'password':case 'enroll':{
     const code=input('code','新的 6 位动态码','text','pattern="[0-9]{6}" inputmode="numeric"')
     modal(a==='password'?'修改密码':'重新绑定验证器',input('password','当前密码','password')+(a==='password'?input('nextPassword','新密码（8–128 位）','password','minlength="8"'):'')+code,async data=>{

@@ -1,23 +1,30 @@
 package cn.youpu.admin
 
+import cn.youpu.network.ApiRoute
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import org.json.JSONObject
 import java.io.IOException
-import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
 internal class ResponseError(val status: Int) : IOException()
 
-private fun connection(path: String, token: String) =
-    (URL("https://appa.braveniu.top/api/v1/moderation/$path").openConnection() as HttpsURLConnection).apply {
-        useCaches = false
-        instanceFollowRedirects = false
+private val reviewRoute by lazy { ApiRoute.publicApp() }
+
+private suspend fun connection(route: ApiRoute, path: String, token: String, bodySize: Int? = null) =
+    route.connect("moderation/$path") {
         connectTimeout = 10_000
         readTimeout = if (path == "stream") 45_000 else 20_000
+        if (path == "stream") setRequestProperty("Accept", "text/event-stream")
         if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
+        if (bodySize != null) {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setFixedLengthStreamingMode(bodySize)
+        }
     }
 
 private fun HttpsURLConnection.body() = run {
@@ -29,27 +36,20 @@ private fun HttpsURLConnection.body() = run {
     inputStream.bufferedReader(Charsets.UTF_8)
 }
 
-internal suspend fun request(path: String, token: String = "", data: JSONObject? = null) =
+internal suspend fun request(path: String, token: String = "", data: JSONObject? = null, route: ApiRoute? = null) =
     withContext(Dispatchers.IO) {
-        val http = connection(path,token)
+        val bytes = data?.toString()?.toByteArray()
+        val http = connection(route ?: reviewRoute, path, token, bytes?.size)
         try {
-            if (data != null) {
-                val bytes = data.toString().toByteArray()
-                http.requestMethod = "POST"
-                http.doOutput = true
-                http.setRequestProperty("Content-Type", "application/json")
-                http.setFixedLengthStreamingMode(bytes.size)
-                http.outputStream.use { it.write(bytes) }
-            }
+            if (bytes != null) http.outputStream.use { it.write(bytes) }
             http.body().use { JSONObject(it.readText()) }
         } finally { http.disconnect() }
     }
 
-internal fun updates(token: String) = callbackFlow {
-    val http = connection("stream", token)
+internal fun updates(token: String, route: ApiRoute? = null) = callbackFlow {
+    val http = connection(route ?: reviewRoute, "stream", token)
     launch(Dispatchers.IO) {
         try {
-            http.setRequestProperty("Accept", "text/event-stream")
             http.body().use { reader ->
                 while (isActive) {
                     val line = reader.readLine() ?: throw IOException()

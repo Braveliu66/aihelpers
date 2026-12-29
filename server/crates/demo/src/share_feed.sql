@@ -9,7 +9,7 @@ WITH matches AS (
                coalesce(bool_or(kind='favorite' AND account=$2),false) AS favorited
         FROM sharing.reaction WHERE post=p.id
     ) r
-    WHERE p.school=$1 AND ($3::uuid IS NULL OR p.id=$3)
+    WHERE p.school=$1 AND NOT p.hidden AND ($3::uuid IS NULL OR p.id=$3)
       AND ($4::text IS NULL OR p.tab=$4)
       AND ($5::text IS NULL OR p.category=$5)
       AND ($6::text IS NULL OR strpos(lower(p.title||' '||p.place||' '||p.body),lower($6))>0)

@@ -1,7 +1,7 @@
 ---
 title: 消息中心 · 到达、阅读和提醒分开处理
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/MessageScreen.kt Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/aihelper.yaml Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets harmony/entry/src/main/ets/ForegroundSync.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/BackgroundInbox.ets harmony/entry/src/main/ets/MessageWorker.ets harmony/entry/src/main/ets/InboxSettings.ets harmony/entry/src/main/ets/LocalReminder.ets harmony/entry/src/main/ets/EntryAbility.ets harmony/entry/src/main/module.json5 harmony/entry/src/main/ets/pages/Index.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/MessageScreen.kt Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/aihelper.yaml Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets harmony/entry/src/main/ets/ForegroundSync.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/BackgroundInbox.ets harmony/entry/src/main/ets/MessageWorker.ets harmony/entry/src/main/ets/InboxSettings.ets harmony/entry/src/main/ets/LocalReminder.ets harmony/entry/src/main/ets/EntryAbility.ets harmony/entry/src/main/module.json5 harmony/entry/src/main/ets/pages/Index.ets server/crates/demo/src/activities.sql
 %% @test harmony/test/inboxService.test.mjs | revoked team events stay hidden when the replacement snapshot cannot be saved | 撤权时隐藏组队消息，保存失败不能恢复旧徽标
 %% @test harmony/test/inboxService.test.mjs | inbox never acknowledges undurable notice data | 公告未可靠保存不得确认送达
 %% @test harmony/test/inboxService.test.mjs | account change during notice fetch cannot deliver or save to new user | 切换账号后停止向新账号投递或保存
@@ -21,7 +21,8 @@ flowchart TD
     Valid -->|是| Read
     Valid -->|否| Skip["结束本轮，不轮换令牌"]
     Wake["Android 前台变化提示或后台检查"] --> Read["按账号向服务核对公告与互动"]
-    Read --> Inbox["更新本机消息列表"]
+    Read --> Filter["过滤已下架分享的点赞、评论和回复"]
+    Filter --> Inbox["更新本机消息列表"]
     Inbox -->|公告持久化成功后| Receipt["同步送达状态"]
     Inbox -->|打开详情| Open["复核原内容权限"]
     Open -->|允许| Detail["展示详情并记录相应阅读状态"]

@@ -29,14 +29,18 @@ pub async fn submit(
 ) -> Reply {
     let key = bearer(&headers)?;
     let Json(item) = input.map_err(|_| Code::BAD_REQUEST)?;
+    let version_parts = match item.platform.as_str() {
+        "harmony" => 3,
+        "android" => 2,
+        _ => return Err(Code::BAD_REQUEST),
+    };
     let text = item.content.trim();
     if text.is_empty()
         || text.contains('\0')
         || text.chars().count() > 1000
         || !matches!(item.category.as_str(), "bug" | "suggestion" | "other")
-        || item.platform != "harmony"
         || item.version.len() > 32
-        || item.version.split('.').count() != 3
+        || item.version.split('.').count() != version_parts
         || item
             .version
             .split('.')

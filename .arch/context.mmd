@@ -1,15 +1,17 @@
 ---
 title: 问小懂 · 谁可以访问哪些系统
 ---
-%% 核对依据（仓库根目录） infra/linux/https.yaml scripts/windows-server.py scripts/start-admin.ps1 scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs server/crates/demo/src/main.rs server/crates/demo/src/paired.rs server/crates/admin/src/main.rs web/serve.mjs harmony/entry/src/main/ets/Transport.ets Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt harmony/entry/src/main/ets/Gateway.ets harmony/AppScope/app.json5
+%% 核对依据（仓库根目录） infra/linux/https.yaml scripts/windows-server.py scripts/start-admin.ps1 scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs server/crates/demo/src/main.rs server/crates/demo/src/paired.rs server/crates/admin/src/main.rs web/serve.mjs harmony/entry/src/main/ets/Transport.ets Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt harmony/entry/src/main/ets/Gateway.ets harmony/AppScope/app.json5 infra/linux/frp.yaml scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt
 %% @test server/crates/demo/src/tests.rs | paired_router_excludes_registration_and_keeps_mobile_login | 隔离配对演练保留登录且不提供注册
 %% @adr docs/decisions/ADR-0005-个人公网配对与迁移.md
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TB
-    Android["Android 学生端与审核端"] --> Edge["Cloudflare · 公网 HTTPS"]
+    Android["Android 学生端与管理端"] -->|建连失败时回退| Edge["Cloudflare · 公网 HTTPS"]
     Edge --> Tunnel["cloudflared · edge 网络"]
     Tunnel -->|HTTPS 校验证书| API
+    Android --> Beijing["Sealos 北京 · 安卓两端优先走 FRP"]
+    Beijing -->|frpc 透传 TLS| API
     Lab["独立测试包"] --> Personal["本机入口 · 配对演练"]
     Student["旧学生路径 · 日常公网未开放"]
     Web["学生 Web 同源网关"] --> Student

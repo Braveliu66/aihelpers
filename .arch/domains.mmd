@@ -50,10 +50,12 @@ flowchart TB
     Teams --> Access
     Campus --> Browse
     Admin -->|采集验证通知| Messages
-    Admin -->|审核投稿| Events
-    Admin -->|审核版本| Experience
-    Admin -->|审核招募| Teams
-    Admin -->|审核交友资料| Friendship
+    Admin -->|审核、下架与举报| Events
+    Admin -->|审核、下架与举报| Experience
+    Admin -->|审核、下架与举报| Teams
+    Admin -->|下架与举报| Shares
+    Admin -->|下架与举报| Market
+    Admin -->|资料审核、举报与申诉| Friendship
     Admin -->|审核头像昵称| Access
     Shares --> Access
     Market --> Access

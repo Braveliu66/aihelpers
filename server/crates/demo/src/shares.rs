@@ -208,7 +208,7 @@ async fn photo(
     Path(id): Path<Uuid>,
 ) -> crate::appearance::PhotoReply {
     sqlx::query(
-        "SELECT FROM sharing.photo f JOIN sharing.post p ON p.id=f.post WHERE f.id=$1 AND p.school=$2",
+        "SELECT FROM sharing.photo f JOIN sharing.post p ON p.id=f.post WHERE f.id=$1 AND p.school=$2 AND NOT p.hidden",
     )
     .bind(id)
     .bind(r.school)
@@ -217,7 +217,7 @@ async fn photo(
     .map_err(db_error)?
     .ok_or(HIDDEN)?;
     crate::appearance::photo_json(Some(&state.browse), format!("share:{id}"), async {
-        sqlx::query_scalar("SELECT jpeg FROM sharing.photo WHERE id=$1")
+        sqlx::query_scalar("SELECT f.jpeg FROM sharing.photo f JOIN sharing.post p ON p.id=f.post WHERE f.id=$1 AND NOT p.hidden")
             .bind(id)
             .fetch_optional(&r.db)
             .await
@@ -394,7 +394,7 @@ async fn write(r: Reader, id: Option<Uuid>, input: Input<Draft>) -> Reply {
     let sql = if id.is_some() {
         "UPDATE sharing.post SET tab=$3,category=$4,title=$5,cents=$6,price_type=$7,
             link=$8,place=$9,body=$10,tried=$11
-         WHERE school=$1 AND author=$2 AND org IS NOT DISTINCT FROM $12 AND id=$13 RETURNING id"
+         WHERE school=$1 AND author=$2 AND org IS NOT DISTINCT FROM $12 AND id=$13 AND NOT hidden RETURNING id"
     } else {
         "INSERT INTO sharing.post(school,author,tab,category,title,cents,price_type,link,place,body,tried,org)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id"
@@ -465,7 +465,7 @@ async fn edit(r: Reader, Path(id): Path<Uuid>, input: Input<Draft>) -> Reply {
     write(r, Some(id), input).await
 }
 async fn remove(r: Reader, Path(id): Path<Uuid>) -> Reply {
-    let deleted = sqlx::query("DELETE FROM sharing.post WHERE id=$1 AND school=$2 AND author=$3")
+    let deleted = sqlx::query("DELETE FROM sharing.post WHERE id=$1 AND school=$2 AND author=$3 AND NOT hidden")
         .bind(id)
         .bind(r.school)
         .bind(r.account)
@@ -485,7 +485,7 @@ struct Switch {
 }
 
 async fn visible(tx: &mut PgConnection, r: &Reader, id: Uuid) -> Result<(), StatusCode> {
-    sqlx::query("SELECT FROM sharing.post WHERE id=$1 AND school=$2 FOR KEY SHARE")
+    sqlx::query("SELECT FROM sharing.post WHERE id=$1 AND school=$2 AND NOT hidden FOR SHARE")
         .bind(id)
         .bind(&r.school)
         .fetch_optional(tx)

@@ -8,7 +8,9 @@ externalDocs:
   url: ./admin.yaml
 servers:
   - url: https://appa.braveniu.top
-    description: Android 正式包和鸿蒙客户端。统一账号入口，无设备配对。Cloudflare 终止 HTTPS 后经隧道校验源站证书。管理后台、电脑知识库页面与电脑换码不公开。
+    description: Android 备用入口及鸿蒙客户端。统一账号入口，无设备配对。Cloudflare 终止 HTTPS 后经隧道校验源站证书。管理后台、电脑知识库页面与电脑换码不公开。
+  - url: https://tcp.sealosbja.site:41405
+    description: Android 学生端 0.28 优先使用。FRP 透传 TLS，客户端固定 appa 公开叶证书，校验证书有效期。建连失败改走 Cloudflare，不重放已发送的写操作。
   - url: https://{host}:{port}
     variables:
       host:
@@ -40,8 +42,15 @@ paths:
                 requestId: {type: string, format: uuid}
                 category: {type: string, enum: [bug, suggestion, other]}
                 content: {type: string, minLength: 1, maxLength: 1000}
-                platform: {type: string, enum: [harmony]}
-                version: {type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$', maxLength: 32}
+                platform: {type: string, enum: [harmony, android]}
+                version: {type: string, maxLength: 32}
+              oneOf:
+                - properties:
+                    platform: {type: string, enum: [harmony]}
+                    version: {type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'}
+                - properties:
+                    platform: {type: string, enum: [android]}
+                    version: {type: string, pattern: '^[0-9]+\.[0-9]+$'}
       responses:
         '200':
           description: 已持久化的反馈编号

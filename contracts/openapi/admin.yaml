@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
-  title: 有谱本机管理和手机审核服务
-  version: 1.5.0
-  description: 本机管理采用独立管理会话，写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。仅在 HTTPS 入口显式开启 YOUPU_MOBILE_MODERATION=1 时提供独立手机审核接口，学生令牌和管理会话均无效。所有响应禁止缓存。
+  title: 问小懂管理与本机管理服务
+  version: 1.7.0
+  description: 本机管理采用独立管理会话，写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。仅在 HTTPS 入口显式开启 YOUPU_MOBILE_MODERATION=1 时提供独立手机接口，学生令牌和管理会话均无效。手机自 0.2 起优先经 FRP 透传 TLS，固定 appa 公开叶证书并校验有效期。建连失败后 30 秒内使用 Cloudflare。所有响应禁止缓存。
 servers:
   - url: https://127.0.0.1:18766
 security:
@@ -11,7 +11,7 @@ paths:
   /api/v1/admin/feedback:
     get:
       summary: 本机管理员按时间倒序查看问题反馈
-      description: 不返回提交者账号和去重请求编号，学生客户端及独立手机审核端不可访问。
+      description: 不返回提交者账号和去重请求编号。手机超级管理员另走 moderation/feedback，不能使用本机管理会话接口。
       parameters:
         - {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
         - {in: query, name: kind, schema: {type: string, enum: ['', bug, suggestion, other]}}
@@ -33,13 +33,13 @@ paths:
                         id: {type: string, format: uuid}
                         category: {type: string, enum: [bug, suggestion, other]}
                         content: {type: string}
-                        platform: {type: string, enum: [harmony]}
-                        version: {type: string}
+                        platform: {type: string, enum: [harmony, android]}
+                        version: {type: string, maxLength: 32, description: 鸿蒙三段数字版本或 Android 两段数字版本}
                         created: {type: string, format: date-time}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/auth/review-device:
     post:
-      summary: 在本机签发审核配对码
+      summary: 在本机为指定管理员账号签发手机配对码
       description: 要求同源管理会话，复核当前密码和未使用过的动态码。返回一次性 32 位十六进制配对码，5 分钟内有效。修改密码或重新绑定验证器会撤销全部手机授权。
       requestBody:
         required: true
@@ -50,6 +50,8 @@ paths:
               required: [label, password, code]
               properties:
                 label: {type: string, minLength: 1, maxLength: 40}
+                role: {type: string, enum: [admin, super_admin], default: admin, description: 两种角色均可审核、搜索和下架帖子。仅本机管理账号本人可作为超级管理员查看反馈、查看和处理举报与交友申诉。}
+                account: {type: string, minLength: 1, maxLength: 40, description: 普通管理员默认采用设备名称，按同名同角色复用账号。超级管理员默认且只允许当前管理账号。}
                 password: {type: string, format: password}
                 code: {type: string, pattern: '^[0-9]{6}$'}
       responses:
@@ -68,7 +70,7 @@ paths:
     get:
       summary: 本机查看当前管理员的有效手机及未过期配对码状态
       responses:
-        '200': {description: items 包含 id、label、created、paired。paired 为空时等待配对。无凭据字段。}
+        '200': {description: items 包含 id、label、created、paired、role、account。paired 为空时等待配对。未关联账号时 account 为空且 role 为 admin。无凭据字段。}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/review-devices/revoke:
     post:
@@ -87,7 +89,9 @@ paths:
         '200': {$ref: '#/components/responses/Result'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/moderation/pair:
-    servers: [{url: 'https://appa.braveniu.top'}]
+    servers: &mobileServers
+      - {url: 'https://appa.braveniu.top', description: Cloudflare 备用入口}
+      - {url: 'https://tcp.sealosbja.site:41405', description: 问小懂管理自 0.2 起优先使用，必须校验 appa 叶证书}
     post:
       summary: 手机一次性换取独立审核令牌
       security: []
@@ -113,7 +117,7 @@ paths:
                   token: {type: string, pattern: '^[0-9a-f]{64}$'}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/queue:
-    servers: [{url: 'https://appa.braveniu.top'}]
+    servers: *mobileServers
     get:
       summary: 后台检查所有待审版本，不含稿件和图片
       security: [{reviewDevice: []}]
@@ -125,10 +129,10 @@ paths:
               schema: {$ref: '#/components/schemas/ReviewUpdate'}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/stream:
-    servers: [{url: 'https://appa.braveniu.top'}]
+    servers: *mobileServers
     get:
       summary: 前台首次读取待审队列及实时增量
-      description: 首个 data 事件为完整 ReviewUpdate，重连重新对照记录编号和版本，后续事件只含增删和计数。撤销后断开。
+      description: 首个 data 事件为完整 ReviewUpdate，重连重新对照记录编号和版本。后续事件含队列增删、计数、当前角色和授权范围内的反馈、举报摘要，不含正文。撤销后断开。
       security: [{reviewDevice: []}]
       responses:
         '200':
@@ -138,7 +142,7 @@ paths:
               schema: {type: string}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/detail:
-    servers: [{url: 'https://appa.braveniu.top'}]
+    servers: *mobileServers
     post:
       summary: 按待审版本读取正文与该版 JPEG 图片
       security: [{reviewDevice: []}]
@@ -160,7 +164,7 @@ paths:
                   photos: {type: array, items: {type: string, description: Base64 或 JPEG 数据 URI}}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/decision:
-    servers: [{url: 'https://appa.braveniu.top'}]
+    servers: *mobileServers
     post:
       summary: 审核一个待审版本并在同一事务记录审计
       description: 退回时 reason 必填。重复或失效版本返回 409。提交中断时先查处理结果，禁止自动重放。
@@ -181,12 +185,173 @@ paths:
         '200': {description: 返回已执行的 action}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/results:
-    servers: [{url: 'https://appa.braveniu.top'}]
+    servers: *mobileServers
     get:
       summary: 查看本机最近 50 次成功审批的处理结果
       security: [{reviewDevice: []}]
       responses:
         '200': {description: items 逐条返回 kind、id、version、action、reason 及 Unix 秒数 at。不含投稿。}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/feedback:
+    servers: *mobileServers
+    get:
+      summary: 超级管理员按编号倒序读取反馈，不含提交者账号及请求编号
+      security: [{reviewDevice: []}]
+      parameters:
+        - {in: query, name: before, schema: {type: string, format: uuid}, description: 上一页末条编号，不含该条}
+      responses:
+        '200':
+          description: 每页最多 20 条，读取不改变已读状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, hasMore]
+                properties:
+                  hasMore: {type: boolean}
+                  items:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, category, content, platform, version, created, unread]
+                      properties:
+                        id: {type: string, format: uuid}
+                        category: {type: string, enum: [bug, suggestion, other]}
+                        content: {type: string, maxLength: 1000}
+                        platform: {type: string, enum: [harmony, android]}
+                        version: {type: string}
+                        created: {type: integer, format: int64, description: Unix 秒数}
+                        unread: {type: boolean}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/feedback/read:
+    servers: *mobileServers
+    post:
+      summary: 超级管理员将指定反馈标记为本设备已读
+      security: [{reviewDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ids]
+              properties:
+                ids: {type: array, minItems: 1, maxItems: 20, items: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/MobileSuccess'}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/reports:
+    servers: *mobileServers
+    get:
+      summary: 超级管理员按来源浏览待处理举报和交友申诉
+      description: 每页最多 20 条。交友详情按 kind=friendship 和 id 单独读取，只有详情包含主动提交的证据、申诉及原回复。列表不返回账号、私聊或组队证据。
+      security: [{reviewDevice: []}]
+      parameters:
+        - {in: query, name: kind, description: 省略时查询所有来源, schema: {$ref: '#/components/schemas/ReportKind'}}
+        - {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
+        - {in: query, name: id, description: 交友举报编号, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 未处理的举报与申诉，过期详情返回空列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  total: {type: integer, minimum: 0}
+                  items:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [kind, id, version, reason, title, created, state]
+                      properties:
+                        kind: {$ref: '#/components/schemas/ReportKind'}
+                        id: {type: string, format: uuid}
+                        version: {type: string, description: 当前举报版本，处理时原样回传}
+                        reason: {type: string}
+                        title: {type: string}
+                        created: {type: integer, format: int64, description: 举报时间的 Unix 秒数，历史时间未知时为 0}
+                        state: {type: string, enum: [pending, appeal]}
+                        post: {$ref: '#/components/schemas/PublishedPost'}
+                        evidence: {type: string, nullable: true}
+                        appeal: {type: string, nullable: true}
+                        reply: {type: string, nullable: true}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/reports/resolve:
+    servers: *mobileServers
+    post:
+      summary: 超级管理员按版本处理举报或申诉并记录原因
+      description: 交友举报与申诉需要填写用户可见的回复。结案不会自动下架帖子或封禁账号。已处理或版本过期返回 409，回执丢失时刷新列表核对。
+      security: [{reviewDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, id, version, reason]
+              properties:
+                kind: {$ref: '#/components/schemas/ReportKind'}
+                id: {type: string, format: uuid}
+                version: {type: string}
+                reason: {type: string, minLength: 1, maxLength: 150, description: 内部处理原因}
+                reply: {type: string, minLength: 1, maxLength: 150, description: 仅交友必填，提交举报的用户可见}
+      responses:
+        '200': {$ref: '#/components/responses/MobileSuccess'}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/posts:
+    servers: *mobileServers
+    get:
+      summary: 两种管理员按类型、关键词和时间搜索已发布帖子
+      description: 传入 all 搜索全部六类，或指定一个类型。筛选后按时间倒序分页。关键词对可展示的标题或摘要作字面匹配，忽略英文大小写和首尾空白。
+      security: [{reviewDevice: []}]
+      parameters:
+        - {in: query, name: kind, required: true, schema: {type: string, enum: [all, story, help, team, event, share, market]}}
+        - {in: query, name: q, description: 关键词，不含控制字符, schema: {type: string, maxLength: 80}}
+        - {in: query, name: days, description: 从服务器当前时间向前的天数，省略时不限, schema: {type: integer, enum: [7, 30]}}
+        - {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
+      responses:
+        '200':
+          description: 每页最多 20 条，版本值仅用于核对下架目标
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, hasMore]
+                properties:
+                  hasMore: {type: boolean}
+                  items:
+                    type: array
+                    maxItems: 20
+                    items: {$ref: '#/components/schemas/PublishedPost'}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/posts/remove:
+    servers: *mobileServers
+    post:
+      summary: 两种管理员按版本下架已发布帖子并记录原因
+      description: 二次确认后提交。帖子变化或已下架返回 409，连接中断只复核列表，不重放提交。
+      security: [{reviewDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, id, version, reason]
+              properties:
+                kind: {$ref: '#/components/schemas/PostKind'}
+                id: {type: string, format: uuid}
+                version: {type: string, minLength: 1, maxLength: 64}
+                reason: {type: string, minLength: 1, maxLength: 150}
+      responses:
+        '200': {$ref: '#/components/responses/MobileSuccess'}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/admin/events:
     get:
@@ -679,6 +844,22 @@ components:
     admin: {type: apiKey, in: cookie, name: __Host-youpu-admin}
     reviewDevice: {type: http, scheme: bearer}
   schemas:
+    ReportKind:
+      type: string
+      enum: [experience, team, event, share, market, friendship]
+    PublishedPost:
+      type: object
+      required: [kind, id, version, title, summary, created]
+      properties:
+        kind: {$ref: '#/components/schemas/PostKind'}
+        id: {type: string, format: uuid}
+        version: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        created: {type: integer, format: int64, description: Unix 秒数}
+    PostKind:
+      type: string
+      enum: [story, help, team, event, share, market]
     ReviewKey:
       type: object
       required: [kind, id, version]
@@ -695,15 +876,40 @@ components:
             created: {type: integer, format: int64, description: 提交时间的 Unix 秒数}
     ReviewUpdate:
       type: object
-      required: [reset, counts, items]
+      required: [reset, counts, items, role]
       properties:
+        role: {type: string, enum: [admin, super_admin]}
+        reports:
+          type: object
+          description: 仅超级管理员可见。待处理举报和申诉数量或版本改变时刷新。
+          required: [total, version]
+          properties:
+            total: {type: integer, minimum: 0}
+            version: {type: string}
+        feedback:
+          type: object
+          description: 仅超级管理员可见。未读数以当前设备为准。
+          required: [total, unread, latestId]
+          properties:
+            total: {type: integer, minimum: 0}
+            unread: {type: integer, minimum: 0}
+            latestId: {type: string, format: uuid, nullable: true}
         reset: {type: boolean, description: true 时用 items 替换本机队列，false 时按编号版本合并增量}
         counts: {type: object, additionalProperties: {type: integer, minimum: 0}, description: 未出现的类别视为零}
         items: {type: array, items: {$ref: '#/components/schemas/ReviewItem'}}
         removed: {type: array, items: {$ref: '#/components/schemas/ReviewItem'}}
   responses:
+    MobileSuccess:
+      description: 已完成
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok]
+            properties:
+              ok: {type: boolean, enum: [true]}
     MobileError:
-      description: 拒绝无效输入 400 或 422，设备未授权或配对码无效 401，未开放 404，版本冲突 409，服务暂不可用 503。
+      description: 拒绝无效输入 400 或 422，设备未授权或配对码无效 401，角色无权访问 403，未开放 404，版本冲突 409，服务暂不可用 503。
     Result:
       description: 单项对象，列表返回 items 数组。监控缺失使用 null 或省略。
       content:

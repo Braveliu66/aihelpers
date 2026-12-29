@@ -199,6 +199,20 @@ async fn write(State(s): State<Accounts>, h: HeaderMap, Json(mut b): Json<Value>
     }
     let mut tx = s.db.begin().await.map_err(err)?;
     let create = b["op"] == "create";
+    if b["op"] == "report" {
+        let source = if !b["seq"].is_null() {
+            "message"
+        } else if !b["target"].is_null() {
+            "member"
+        } else {
+            "recruit"
+        };
+        sqlx::query("SELECT set_config('youpu.team_report_source',$1,true)")
+            .bind(source)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
     if create || b["op"] == "apply" {
         b["profile"] = sqlx::query_scalar::<_, Value>("SELECT campus.byline($1,NULL)")
             .bind(u.account)

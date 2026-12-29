@@ -16,7 +16,8 @@ async fn feedback_lists_only_the_selected_category_and_no_account_data() {
     sqlx::query(
         "INSERT INTO management.feedback(account, request_id, category, content, platform, version)
         SELECT $1, uuidv7(), CASE WHEN n=0 THEN 'other' ELSE 'suggestion' END,
-          '<tag>'||n, 'harmony', '0.0.10' FROM generate_series(0,21) n",
+          '<tag>'||n, CASE WHEN n=21 THEN 'android' ELSE 'harmony' END,
+          CASE WHEN n=21 THEN '0.28' ELSE '0.0.10' END FROM generate_series(0,21) n",
     )
     .bind(id)
     .execute(&db)
@@ -40,10 +41,12 @@ async fn feedback_lists_only_the_selected_category_and_no_account_data() {
     let latest = &first["items"][0];
     assert!(latest["id"].is_string() && latest["created"].is_string());
     assert_eq!(second["items"][0]["content"], "<tag>1");
+    assert_eq!(second["items"][0]["platform"], "harmony");
+    assert_eq!(second["items"][0]["version"], "0.0.10");
     assert_eq!(
         latest,
         &json!({"id": latest["id"], "category":"suggestion","created":latest["created"],
-        "content":"<tag>21","platform":"harmony","version":"0.0.10"})
+        "content":"<tag>21","platform":"android","version":"0.28"})
     );
     sqlx::query("DELETE FROM app_account WHERE id=$1")
         .bind(id)

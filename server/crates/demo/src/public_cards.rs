@@ -21,7 +21,7 @@ impl Cards {
             Self::Shares => "SELECT jsonb_build_object('tab',p.tab,'category',p.category,'title',p.title,
                 'cents',p.cents,'priceType',p.price_type,'tried',p.tried)
               FROM unnest($1::uuid[]) WITH ORDINALITY v(id,n)
-              JOIN sharing.post p ON p.card_version=v.id ORDER BY n",
+              JOIN sharing.post p ON p.card_version=v.id AND NOT p.hidden ORDER BY n",
             Self::Experience => "SELECT jsonb_build_object('title',s.title,'body',left(s.body,130),
                 'categories',ARRAY(SELECT category FROM experience.post_category WHERE version=s.id ORDER BY category),
                 'photos',ARRAY(SELECT id FROM experience.photo WHERE version=s.id ORDER BY position))
@@ -31,7 +31,7 @@ impl Cards {
             Self::Market => "SELECT jsonb_build_object('title',i.title,'price',i.price,'category',i.category,
                 'condition',i.condition,'description',i.description,'place',i.place)
               FROM unnest($1::uuid[]) WITH ORDINALITY v(id,n)
-              JOIN market.item i ON i.id=v.id ORDER BY n",
+              JOIN market.item i ON i.id=v.id AND NOT i.hidden ORDER BY n",
         }
     }
 

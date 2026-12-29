@@ -13,16 +13,16 @@ WITH permission AS (
     SELECT r.activity_id::text id,'share' AS type,'好物分享' title,'你的分享收到了点赞' body,
         r.created_at created,p.id target
       FROM sharing.post p JOIN sharing.reaction r ON r.post=p.id JOIN permission x ON x.school=p.school
-      WHERE p.author=$1 AND r.kind='like' AND r.account<>$1
+      WHERE NOT p.hidden AND p.author=$1 AND r.kind='like' AND r.account<>$1
     UNION
     SELECT c.id::text,'share','好物分享','你的分享收到了评论',c.created_at,p.id
       FROM sharing.post p JOIN sharing.comment c ON c.post=p.id JOIN permission x ON x.school=p.school
-      WHERE p.author=$1 AND c.author<>$1
+      WHERE NOT p.hidden AND p.author=$1 AND c.author<>$1
     UNION
     SELECT c.id::text,'share','好物分享','你的评论收到了回复',c.created_at,p.id
       FROM sharing.comment m JOIN sharing.comment c ON c.reply_to=m.id
       JOIN sharing.post p ON p.id=c.post JOIN permission x ON x.school=p.school
-      WHERE m.author=$1 AND c.author<>$1 AND p.author<>$1
+      WHERE NOT p.hidden AND m.author=$1 AND c.author<>$1 AND p.author<>$1
     UNION
     SELECT v.id::text||'-'||v.state,'experience','经验与求助',
         CASE WHEN v.state='returned' THEN '投稿已退回，请查看处理说明' ELSE '投稿已通过审核' END,

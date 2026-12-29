@@ -1,7 +1,7 @@
 ---
 title: 校园活动 · 来源、场次与个人标记
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/demo/src/organizations.rs Android/app/src/main/java/cn/youpu/campus/OrganizationScreen.kt server/migrations/035_organization.sql server/crates/demo/src/events_visible.sql server/crates/admin/src/events.rs Android/app/src/main/java/cn/youpu/campus/EventBoard.kt Android/app/src/main/java/cn/youpu/campus/EventSettings.kt Android/app/src/main/java/cn/youpu/campus/EventChoices.kt Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt harmony/entry/src/main/ets/EventService.ets web/src/CampusCalendar.tsx harmony/entry/src/main/ets/EventData.ets harmony/entry/src/main/ets/EventEditor.ets harmony/entry/src/main/ets/EventSettings.ets harmony/entry/src/main/ets/Events.ets harmony/entry/src/main/ets/OrganizationPanel.ets
+%% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/demo/src/organizations.rs Android/app/src/main/java/cn/youpu/campus/OrganizationScreen.kt server/migrations/035_organization.sql server/crates/demo/src/events_visible.sql server/crates/admin/src/events.rs Android/app/src/main/java/cn/youpu/campus/EventBoard.kt Android/app/src/main/java/cn/youpu/campus/EventSettings.kt Android/app/src/main/java/cn/youpu/campus/EventChoices.kt Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt harmony/entry/src/main/ets/EventService.ets web/src/CampusCalendar.tsx harmony/entry/src/main/ets/EventData.ets harmony/entry/src/main/ets/EventEditor.ets harmony/entry/src/main/ets/EventSettings.ets harmony/entry/src/main/ets/Events.ets harmony/entry/src/main/ets/OrganizationPanel.ets server/crates/demo/src/moderation/posts.rs
 %% @test harmony/test/events.test.mjs | agenda checks current local school copies only on opt-in and flags unknown periods and cancelled exams | 本人开启后才叠加本机课考记录
 %% @test harmony/test/organization.test.mjs | organization requires direct school sign-in, never sends bad codes or claims before check | 教务直登后才可核验和领取邀请码
 %% @test Android/app/src/test/java/cn/youpu/campus/CampusEventsTest.kt | registrationsUseSessionIdsAndRemoteNeverOverwritesPrivateFields | 按场次同步标记，不覆盖本机私有信息
@@ -23,6 +23,7 @@ flowchart TD
     Review -->|通过| Published
     Article["有效校园资讯"] -->|时间明确| Session["形成活动场次"]
     Published --> Session
+    Published -->|管理员按发布版本下架| Removed["取消公开版及待审、已驳回的修订，清除认定核验"]
     Org -->|认证撤销| Revoked["保留已发署名，禁止再发或编辑"]
     Session --> Scope["核对可见范围、参加资格和各项认定依据"]
     Scope -->|可查看| Browse["先展示首批场次，再核对报名、历史与冲突"]

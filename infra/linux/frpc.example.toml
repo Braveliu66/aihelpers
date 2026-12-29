@@ -1,0 +1,14 @@
+# Copy to .local/daily/frp/frpc.toml and use the assigned TCP gateway and NodePorts.
+serverAddr = "tcp.example.invalid"
+serverPort = 30001
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/run/secrets/frp_token"
+transport.tls.enable = true
+
+[[proxies]]
+name = "aihelper-api"
+type = "tcp"
+localIP = "appa"
+localPort = 18772
+remotePort = 30002

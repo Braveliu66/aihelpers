@@ -1,0 +1,21 @@
+# Optional second path. The daily stack owns the edge network and origin.
+name: youpu-frp
+services:
+  frpc:
+    image: fatedier/frpc:v0.70.0
+    restart: unless-stopped
+    command: ["-c", "/etc/frpc.toml"]
+    networks: [edge]
+    volumes:
+      - ${DAILY_STATE:-../../.local/daily}/frp/frpc.toml:/etc/frpc.toml:ro
+    secrets: [frp_token]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: local
+      options: {max-size: "5m", max-file: "2"}
+networks:
+  edge: {external: true, name: youpu-daily_edge}
+secrets:
+  frp_token: {file: "${DAILY_STATE:-../../.local/daily}/frp/token"}
