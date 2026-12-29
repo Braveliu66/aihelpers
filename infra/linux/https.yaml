@@ -1,0 +1,153 @@
+name: youpu-daily
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+x-db: &db
+  <<: *service
+  image: postgres:19-alpine
+  networks: [data]
+  stop_grace_period: 60s
+  # Only previously initialised clusters. Never initialise an empty daily volume.
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d $$POSTGRES_DB"]
+    interval: 5s
+    timeout: 3s
+    retries: 15
+services:
+  db:
+    <<: *db
+    environment: {POSTGRES_DB: "${CAMPUS_DB:-youpu_campus}"}
+    volumes: [primary:/var/lib/postgresql]
+  relay:
+    <<: *db
+    environment: {POSTGRES_DB: market_hitwh}
+    volumes: [market:/var/lib/postgresql]
+  cache:
+    <<: *service
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lfu"]
+    networks: [data]
+    volumes: [cache:/data]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  appa:
+    <<: *service
+    image: youpu-linux:compose-https
+    build:
+      context: ../..
+      dockerfile: infra/linux/Dockerfile
+    init: true
+    entrypoint: ["/bin/sh", "/run/start-https.sh"]
+    security_opt: ["no-new-privileges:true", "seccomp=../seccomp_profile.json"]
+    shm_size: 512mb
+    tmpfs: ["/tmp:mode=1777,size=256m"]
+    pids_limit: 512
+    mem_limit: 3g
+    environment:
+      CAMPUS_DB: "${CAMPUS_DB:-youpu_campus}"
+      YOUPU_METRICS_HOST: api
+      YOUPU_HTTPS_DIR: /run/origin
+      YOUPU_STUDENT_TEAMS: "${YOUPU_STUDENT_TEAMS:-0}"
+      YOUPU_REDIS_URL: redis://cache:6379/
+    volumes:
+      - ./start-https.sh:/run/start-https.sh:ro
+      - ${DAILY_STATE:-../../.local/daily}/origin:/run/origin:ro
+      - mobile:/app/.local/school-mobile
+      - rooms:/app/.local/school-rooms
+      - walk:/app/.local/school-walk
+      - ${DAILY_STATE:-../../.local/daily}/admin/scrape:/app/.local/admin/scrape:ro
+    secrets: [database, relay, payload, task]
+    networks:
+      edge: {}
+      data: {aliases: [api]}
+    depends_on:
+      db: {condition: service_healthy}
+      relay: {condition: service_healthy}
+      cache: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client as h,ssl; c=h.HTTPSConnection('appa',18772,timeout=4,context=ssl.create_default_context(cafile='/run/origin/ca.pem')); c.request('GET','/api/v1/health'); r=c.getresponse(); exit(0 if r.status==200 else 1)"]
+      interval: 15s
+      start_interval: 2s
+      start_period: 30s
+      timeout: 6s
+      retries: 4
+  cloudflared:
+    <<: *service
+    image: cloudflare/cloudflared:2026.12.2
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "run", "--token-file", "/run/secrets/tunnel"]
+    networks: [edge]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+    volumes:
+      - ${DAILY_STATE:-../../.local/daily}/cloudflare.pem:/etc/ssl/certs/ca-certificates.crt:ro
+    secrets: [tunnel]
+    depends_on:
+      appa: {condition: service_healthy}
+  admin:
+    <<: *service
+    profiles: [admin]
+    restart: "no"
+    image: youpu-linux:compose-https
+    init: true
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ['export DATABASE_URL="postgres://postgres:$(cat /run/secrets/database)@db/youpu_campus"; exec youpu-admin']
+    secrets: [database]
+    networks: [management, data]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:18766:18766"]
+    volumes: ["${DAILY_STATE:-../../.local/daily}/admin:/app/.local/admin"]
+    depends_on:
+      db: {condition: service_healthy}
+  prometheus:
+    <<: *service
+    profiles: [admin]
+    restart: "no"
+    image: prom/prometheus:v3.5.1
+    networks: [management, data]
+    command: [--config.file=/etc/prometheus/prometheus.yml, --web.config.file=/auth/web.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=90d]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitor/rules.yml:/etc/prometheus/rules.yml:ro
+      - ${DAILY_STATE:-../../.local/daily}/admin/web.yml:/auth/web.yml:ro
+      - ${DAILY_STATE:-../../.local/daily}/admin/monitor-password:/auth/password:ro
+      - ${DAILY_STATE:-../../.local/daily}/admin/scrape:/auth/scrape:ro
+      - metrics:/prometheus
+  alertmanager:
+    <<: *service
+    profiles: [admin]
+    restart: "no"
+    image: prom/alertmanager:v0.28.1
+    networks: [management]
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager, --web.config.file=/auth/web.yml, --cluster.listen-address=]
+    volumes:
+      - ../monitor/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${DAILY_STATE:-../../.local/daily}/admin/web.yml:/auth/web.yml:ro
+      - alarms:/alertmanager
+networks:
+  management: {}
+  edge: {}
+  data: {internal: true}
+volumes:
+  metrics: {external: true, name: "${DATA_PREFIX:-youpu-daily}-metrics"}
+  alarms: {external: true, name: "${DATA_PREFIX:-youpu-daily}-alarms"}
+  primary: {external: true, name: "${DATA_PREFIX:-youpu-daily}-primary"}
+  market: {external: true, name: "${DATA_PREFIX:-youpu-daily}-market"}
+  cache: {external: true, name: "${DATA_PREFIX:-youpu-daily}-cache"}
+  mobile: {external: true, name: "${DATA_PREFIX:-youpu-daily}-mobile"}
+  rooms: {external: true, name: "${DATA_PREFIX:-youpu-daily}-rooms"}
+  walk: {external: true, name: "${DATA_PREFIX:-youpu-daily}-walk"}
+secrets:
+  database: {file: "${DAILY_STATE:-../../.local/daily}/database"}
+  relay: {file: "${DAILY_STATE:-../../.local/daily}/relay"}
+  payload: {file: "${DAILY_STATE:-../../.local/daily}/payload"}
+  task: {file: "${DAILY_STATE:-../../.local/daily}/task"}
+  tunnel: {file: "${DAILY_STATE:-../../.local/daily}/tunnel"}

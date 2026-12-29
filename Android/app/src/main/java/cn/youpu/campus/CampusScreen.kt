@@ -195,10 +195,10 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     if (school) Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。AI 读取需另行授权。账号和密码在手机加密保存，退出即删除。",
         Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     if (school && BuildConfig.STUDENT_API) {
-        Text("学生自建测试服务，非学校官方应用。学号、密码及验证码通过加密连接交给开发者的个人服务器代为登录。服务器会保存校方会话与同步资料，退出手机不会删除服务器上的资料。请仅使用本人账号。", Modifier.padding(top = 8.dp))
+        Text("学生自建服务，非学校官方应用。学号、密码和验证码通过 HTTPS 发送。Cloudflare 会解密请求，再加密转发给开发者的个人服务器代为登录。服务器会保存校方会话和同步资料，退出手机不会删除服务器上的资料。请仅使用本人账号。", Modifier.padding(top = 8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(consent, { consent = it; model.error = null }, enabled = !model.busy)
-            Text("我同意代为登录并同步以上资料")
+            Text("我同意上述传输方式、代为登录和资料同步")
         }
     }
     Spacer(Modifier.height(14.dp))

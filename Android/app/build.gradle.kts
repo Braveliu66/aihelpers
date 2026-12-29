@@ -6,59 +6,50 @@ plugins {
 android {
     namespace = "cn.youpu.campus"
     compileSdk { version = release(37) }
-    val unified = providers.gradleProperty("youpuUnified").orNull == "true"
-    val publicNet = unified || providers.gradleProperty("youpuPublic").orNull == "true"
-    val student = providers.gradleProperty("youpuStudent").orNull == "true"
-    require(!student || !publicNet) { "Student and paired configurations are exclusive" }
     val linuxProbe = providers.gradleProperty("youpuLinux").orNull == "true"
+    val publicNet = providers.gradleProperty("youpuPublic").orNull == "true"
+    val unified = providers.gradleProperty("youpuUnified").orNull == "true" ||
+        providers.gradleProperty("youpuStudent").orNull == "true"
     require(!linuxProbe || publicNet && !unified) { "youpuLinux requires the paired-only build" }
+    val accountApi = unified || (publicNet && !linuxProbe)
     defaultConfig {
-        applicationId = when {
-            unified -> "cn.youpu.campus.publicnet"
-            student -> "cn.youpu.campus.student"
-            else -> "cn.youpu.campus"
-        }
-        buildConfigField("boolean", "STUDENT_API", (student || unified).toString())
+        applicationId = if (accountApi) "cn.youpu.campus.student" else "cn.youpu.campus"
+        buildConfigField("boolean", "STUDENT_API", accountApi.toString())
         minSdk = 26
         targetSdk = 37
-        buildConfigField("int", "API_PORT", if (unified) "0" else "18765")
-        versionCode = 25
-        versionName = "0.25-dev"
+        buildConfigField("int", "API_PORT", if (accountApi) "443" else "18765")
+        versionCode = 26
+        versionName = "0.26"
         testInstrumentationRunner = "cn.youpu.campus.AgentLifecycleProbe"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
-        buildConfigField("boolean", "PAIRED_API", unified.toString())
+        buildConfigField("boolean", "PAIRED_API", "false")
         manifestPlaceholders["appName"] = "问小懂"
     }
     buildTypes { debug {
         val schoolProbe = providers.gradleProperty("youpuSchoolProbe").orNull == "true"
         val preview = providers.gradleProperty("youpuPreview").orNull == "true"
-        require(!(publicNet || student) || (!schoolProbe && !preview && providers.gradleProperty("youpuUsb").orNull != "true")) {
-            "A paired build cannot load preview, school probe or USB settings"
+        require(!(accountApi || linuxProbe) || (!schoolProbe && !preview && providers.gradleProperty("youpuUsb").orNull != "true")) {
+            "A public build cannot load preview, school probe or USB settings"
         }
         val firstSync = schoolProbe && providers.gradleProperty("youpuFirstSync").orNull == "true"
         val (suffix, port) = when {
             linuxProbe -> ".linuxprobe" to "0"
-            publicNet -> ".publicnet" to "0"
+            accountApi -> ".debug" to "443"
             firstSync -> ".firstsync" to "18771"
             schoolProbe -> ".schoolprobe" to "18770"
             else -> ".debug" to "18765"
         }
-        if (!unified) applicationIdSuffix = suffix
+        applicationIdSuffix = suffix
         buildConfigField("int", "API_PORT", port)
         buildConfigField("boolean", "HITWH_PREVIEW", preview.toString())
-        buildConfigField("boolean", "PAIRED_API", publicNet.toString())
+        buildConfigField("boolean", "PAIRED_API", linuxProbe.toString())
         if (linuxProbe) manifestPlaceholders["appName"] = "问小懂·Linux 演练"
-        else if (!publicNet) manifestPlaceholders["appName"] = "问小懂·调试"
+        else manifestPlaceholders["appName"] = "问小懂·调试"
     } }
     val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"
-    if (student || unified) {
-        val assetsDir = file("../../.local/student-public")
-        require(assetsDir.list()?.toSet() == setOf("ca.pem", "endpoint.txt")) {
-            "Student assets must contain only the public server CA and endpoint"
-        }
-        sourceSets["main"].assets.directories.add(assetsDir.path)
+    if (accountApi) {
         for (name in listOf("debug", "release")) sourceSets[name].manifest.srcFile("src/paired/AndroidManifest.xml")
-    } else if (publicNet) sourceSets["debug"].manifest.srcFile("src/paired/AndroidManifest.xml")
+    } else if (linuxProbe) sourceSets["debug"].manifest.srcFile("src/paired/AndroidManifest.xml")
     else sourceSets["debug"].assets.srcDir("../../.local/$demo/public")
     sourceSets["main"].resources.srcDirs("../../contracts/calendar", "../../contracts/avatar")
     buildFeatures { compose = true; buildConfig = true }

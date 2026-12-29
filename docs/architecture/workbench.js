@@ -116,12 +116,13 @@ function modal(title,body){
 // Presentation coordinates only. Nodes, labels and relationships come from context.mmd.
 const colors=['#3777df','#6451dc','#008b77','#b56b19']
 const contextLayout={
-  Admin:[100,57,'users',0,'admin'],PC:[300,57,'book',0,'library'],Android:[500,57,'phone',0,'access'],
-  Web:[700,57,'screen',0,'access'],Harmony:[900,57,'phone',0,'access'],
-  Console:[100,190,'lock',1,'admin'],Personal:[350,190,'lock',1,'access'],Student:[750,190,'network',1,'access'],
-  Monitor:[100,330,'pulse',2,'ops'],API:[510,330,'server',1,'domains'],ModelClient:[900,330,'spark',0,'assistant'],
-  DB:[240,470,'db',2,'domains'],Relay:[410,470,'mail',2,'market'],Cache:[580,470,'db',2,'browse'],
-  School:[750,470,'school',1,'academic'],Model:[920,470,'spark',3,'assistant'],Source:[750,597,'globe',3,'campus']
+  Admin:[100,57,'users',0,'admin'],PC:[300,57,'book',0,'library'],Lab:[500,57,'phone',0,'access'],
+  Android:[700,57,'phone',0,'access'],Web:[900,57,'screen',0,'access'],Harmony:[1100,57,'phone',0,'access'],
+  Console:[100,181,'lock',1,'admin'],Personal:[400,181,'lock',1,'access'],Student:[1000,181,'network',1,'access'],
+  Edge:[700,181,'globe',1,'access'],Tunnel:[700,288,'network',1,'ops'],
+  Monitor:[100,411,'pulse',2,'ops'],API:[700,411,'server',1,'domains'],ModelClient:[1100,411,'spark',0,'assistant'],
+  DB:[270,553,'db',2,'domains'],Relay:[480,553,'mail',2,'market'],Cache:[690,553,'db',2,'browse'],
+  School:[900,553,'school',1,'academic'],Model:[1110,553,'spark',3,'assistant'],Source:[900,684,'globe',3,'campus']
 }
 function contextData(source){
   const nodes=[...source.matchAll(/(\w+)\[\(?"([^"]+)"\)?\]/g)]
@@ -133,19 +134,21 @@ function contextSvg(source){
   const data=contextData(source)
   if(!data)return null
   const {nodes,links}=data
-  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 0 1030 660" font-family="Microsoft YaHei, sans-serif">
+  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 0 1220 744" font-family="Microsoft YaHei, sans-serif">
     <defs><marker id="tip" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="#899bb7"/></marker></defs>`
   for(const [,a,label,b] of links){
     if(!contextLayout[a]||!contextLayout[b])return null
     let [x,y]=contextLayout[a],[u,v]=contextLayout[b]
     y+=32;v-=36
     const mid=(y+v)/2
-    const path=a==='Console'&&b==='DB'?`M${x+55} ${y}Q225 ${y+15} 225 295V${v}`:
+    const side=a==='Personal'?-1:a==='Student'?1:0
+    const path=side&&b==='API'?`M${x} ${y} Q${x} ${v+36} ${u+side*108} ${v+36}`:
+      a==='Console'&&b==='DB'?`M${x+55} ${y}Q225 ${y+15} 225 295V${v}`:
       `M${x} ${y} C${x} ${mid+22} ${u} ${mid-22} ${u} ${v}`
     svg+=`<path d="${path}" stroke="#93a4c1" stroke-width="1.9" fill="none" marker-end="url(#tip)"/>`
     if(label){
-      const tx=a==='API'?795:a==='ModelClient'?931:(x+u)/2
-      const ty=mid+(a==='API'?30:a==='ModelClient'?-7:5)
+      const tx=a==='API'?942:a==='ModelClient'?1115:(x+u)/2
+      const ty=mid+(a==='API'?25:a==='ModelClient'?-7:5)
       svg+=`<text x="${tx}" y="${ty}" font-size="14" text-anchor="middle" stroke="#fbfcff" stroke-width="6" paint-order="stroke" fill="#526079">${esc(label)}</text>`
     }
   }
@@ -162,7 +165,7 @@ function contextSvg(source){
       <rect x="10" y="13" width="38" height="38" rx="10" fill="${key==='API'?'#ffffff30':color+'15'}"/>
       <g transform="translate(18 21) scale(.92)" fill="none" stroke="${key==='API'?'white':color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[g]}"/></g>
       <text x="56" y="${parts.length>1?27:38}" font-size="${parts[0].length>8||key==='Relay'||key==='School'?14:16}" font-weight="600" fill="${key==='API'?'white':'#21324e'}">${esc(parts[0])}</text>
-      ${parts.length>1?`<text x="56" y="47" font-size="13" fill="#64748b">${esc(parts.slice(1).join(' / '))}</text>`:''}
+      ${parts.length>1?`<text x="56" y="47" font-size="13" fill="${key==='API'?'white':'#64748b'}">${esc(parts.slice(1).join(' / '))}</text>`:''}
     </g>`
   }
   return svg+'</svg>'

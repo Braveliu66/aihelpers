@@ -52,7 +52,14 @@ pub async fn start(pool: PgPool, container: bool) -> std::io::Result<()> {
     if key.trim().len() < 32 {
         return Ok(());
     }
-    let host = if container { "0.0.0.0" } else { "127.0.0.1" };
+    // Compose gives only the private network an "api" alias.
+    let host = if !container {
+        "127.0.0.1"
+    } else if std::env::var("YOUPU_METRICS_HOST").as_deref() == Ok("api") {
+        "api"
+    } else {
+        "0.0.0.0"
+    };
     let Ok(listener) = tokio::net::TcpListener::bind((host, 18768)).await else {
         eprintln!("API metrics port unavailable");
         return Ok(());

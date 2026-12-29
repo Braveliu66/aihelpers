@@ -7,16 +7,18 @@ externalDocs:
   description: 独立本机管理端契约
   url: ./admin.yaml
 servers:
+  - url: https://appa.braveniu.top
+    description: Android 正式包。统一账号入口，无设备配对。Cloudflare 终止 HTTPS 后经隧道校验源站证书。管理后台、电脑知识库页面与电脑换码不公开。
   - url: https://{host}:{port}
     variables:
       host:
         default: 192.168.137.1
-        description: 证书对应的地址。独立公网包通过 USB 配对写入节点域名，要求双向 TLS，禁止注册。
+        description: 本机开发地址或独立的双向 TLS 演练地址。
       port:
         default: "18765"
         description: 本地服务端口或配对时指定的 TCP 隧道远程端口
   - url: https://{host}:{port}/student
-    description: 学生测试入口，按配置启用。仅验证服务器证书，注册和教务直登均不要求已有账号，业务请求仍按原权限校验。
+    description: 隔离演练的学生入口，日常公网未挂载。
     variables:
       host: {default: student.example.org}
       port: {default: "443"}
@@ -220,7 +222,7 @@ paths:
         default: {$ref: '#/components/responses/LibraryError'}
   /api/v1/health:
     get:
-      summary: 个人配对和学生入口检查 API 和主库，不返回运行环境信息
+      summary: 检查 API 和主库，不返回运行环境信息
       responses:
         '200':
           description: 服务可用
@@ -2098,7 +2100,7 @@ paths:
   /api/v1/auth/register:
     post:
       operationId: register
-      description: 本地和已启用的学生入口开放。个人配对入口不提供此路由。
+      description: 本地和统一 HTTPS 入口开放。隔离的配对演练入口不提供此路由。
       requestBody: {$ref: '#/components/requestBodies/Credentials'}
       responses:
         '200': {$ref: '#/components/responses/Session'}
