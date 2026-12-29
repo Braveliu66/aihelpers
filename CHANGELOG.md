@@ -5,6 +5,7 @@
 ## [问小懂学生网页版](https://wenxiaodong.braveniu.top/)
 
 - 学生可直接在浏览器中登录，与安卓共用账号。待办同步需本人开启。入口已加入[公开下载页](https://github.com/Braveliu66/wenxiaodong)。
+- 公网网页版使用 Cookie 保持登录最多 180 天。重新打开浏览器或网页服务重启后自动核验账号。
 - 修复校园通知缺少核实时间时无法打开正文的问题。
 
 ## [问小懂 Android 0.28 与问小懂管理 0.3](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.28)

@@ -2,12 +2,14 @@
 
 ## 学生网页部署
 
-[打开问小懂](https://wenxiaodong.braveniu.top/)。独立网页网关在内存中保存上游令牌，重启后需要重新登录。浏览器保留本机学习记录，请使用自己的设备。Cloudflare 解密网页请求后通过加密隧道转发，容器网络内隧道连接器以 HTTP 访问网页网关，网关用专用 CA 验证 appa 的 HTTPS 证书。
+[打开问小懂](https://wenxiaodong.braveniu.top/)。公网登录默认保留 180 天，从登录当天起算。浏览器关闭或网页服务重建后可恢复，清除 Cookie、主动退出、账号被停用或授权被撤销后需要重新登录。无痕窗口关闭后不会保持登录。教务验证码和临时票据不做长期保存。浏览器保留本机学习记录，请使用自己的设备。Cloudflare 解密网页请求后通过加密隧道转发，容器网络内隧道连接器以 HTTP 访问网页网关，网关用专用 CA 验证 appa 的 HTTPS 证书。
 
-1. 在开发工作区 web 目录运行 npm.cmd ci 和 npm.cmd run student，隔离联调通过后将 student 产物、serve.mjs 和 infra/linux/student-web.yaml 按原目录部署至已有日常服务目录。只挂载签发 appa 证书的 ca.pem。
-2. 在日常目录执行 docker compose -f infra/linux/student-web.yaml up -d --wait。单独的 youpu-web 项目加入已有 youpu-daily_edge 网络，不映射宿主端口。更新构建后重建网页容器以清空静态缓存。
+1. 在开发工作区 web 目录运行 npm.cmd ci 和 npm.cmd run student，隔离联调通过后将 student 产物、serve.mjs、sessions.mjs 和 infra/linux/student-web.yaml 按原目录部署至已有日常服务目录。只挂载签发 appa 证书的 ca.pem。
+2. 在日常目录执行 docker compose -f infra/linux/student-web.yaml up -d --wait。单独的 youpu-web 项目加入已有 youpu-daily_edge 网络，不映射宿主端口。更新构建后重建网页容器以清空静态缓存。保留 sessions 命名卷，删除此卷会使已有浏览器登录失效。不得将会话库加入仓库或公开附件。
 3. 在原隧道增加 wenxiaodong.braveniu.top 到 http://student-web:18773 的公开应用路由。保留 Host 和 X-Forwarded-Proto，勿覆盖手机域名或缓存接口响应。网页依旧请求 /student/api/v1，由网关按白名单转到 appa:18772 的 /api/v1，普通请求和事件流分开使用连接池。
 4. 在 web 目录执行 python public_smoke.py --hosted 检查公网登录页及匿名健康状态。确认可用后再发布链接。回退时撤下网页链接和独立域名路由，再执行 docker compose -f infra/linux/student-web.yaml down，保留原有隧道与手机服务。
+
+网页会话只适用于公网部署。浏览器保存 Secure、HttpOnly、SameSite=Lax 的站点 Cookie，标签页只保存对应标识。网页容器将加密会话存入独立 SQLite 卷。满 80 天后的下一次已登录请求先调用现有 /auth/refresh 轮换凭据，不延长 180 天截止时间。临时断网时保留会话，不重放业务操作。登录恢复时向 /me 核验身份，再加载账号内容。
 
 ## Windows 本机启动（旧学生入口）
 

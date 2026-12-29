@@ -24,6 +24,7 @@ type Stage = {
   identityVerified?: boolean
   position?: number
 }
+const hosted = location.hostname === 'wenxiaodong.braveniu.top'
 const session = () => sessionStorage.getItem(sessionKey)
 const signOutEvent = new BroadcastChannel('wxd:sign-out')
 export async function logout() {
@@ -35,6 +36,7 @@ export async function logout() {
   } catch {
     error = true
   }
+  if (hosted && error) localStorage.setItem('wxd:logged-out', id)
   signOutEvent.postMessage(id)
   expire(error ? '已退出此页面，未能确认服务器会话是否撤销。' : '')
 }
@@ -171,7 +173,7 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
       selectAccount(me.account)
       set(me)
     } catch (e) {
-      if (!local && e instanceof ApiError && [502, 503, 504, 521].includes(e.status)) offerResume(true)
+      if (!hosted && !local && e instanceof ApiError && [502, 503, 504, 521].includes(e.status)) offerResume(true)
       throw e
     }
   }
@@ -215,7 +217,7 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
         // 本机网关只对已核验且仍有效的会话返回账号。远端资料较慢时先恢复本机学习记录。
         const id = session()
         let pending = true
-        request<Identity>('/me/local').then(me => {
+        if (!hosted) request<Identity>('/me/local').then(me => {
           if (!pending || session() !== id || !me.localOnly || !me.account) return
           selectAccount(me.account)
           set({ ...me, autoResume: true })
@@ -231,9 +233,23 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
       }
     } else {
       let active = true
-      request<{ ok: boolean; isolated: boolean; observeOnce?: boolean }>('/health').then(
-        (x) => {
+      request<{ ok: boolean; isolated: boolean; observeOnce?: boolean; resumeKey?: string }>('/health').then(
+        async (x) => {
           if (!active) return
+          if (x.ok && x.resumeKey && !session()) {
+            if (x.resumeKey !== localStorage.getItem('wxd:logged-out')) {
+              sessionStorage.setItem(sessionKey, x.resumeKey)
+              busy(true)
+              retry(n => n + 1)
+              return
+            }
+            // A previous offline sign-out must not silently sign the browser back in.
+            await fetch('/student/api/v1/auth/logout', {
+              method: 'POST', redirect: 'error', signal: AbortSignal.timeout(18000),
+              headers: { 'X-Student-Web': '1', 'X-Web-Session': x.resumeKey },
+            }).catch(() => {})
+            if (!active) return
+          }
           connect(x.ok)
           status(
             x.ok
@@ -413,9 +429,9 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
               ))}
             </div>
           )}
-          {location.hostname === 'wenxiaodong.braveniu.top' && (
+          {hosted && (
             <p className="auth-step">
-              公网版由 Cloudflare 解密网页请求，再经加密隧道转发至个人服务器。请在自己的设备上使用，退出后本地学习记录仍会保留。
+              公网版由 Cloudflare 解密网页请求，再经加密隧道转发至个人服务器。浏览器用 Cookie 保持登录最多 180 天。请仅在自己的设备上使用，退出后本地学习记录仍会保留。
             </p>
           )}
           {stage && (

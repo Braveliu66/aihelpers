@@ -10,6 +10,8 @@ services:
       STUDENT_HOSTED: "1"
       STUDENT_PUBLIC_DIR: /etc/student
     volumes:
+      - sessions:/home/node
+      - ../../web/sessions.mjs:/web/sessions.mjs:ro
       - ../../web/serve.mjs:/web/serve.mjs:ro
       - ../../web/student:/web/student:ro
       - ../../.local/daily/origin/ca.pem:/etc/student/ca.pem:ro
@@ -36,3 +38,5 @@ networks:
   edge:
     external: true
     name: youpu-daily_edge
+volumes:
+  sessions: {}
