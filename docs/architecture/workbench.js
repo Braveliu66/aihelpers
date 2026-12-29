@@ -142,8 +142,8 @@ function contextSvg(source){
     let [x,y]=contextLayout[a],[u,v]=contextLayout[b]
     y+=32;v-=36
     const mid=(y+v)/2
-    const side=a==='Personal'?-1:a==='Student'?1:0
-    const path=side&&b==='API'?`M${x} ${y} Q${x} ${v+36} ${u+side*108} ${v+36}`:
+    const path=a==='Student'&&b==='API'?`M${x} ${y} Q${x-200} ${y+110} ${u+108} ${v+36}`:
+      a==='Personal'&&b==='API'?`M${x} ${y} Q${x} ${v+36} ${u-108} ${v+36}`:
       a==='Console'&&b==='DB'?`M${x+55} ${y}Q225 ${y+15} 225 295V${v}`:
       `M${x} ${y} C${x} ${mid+22} ${u} ${mid-22} ${u} ${v}`
     svg+=`<path d="${path}" stroke="#93a4c1" stroke-width="1.9" fill="none" marker-end="url(#tip)"/>`
