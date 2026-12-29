@@ -1,4 +1,4 @@
-"""Windows per-user supervisor for the existing daily DBs and the paired API."""
+"""Windows per-user supervisor for the existing daily DBs and the HTTPS API."""
 import argparse
 import http.client
 import json
@@ -17,8 +17,8 @@ import winreg
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".local/private"
-PAIR = STATE / "phone"
-STUDENTS = STATE / "student.enabled"
+ORIGIN = STATE / "https"
+DOMAIN = "appa.braveniu.top"
 STOP = STATE / "stop"
 API = STATE / "youpu-demo.exe"
 DB = "youpu-campus-v2-db-1"
@@ -26,7 +26,6 @@ RELAY = "youpu-market-relay-db-1"
 CACHE = "youpu-campus-v2-cache-1"
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 DOCKER = Path(os.environ["ProgramFiles"]) / "Docker/Docker/Docker Desktop.exe"
-LAUNCHER = Path(os.environ["ProgramFiles"]) / "SakuraFrpLauncher/SakuraLauncher.exe"
 
 
 def command(*args):
@@ -56,29 +55,23 @@ def listen(port):
 
 
 def verify_entry(remote):
-    # A connection without a device certificate must never reach the private router.
-    host, port = (PAIR / "endpoint.txt").read_text().split(":")
-    target = (host, int(port)) if remote else ("127.0.0.1", 18772)
-    ctx = ssl.create_default_context(cafile=str(PAIR / "ca.pem"))
+    if not remote:
+        ctx = ssl.create_default_context(cafile=str(ORIGIN / "ca.pem"))
     start = time.monotonic()
-    if STUDENTS.is_file():
-        for path, expected in (("/api/v1/health", 404), ("/student/api/v1/health", 200)):
-            with socket.create_connection(target, 8) as conn, ctx.wrap_socket(conn, server_hostname=host) as tls:
-                tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+    for path, expected in (("/api/v1/health", 200), ("/api/v1/me", 401)):
+        if remote:
+            # Use Windows certificate chain validation for the public endpoint.
+            status = int(command("curl.exe", "-q", "--noproxy", "*", "--max-time", "10",
+                                 "-sS", "-o", "NUL", "-w", "%{http_code}", f"https://{DOMAIN}{path}"))
+        else:
+            with socket.create_connection(("127.0.0.1", 18772), 8) as conn, \
+                    ctx.wrap_socket(conn, server_hostname="host.docker.internal") as tls:
+                tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {DOMAIN}\r\nConnection: close\r\n\r\n".encode())
                 with http.client.HTTPResponse(tls) as response:
                     response.begin()
-                    if response.status != expected:
-                        raise RuntimeError("Student access check failed")
-        return round(1000 * (time.monotonic() - start))
-    try:
-        with socket.create_connection(target, 8) as conn, ctx.wrap_socket(conn, server_hostname=host) as tls:
-            # Let TLS 1.3 return its client-auth alert before sending any application data.
-            if tls.recv(100):
-                raise RuntimeError("Unpaired access returned HTTP data")
-            raise RuntimeError("Unexpected EOF")
-    except ssl.SSLError as e:
-        if e.reason not in ("TLSV13_ALERT_CERTIFICATE_REQUIRED", "SSLV3_ALERT_HANDSHAKE_FAILURE"):
-            raise
+                    status = response.status
+        if status != expected:
+            raise RuntimeError(f"HTTPS {path} status {status}")
     return round(1000 * (time.monotonic() - start))
 
 
@@ -109,10 +102,8 @@ def start_api(data):
             env["YOUPU_TASK_KEY"] = secret
         else:
             logging.error("Invalid task-key, task sync unavailable")
-    if STUDENTS.is_file():
-        env["YOUPU_STUDENT_ACCESS"] = "1"
-        if (STATE / "student-teams.enabled").is_file():
-            env["YOUPU_STUDENT_TEAMS"] = "1"
+    if (STATE / "student-teams.enabled").is_file():
+        env["YOUPU_STUDENT_TEAMS"] = "1"
     if (STATE / "cache.enabled").is_file():
         try:
             if command("docker", "inspect", "-f", "{{.State.Running}}", CACHE) != "true":
@@ -121,7 +112,7 @@ def start_api(data):
             logging.info("Redis configured for campus data")
         except (OSError, RuntimeError, sp.SubprocessError):
             logging.warning("Redis unavailable, starting with in-process cache only")
-    env.update(YOUPU_USB="1", YOUPU_PUBLIC_DIR=str(PAIR),
+    env.update(YOUPU_USB="1", YOUPU_HTTPS_DIR=str(ORIGIN),
                DATABASE_URL=f"postgres://postgres:{main}@{endpoint(DB)}/youpu_campus",
                YOUPU_MARKET_KEY=(local / "market-relay/payload-key").read_text().strip(),
                YOUPU_MARKET_RELAYS=json.dumps({"hitwh": f"postgres://market_app:{relay}@{endpoint(RELAY)}/market_hitwh"}))
@@ -145,10 +136,6 @@ def supervise(data):
     try:
         while not STOP.exists():
             try:
-                if not check % 12 and "SakuraLauncher.exe" not in command("tasklist", "/FI", "IMAGENAME eq SakuraLauncher.exe", "/FO", "CSV"):
-                    # The official launcher owns the tunnel selection and its credentials.
-                    if LAUNCHER.is_file():
-                        launch(LAUNCHER)
                 if proc is None or proc.poll() is not None:
                     if not check % 6:
                         if "Docker Desktop.exe" not in command("tasklist", "/FI", "IMAGENAME eq Docker Desktop.exe", "/FO", "CSV"):
@@ -182,15 +169,51 @@ def supervise(data):
         guard.close()
 
 
+def compose_control(root, action):
+    compose = ["docker", "compose", "-p", "youpu-daily", "-f", str(root / "infra/linux/https.yaml")]
+    if action == "status":
+        sp.run([*compose, "--profile", "admin", "ps", "-a", "--format", "{{.Name}} {{.Status}}"], check=True)
+    elif action == "check":
+        # The API has no Windows port. Verify the same TLS name as the connector.
+        code = """import http.client,ssl
+for path, expected in [('/api/v1/health', 200), ('/api/v1/me', 401)]:
+    c = http.client.HTTPSConnection('appa',18772,timeout=8,context=ssl.create_default_context(cafile='/run/origin/ca.pem'))
+    c.request('GET',path,headers={'Host':'appa.braveniu.top'})
+    if c.getresponse().status != expected: raise SystemExit('Unexpected response: ' + path)
+    c.close()
+"""
+        sp.run([*compose, "exec", "-T", "appa", "python", "-c", code], check=True)
+        print("Container HTTPS verified, login required", flush=True)
+        print("Remote HTTPS verified, login required in", verify_entry(True), "ms")
+    elif action == "stop":
+        sp.run([*compose, "--profile", "admin", "stop"], check=True)
+    elif action in ("start", "restart"):
+        if action == "restart":
+            sp.run([*compose, "restart", "--no-deps", "appa", "cloudflared"], check=True)
+        sp.run([*compose, "up", "-d", "--no-build", "--pull", "never", "--wait"], check=True)
+    elif action in ("admin-start", "admin-stop"):
+        cmd = ["up", "-d", "--no-build", "--pull", "never", "--wait"] if action == "admin-start" else ["stop"]
+        sp.run([*compose, "--profile", "admin", *cmd, "admin", "prometheus", "alertmanager"], check=True)
+        if action == "admin-start":
+            print("Admin: https://127.0.0.1:18766")
+    else:
+        raise SystemExit("Compose deployment active. Do not start the Windows supervisor.")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["install", "uninstall", "start", "stop", "restart", "watch", "status", "check"])
+    parser.add_argument("action", choices=["install", "uninstall", "start", "stop", "restart", "watch", "status", "check", "admin-start", "admin-stop"])
     parser.add_argument("--data", type=Path)
     opt = parser.parse_args()
+    marker = ROOT / ".local/compose-root"
+    if marker.exists():
+        return compose_control(Path(marker.read_text(encoding="utf8").strip()), opt.action)
+    if opt.action.startswith("admin-"):
+        raise SystemExit("No Compose deployment configured")
     config = STATE / "daily.txt"
     if opt.action == "install":
         data = (opt.data or ROOT).resolve()
-        for path in (API, PAIR / "key.pem", data / ".local/demo-usb/key.pem", data / ".local/market-relay/payload-key"):
+        for path in (API, ORIGIN / "key.pem", ORIGIN / "server.pem", ORIGIN / "ca.pem", data / ".local/demo-usb/key.pem", data / ".local/market-relay/payload-key"):
             if not path.is_file():
                 raise SystemExit(f"Missing {path.name}")
         config.write_text(str(data), encoding="utf8")
@@ -220,20 +243,19 @@ def main():
         for _ in range(60):
             if running() and listen(18772):
                 verify_entry(False)
-                print("Paired API ready")
+                print("HTTPS API ready")
                 return
             time.sleep(1)
         raise SystemExit("Not ready yet. Check .local/private/api.log. Supervisor will retry.")
     elif opt.action == "watch":
         supervise(Path(config.read_text(encoding="utf8")))
     elif opt.action == "status":
-        print("Supervisor", running(), "USB", listen(18765), "mTLS", listen(18772))
+        print("Supervisor", running(), "USB", listen(18765), "HTTPS", listen(18772))
         for name in (DB, RELAY):
             print(name, command("docker", "inspect", "-f", "{{.State.Health.Status}}", name))
     elif opt.action == "check":
         for remote in (False, True):
-            mode = "private rejected, student ready" if STUDENTS.is_file() else "unpaired rejected"
-            print("remote" if remote else "local", "certificate verified,", mode, "in", verify_entry(remote), "ms")
+            print("remote" if remote else "local", "HTTPS verified, login required", "in", verify_entry(remote), "ms")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,19 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.*
 
 class CampusTransportTest {
+    @Test fun publicInstallHasOneHttpsOriginAndNoDevicePairing() {
+        if (!BuildConfig.STUDENT_API) return
+        assertFalse(BuildConfig.PAIRED_API)
+        val app = CampusTransport.publicApp()
+        for (path in listOf("auth/register", "auth/login", "me", "health")) {
+            val connection = app.open(path)
+            assertEquals("https://appa.braveniu.top/api/v1/$path", connection.url.toString())
+            assertFalse(connection.instanceFollowRedirects)
+            assertFalse(connection.useCaches)
+            assertSame(HttpsURLConnection.getDefaultSSLSocketFactory(), connection.sslSocketFactory)
+        }
+    }
+
     @Test fun unifiedInstallNeverFallsBackFromAnExistingPairing() {
         assertTrue(useStudentGateway(hasKey=false,studentInstall=false,hasPairFiles=false))
         assertTrue(useStudentGateway(hasKey=true,studentInstall=true,hasPairFiles=false))

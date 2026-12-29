@@ -9,7 +9,7 @@ sequenceDiagram
     participant P as 个人服务
     participant D as 配对知识库网页
     A->>P: 申请配对
-    D->>P: 使用配对信息连接
+    D->>P: 通过本机入口连接，公网不提供换码
     P-->>D: 仅知识库有效的设备凭据
     D->>P: 按游标读取增量
     P-->>D: 返回允许的条目

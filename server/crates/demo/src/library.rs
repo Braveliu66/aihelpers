@@ -27,9 +27,12 @@ fn db_error(_: sqlx::Error) -> StatusCode {
 }
 
 pub fn routes() -> Router<Accounts> {
+    account_routes().merge(Router::new().route("/api/v1/library/connect", post(pairing::connect)))
+}
+
+pub fn account_routes() -> Router<Accounts> {
     let api = Router::new()
         .route("/pair", post(pairing::pair))
-        .route("/connect", post(pairing::connect))
         .route("/revoke", post(pairing::revoke))
         .route("/disconnect", post(pairing::disconnect))
         .route("/changes", get(changes))

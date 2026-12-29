@@ -223,9 +223,9 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (_: SSLException) {
                 error = if (BuildConfig.PAIRED_API) "无法验证连接，请核对服务证书与本机配对状态。"
-                    else "无法验证服务证书，请核对调试包与电脑服务。"
+                    else "无法验证服务证书，请检查网络和系统时间。"
             } catch (_: IOException) {
-                error = "连接失败，请检查手机连接和电脑服务。"
+                error = "连接失败，请检查网络后重试。"
             } catch (_: Exception) {
                 error = "无法读取服务返回的资料。"
             } finally {

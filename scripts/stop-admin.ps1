@@ -1,6 +1,10 @@
 #Requires -Version 7.3
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+if ((Test-Path -LiteralPath "$PSScriptRoot/../.local/compose-root")) {
+    python "$PSScriptRoot/windows-server.py" admin-stop
+    return
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $service = Join-Path $root '.local/admin/youpu-admin.exe'
 $admin = Get-Process -Name youpu-admin -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $service }

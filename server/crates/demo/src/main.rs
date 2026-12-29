@@ -277,12 +277,28 @@ fn shared_api(
         .layer(middleware::from_fn(monitor))
 }
 
+fn https_api(accounts: auth::Accounts, market: market::Market, enable_teams: bool) -> Router {
+    let routes = Router::new()
+        .route("/api/v1/health", get(paired::health))
+        .route("/api/v1/auth/register", post(auth::register))
+        .merge(library::account_routes());
+    shared_api(accounts, market, routes, enable_teams)
+}
+
 fn student_api(accounts: auth::Accounts, market: market::Market, enable_teams: bool) -> Router {
     let routes = Router::new()
         .route("/api/v1/health", get(paired::health))
         .route("/api/v1/auth/register", post(auth::register));
     let app = shared_api(accounts, market, routes, enable_teams);
     Router::new().nest("/student", app)
+}
+
+fn origin_host(container: bool, usb: bool) -> Result<Ipv4Addr, &'static str> {
+    match (container, usb) {
+        (true, false) if cfg!(target_os = "linux") => Ok(Ipv4Addr::UNSPECIFIED),
+        (false, true) => Ok(Ipv4Addr::LOCALHOST),
+        _ => Err("HTTPS requires Linux container mode or a local USB host"),
+    }
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
@@ -293,7 +309,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && usb
         && std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some()
         && std::env::var("YOUPU_SCHOOL_PROBE").as_deref() == Ok("1");
-    let public = paired::load(container, usb, probe, std::env::var_os("YOUPU_PUBLIC_DIR"))?;
+    let pair = std::env::var_os("YOUPU_PUBLIC_DIR");
+    let origin = std::env::var_os("YOUPU_HTTPS_DIR").map(std::path::PathBuf::from);
+    let (origin, public) = if let Some(dir) = origin {
+        if !dir.is_absolute() || probe || pair.is_some() {
+            return Err("HTTPS origin requires a dedicated configuration".into());
+        }
+        (Some((dir, origin_host(container, usb)?)), None)
+    } else {
+        (None, paired::load(container, usb, probe, pair)?)
+    };
     let db = database(&std::env::var("DATABASE_URL")?).await?;
     init(&db).await?;
     let market = if probe {
@@ -311,8 +336,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         market
     };
     // 两个入口共享账号限流、会话、连接池和所有后台任务。
-    let accounts = auth::Accounts::new(db.clone(), usb || public.is_some());
-    if let Some((addr, tls)) = public {
+    let accounts = auth::Accounts::new(db.clone(), usb || public.is_some() || origin.is_some());
+    if let Some((dir, host)) = origin {
+        // Only cloudflared should reach this listener. No phone certificate or desktop UI.
+        let config = RustlsConfig::from_pem_file(dir.join("server.pem"), dir.join("key.pem")).await?;
+        let teams = std::env::var("YOUPU_STUDENT_TEAMS").as_deref() == Ok("1");
+        let app = https_api(accounts.clone(), market.clone(), teams);
+        let addr = std::net::SocketAddr::from((host, 18772));
+        let serve = axum_server::tls_rustls::bind_rustls(addr, config)
+            .serve(app.into_make_service());
+        if container {
+            return Ok(serve.await?);
+        }
+        tokio::try_join!(serve, serve_local(db, accounts, market, usb, probe))?;
+    } else if let Some((addr, tls)) = public {
         let app = api_with_market(accounts.clone(), market.clone(), true);
         let gateway = paired::Gateway {
             tls: axum_server::tls_rustls::RustlsAcceptor::new(tls),

@@ -8,6 +8,32 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn https_app_uses_accounts_without_device_or_desktop_access() {
+    let db = PgPool::connect_lazy("postgres://127.0.0.1:1/aihelper_test").unwrap();
+    let app = super::https_api(
+        super::auth::Accounts::new(db.clone(), true),
+        super::market::Market::offline(db.clone()),
+        false,
+    );
+    db.close().await;
+    for (method, path, expected) in [
+        ("GET", "/api/v1/health", 503),
+        ("POST", "/api/v1/auth/register", 400),
+        ("POST", "/api/v1/auth/login", 400),
+        ("GET", "/api/v1/me", 401),
+        ("GET", "/api/v1/library/changes", 401),
+        ("GET", "/library/", 404),
+        ("POST", "/api/v1/library/connect", 404),
+        ("GET", "/student/api/v1/health", 404),
+        ("GET", "/api/v1/teams", 404),
+    ] {
+        let req = Request::builder().method(method).uri(path)
+            .header("content-type", "application/json").body(Body::from("{}")).unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn paired_router_excludes_registration_and_keeps_mobile_login() {
     let db = PgPool::connect_lazy("postgres://127.0.0.1:1/aihelper_test").unwrap();
     let local = api(db.clone());
@@ -715,5 +741,18 @@ async fn student_registration_and_account_login() {
                 .unwrap();
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 200);
         }
+    }
+}
+
+#[test]
+fn https_listener_is_private_outside_linux_containers() {
+    use std::net::Ipv4Addr;
+    assert_eq!(super::origin_host(false, true).unwrap(), Ipv4Addr::LOCALHOST);
+    assert!(super::origin_host(false, false).is_err());
+    assert!(super::origin_host(true, true).is_err());
+    if cfg!(target_os = "linux") {
+        assert_eq!(super::origin_host(true, false).unwrap(), Ipv4Addr::UNSPECIFIED);
+    } else {
+        assert!(super::origin_host(true, false).is_err());
     }
 }

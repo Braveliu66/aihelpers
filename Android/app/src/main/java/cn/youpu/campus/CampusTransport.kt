@@ -43,22 +43,26 @@ internal class DeviceIdentity(private val key: PrivateKey, private val cert: X50
 internal fun useStudentGateway(hasKey: Boolean, studentInstall: Boolean, hasPairFiles: Boolean) =
     !hasPairFiles && (studentInstall || !hasKey)
 
-internal class CampusTransport(endpoint: String, authority: X509Certificate, identity: DeviceIdentity?,
+private const val PUBLIC_ORIGIN = "https://appa.braveniu.top"
+
+internal class CampusTransport(endpoint: String, authority: X509Certificate?, identity: DeviceIdentity?,
                                student: Boolean = false, allowStudentRegistration: Boolean = false) {
     val cacheScope = readOwner("endpoint", endpoint)
-    private val base = campusBase(endpoint, student)
+    private val base = if (authority == null) {
+        require(endpoint == PUBLIC_ORIGIN && identity == null && !student && !allowStudentRegistration)
+        "$PUBLIC_ORIGIN/api/v1/"
+    } else campusBase(endpoint, student)
     // 注册仅在学生路由开放。沿用同一服务与 CA，单独建立无设备证书的连接。
     private val registration = if (allowStudentRegistration) lazy {
         CampusTransport(endpoint,authority,null,student=true)
     } else null
-    private val tls: SSLSocketFactory
-    init {
+    private val tls: SSLSocketFactory? = authority?.let {
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null, null)
             setCertificateEntry("server", authority)
         }
         val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
-        tls = SSLContext.getInstance("TLS").apply {
+        SSLContext.getInstance("TLS").apply {
             init(identity?.let { arrayOf<KeyManager>(it) }, trust.trustManagers, null)
         }.socketFactory
     }
@@ -66,7 +70,7 @@ internal class CampusTransport(endpoint: String, authority: X509Certificate, ide
     fun open(path: String): HttpsURLConnection = if (path == "auth/register" && registration != null)
         registration.value.open(path)
     else (URL(base + path).openConnection() as HttpsURLConnection).apply {
-        sslSocketFactory = tls
+        tls?.let { sslSocketFactory = it }
         instanceFollowRedirects = false
         useCaches = false
         connectTimeout = 5000
@@ -85,25 +89,17 @@ internal class CampusTransport(endpoint: String, authority: X509Certificate, ide
             CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
         }
 
-        private fun studentTransport(app: Application): CampusTransport {
-            val endpoint = app.assets.open("endpoint.txt").bufferedReader().use { it.readText().trim() }
-            return CampusTransport(endpoint, app.assets.open("ca.pem").certificate(), null, student = true)
-        }
+        internal fun publicApp() = CampusTransport(PUBLIC_ORIGIN, null, null)
 
         private fun create(app: Application): CampusTransport {
+            if (BuildConfig.STUDENT_API) return publicApp()
             if (!BuildConfig.PAIRED_API) {
-                if (BuildConfig.STUDENT_API) return studentTransport(app)
                 val host = app.assets.open("host.txt").bufferedReader().use { it.readText().trim() }
                 return CampusTransport("$host:${BuildConfig.API_PORT}", app.assets.open("server.pem").certificate(), null)
             }
             val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val dir = app.noBackupFilesDir
             val hasKey = keys.containsAlias(ALIAS)
-            val studentInstall = dir.resolve("student-install")
-            val student = BuildConfig.STUDENT_API && useStudentGateway(hasKey,studentInstall.exists(),
-                listOf("client.pem","endpoint.txt","ca.pem").any { dir.resolve(it).exists() })
-            if (student && !studentInstall.exists()) studentInstall.createNewFile()
-            if (!student && studentInstall.exists()) check(studentInstall.delete())
             if (!hasKey) {
                 val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
@@ -117,12 +113,10 @@ internal class CampusTransport(endpoint: String, authority: X509Certificate, ide
             if (!exported.exists() || !exported.readBytes().contentEquals(publicKey.encoded)) {
                 exported.writeBytes(publicKey.encoded)
             }
-            if (student) return studentTransport(app)
             val client = dir.resolve("client.pem").inputStream().certificate()
             val identity = DeviceIdentity(keys.getKey(ALIAS, null) as PrivateKey, client, publicKey)
             return CampusTransport(dir.resolve("endpoint.txt").readText().trim(),
-                dir.resolve("ca.pem").inputStream().certificate(), identity,
-                allowStudentRegistration=BuildConfig.STUDENT_API)
+                dir.resolve("ca.pem").inputStream().certificate(), identity)
         }
     }
 }

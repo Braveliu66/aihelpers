@@ -1,25 +1,28 @@
 ---
 title: 问小懂 · 谁可以访问哪些系统
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/paired.rs server/crates/admin/src/main.rs web/serve.mjs harmony/entry/src/main/ets/Transport.ets Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt
-%% @test server/crates/demo/src/tests.rs | paired_router_excludes_registration_and_keeps_mobile_login | 个人配对入口保留登录且不提供注册
+%% 核对依据（仓库根目录） infra/linux/https.yaml scripts/windows-server.py scripts/start-admin.ps1 scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs server/crates/demo/src/main.rs server/crates/demo/src/paired.rs server/crates/admin/src/main.rs web/serve.mjs harmony/entry/src/main/ets/Transport.ets Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt
+%% @test server/crates/demo/src/tests.rs | paired_router_excludes_registration_and_keeps_mobile_login | 隔离配对演练保留登录且不提供注册
 %% @adr docs/decisions/ADR-0005-个人公网配对与迁移.md
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TB
-    Android["Android"] --> Personal["本机直连或个人配对入口"]
-    Android --> Student["学生入口 · 按配置开放"]
+    Android["Android 正式包"] --> Edge["Cloudflare · 公网 HTTPS"]
+    Edge --> Tunnel["cloudflared · edge 网络"]
+    Tunnel -->|HTTPS 校验证书| API
+    Lab["独立测试包"] --> Personal["本机入口 · 配对演练"]
+    Student["旧学生路径 · 日常公网未开放"]
     Web["学生 Web 同源网关"] --> Student
     Harmony["鸿蒙原生端"] --> Student
-    PC["配对知识库网页"] -->|限知识库范围| Personal
-    Personal --> API["Rust 学生业务服务"]
+    PC["本机知识库网页"] -->|限知识库范围| Personal
+    Personal --> API["Rust appa · edge 和 data 网络"]
     Student --> API
-    API --> DB[("PostgreSQL")]
+    API --> DB[("PostgreSQL · 仅 data 网络")]
     API --> Relay[("分校消息中转")]
     API --> Cache[("可选公共缓存 Redis")]
     API --> School["校方接入与采集"]
     School -->|按来源和授权| Source["校方站点与公开来源"]
-    Admin["本机管理员"] --> Console["独立管理服务"]
+    Admin["本机管理员"] --> Console["管理服务 · 本机回环"]
     Console --> DB
     Console --> Monitor["本机监控与告警"]
     ModelClient["已配置的客户端"] -->|本人授权的输入| Model["外部模型服务"]

@@ -2,6 +2,10 @@
 param([switch]$TestDatabase)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+if (-not $TestDatabase -and (Test-Path -LiteralPath "$PSScriptRoot/../.local/compose-root")) {
+    python "$PSScriptRoot/windows-server.py" admin-start
+    return
+}
 Push-Location (Join-Path $PSScriptRoot '..')
 $oldDb = $env:DATABASE_URL
 $oldMetrics = $env:YOUPU_METRICS_PASSWORD
