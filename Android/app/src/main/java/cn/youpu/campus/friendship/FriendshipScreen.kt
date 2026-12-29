@@ -135,12 +135,16 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession,
     var result by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
     val status = vm?.status?.collectAsState()?.value
-    val registration = remember(status?.field("roundId"),status?.optBoolean("registered"),reload) { RegistrationDraft(status?.optJSONObject("registration") ?: JSONObject()) }
+    val registration = remember(status?.field("roundId"),status?.optBoolean("registered"),reload) {
+        RegistrationDraft(status?.optJSONObject("registration"),status?.obj("lastPreferences") ?: JSONObject())
+    }
+    val progress = remember(vm,page,reload,status?.optBoolean("eligible"),status?.optBoolean("paused")) { FriendProgress() }
     fun open(name: String) { vm?.error = null; page = name }
     fun back() {
         when(page) {
             "同频交友" -> close()
             "聊天" -> open("我的朋友")
+            "我的同频问卷" -> if (vm != null) progress.save(vm) { open("同频交友") } else close()
             else -> open("同频交友")
         }
     }
@@ -154,7 +158,7 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession,
         horizontalAlignment = Alignment.CenterHorizontally) {
         MintTopBar(page, ::back) {
             if (vm != null) TextButton({ vm.execute { vm.refresh(showCache = true); reload++ } },
-                Modifier.mintPress(), enabled = !vm.busy) { Text("刷新") }
+                Modifier.mintPress(), enabled = !vm.busy && progress.pending == null) { Text("刷新") }
         }
         vm?.error?.let { Text(it,Modifier.padding(horizontal = 18.dp),color = colors.error) }
         key(page,reload,status?.optBoolean("eligible")) {
@@ -192,7 +196,8 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession,
                     }
                     status.optBoolean("paused") && page != "我的交友卡" -> FriendPanel {
                         FriendTitle("交友已暂停", R.drawable.mint_shield_check)
-                        FriendHint("已暂停匹配、联系和消息收取。可前往交友卡取消暂停并保存。")
+                        FriendHint("已暂停匹配、联系和消息收取。恢复后仍需本人报名。")
+                        PauseFriendship(vm,true)
                         FriendLink("我的交友卡") { open("我的交友卡") }
                         FriendLink("隐私与设置") { open("隐私与设置") }
                     }
@@ -201,10 +206,13 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession,
                         status.optInt("unread") == 0 -> FriendHint("还没有揭晓过匹配结果。报名后请在揭晓时间回来看看。")
                     page == "我的同频画像" -> PortraitEditor(vm,journal,status) { back() }
                     page == "匹配记录" -> FriendHistory(vm) { result = it; open("匹配结果") }
-                    page == "匹配结果" -> FriendResult(vm,result) { thread = it; open("聊天") }
+                    page == "匹配结果" -> FriendResult(vm,result,::back) { thread = it; open("聊天") }
                     page == "我的朋友" -> FriendList(vm) { thread = it; open("聊天") }
                     page == "聊天" -> FriendChat(vm,thread,journal) { back() }
-                    else -> FriendEditor(vm,page,status) { back() }
+                    else -> FriendEditor(vm,page,status,progress,{
+                        registration.review = true
+                        open("同频交友")
+                    }) { back() }
                 }
                 Spacer(Modifier.height(24.dp))
             }
@@ -235,11 +243,12 @@ internal fun OwnFriendPreview(snapshot: JSONObject) {
     }
 }
 
-private class RegistrationDraft(saved:JSONObject) {
-    var mode by mutableStateOf(saved.field("mode","friendship"))
-    var choice by mutableStateOf(saved.optional("targetGender"))
-    var lower by mutableStateOf(saved.optBoolean("allowLowerScore"))
-    var answer by mutableStateOf(saved.field("weeklyAnswer"))
+private class RegistrationDraft(saved:JSONObject?, previous:JSONObject) {
+    var mode by mutableStateOf((saved ?: previous).field("mode","friendship"))
+    var choice by mutableStateOf((saved ?: previous).optional("targetGender"))
+    var lower by mutableStateOf(saved?.optBoolean("allowLowerScore") == true)
+    var answer by mutableStateOf(saved?.field("weeklyAnswer").orEmpty())
+    var review by mutableStateOf(false)
 }
 
 @Composable
@@ -260,7 +269,10 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
         FriendPanel {
             when (state) {
                 "expired" -> Text("上轮已结束。本周可以重新报名，不会自动补配。")
-                "empty" -> Text("上轮没有合适的人。可多答几道不同维度的问题，或确认活动偏好并补充具体可约时段。")
+                "empty" -> {
+                    Text("这周暂时没有遇到特别合适的同学。我们会保留你的偏好，下次参加时不用重新填写。")
+                    FriendLink("修改偏好") { open(if (draft.mode == "partner") "搭子需求" else "我的同频问卷") }
+                }
                 "computing" -> Text("正在为你寻找合适的人…")
                 else -> FriendLink(if (state == "ready") "查看本周推荐" else "已互选 · 查看匹配卡") {
                     result(status.getString("resultRoundId"))
@@ -290,7 +302,7 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
             val registered = status.optBoolean("registered")
             val mode = draft.mode
             val target = matchGender(mode,own,draft.choice)
-            FriendTitle(if (registered) "已参加 · 可修改本周意愿" else "这周想认识怎样的人？")
+            FriendTitle(if (registered) "已报名 · ${friendModes[status.obj("registration").field("mode")] ?: "本周匹配"}" else "这周想认识怎样的人？")
             friendModes.forEach { (id,label) ->
                 val active = id == mode
                 val background by animateColorAsState(if (active) colors.primaryContainer else colors.background)
@@ -312,11 +324,12 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
             FriendChips(genders,listOf(target)) { draft.choice = it }
             FriendCheck("双方都允许且有人未获推荐时，可由 70 分放宽到最低 50 分",draft.lower) { draft.lower = it }
             if (mode != "friendship") FriendLink("我的活动需求", R.drawable.mint_calendar_days) { open("搭子需求") }
-            var review by remember { mutableStateOf(false) }
-            Button({ review = true }, Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(), enabled = !vm.busy) {
-                Text(if (registered) "确认更新报名" else "参加本周匹配")
+            val needsAnswers = mode != "partner" && status.has("answeredCount") && status.optInt("answeredCount") < 4
+            Button({ if (needsAnswers) open("我的同频问卷") else draft.review = true },
+                Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(), enabled = !vm.busy) {
+                Text(if (needsAnswers) "先答几题再报名" else if (registered) "修改报名" else "参加本周匹配")
             }
-            if (review) ConfirmRegistration(vm,status,draft,target,open) { review = false }
+            if (draft.review) ConfirmRegistration(vm,status,draft,target,open) { draft.review = false }
             if (registered) TextButton({ vm.execute {
                 vm.repo.request("rounds/$round/registration","DELETE")
                 vm.refresh(showCache = true)
@@ -324,14 +337,37 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
         }
     }
     FriendPanel {
+        val answered = status.optInt("answeredCount",-1)
+        FriendLink("我的同频问卷" + if (answered >= 0) " · $answered / 25" else "", R.drawable.mint_heart) { open("我的同频问卷") }
+        if (answered in 0..24) FriendHint(if (status.optInt("coreCount") >= 8)
+            "基础问答已完成，本周可再补 ${minOf(2,25-answered)} 题。" else "先试试 8 道基础题，其余自愿补充。")
         FriendLink("我的朋友 · ${status.optInt("unread")} 条未读", R.drawable.mint_messages_square) { open("我的朋友") }
-        listOf("我的交友卡" to R.drawable.mint_circle_user_round, "性格与价值观" to R.drawable.mint_heart,
+        listOf("我的交友卡" to R.drawable.mint_circle_user_round,
             "我的同频画像" to R.drawable.mint_sparkles, "搭子需求" to R.drawable.mint_calendar_days,
             "匹配记录" to R.drawable.mint_clock_3, "隐私与设置" to R.drawable.mint_shield_check).forEach { (label, icon) ->
             HorizontalDivider(Modifier.padding(start = 44.dp), color = colors.onSurface.copy(alpha = .07f))
             FriendLink(label, icon) { open(label) }
         }
+        PauseFriendship(vm,false)
     }
+}
+
+@Composable
+private fun PauseFriendship(vm: FriendshipViewModel, paused: Boolean) {
+    var confirm by remember { mutableStateOf(false) }
+    val label = if (paused) "恢复交友" else "暂停交友"
+    TextButton({ confirm = true }, enabled = !vm.busy) { Text(label) }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { Text(label) },
+        text = { Text(if (paused) "恢复联系和收取消息，仍需本人确认本周报名。" else "撤回未揭晓报名，暂停匹配、联系和收取消息。") },
+        confirmButton = { Button({ vm.execute {
+            val card = vm.repo.request("profile")
+            val fields = listOf("revision","intro","interests","showInterests","showGrade","showCollege")
+            val body = JSONObject(card,fields.toTypedArray()).put("paused",!paused)
+            vm.repo.request("profile","PUT",body)
+            confirm = false
+            vm.refresh()
+        } },enabled = !vm.busy) { Text(label) } },
+        dismissButton = { TextButton({ confirm = false }) { Text("返回") } })
 }
 
 @Composable
@@ -349,12 +385,14 @@ private fun ConfirmRegistration(vm: FriendshipViewModel, status: JSONObject, dra
                 val meta=async { vm.repo.request("questions") }
                 val acts=async { if(mode!="friendship") vm.repo.request("activities").rows("activities")
                     .filter{it.optBoolean("confirmed")}.map{it.getString("id")} else emptyList() }
-                val answers=async { if(mode!="partner") vm.repo.request("answers").obj("answers") else JSONObject() }
+                val answers=async { if(mode!="partner") vm.repo.request("answers") else JSONObject() }
                 val traits=async { vm.repo.request("portrait") }
                 val card=async { vm.repo.request("profile") }
                 questions=meta.await()
                 activities=acts.await()
-                answered=enoughFriendAnswers(questions.rows("items"),answers.await())
+                val saved = answers.await()
+                if (mode != "partner" && saved.getInt("version") != questions.getInt("version")) throw ApiError(409)
+                answered=enoughFriendAnswers(questions.rows("items"),saved.obj("answers"))
                 portrait=traits.await()
                 profile=card.await()
             }
@@ -371,13 +409,14 @@ private fun ConfirmRegistration(vm: FriendshipViewModel, status: JSONObject, dra
             if (profile?.optBoolean("paused") == true) FriendLink("去交友卡恢复匹配") { dismiss(); open("我的交友卡") }
             if (profile != null && mode != "friendship" && activities.isEmpty())
                 FriendLink("去确认活动偏好和可用时间") { dismiss(); open("搭子需求") }
-            if (profile != null && !enough) FriendLink("请先回答至少 4 题，覆盖至少 2 个维度") { dismiss(); open("性格与价值观") }
+            if (profile != null && !enough) FriendLink("请先回答至少 4 题，覆盖至少 2 个维度") { dismiss(); open("我的同频问卷") }
             if (questions.has("threshold")) FriendHint("最低 ${questions.optInt("threshold")} 分" +
                 if (draft.lower) " · 双方都允许时最低 ${questions.optInt("relaxed")} 分" else "")
             Text(questions.field("weeklyQuestion","正在读取本周问题…"))
             FriendChips(questions.strings("weeklyOptions").associateWith { it }, listOf(draft.answer)) { draft.answer = it }
-            FriendInput("公开回答",draft.answer) { draft.answer = it }
-            FriendHint("自填文字审核通过后展示。填写性格问答或完善兴趣，有助于找到合适的人。")
+            FriendInput("公开回答 · 可跳过",draft.answer) { draft.answer = it }
+            FriendHint("本周话题不参与评分，自填文字审核通过后展示。")
+            if (draft.answer.isNotBlank()) TextButton({ draft.answer = "" }) { Text("跳过本周话题") }
         }
     },confirmButton = {
         Button({ vm.execute {

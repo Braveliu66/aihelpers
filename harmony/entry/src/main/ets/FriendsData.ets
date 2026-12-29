@@ -2,6 +2,9 @@ interface RoundStatus {
   authenticated: boolean
   gender: string
   registration?: Registration
+  lastPreferences?: FriendPreferences
+  answeredCount?: number
+  coreCount?: number
   eligible: boolean
   paused?: boolean
   registered: boolean
@@ -12,10 +15,13 @@ interface RoundStatus {
   resultState: string
 }
 
-interface Registration {
+interface FriendPreferences {
   mode: string
   targetGender: string
   allowLowerScore: boolean
+}
+
+interface Registration extends FriendPreferences {
   weeklyAnswer: string
   activityIds: string[]
   confirmDisplay: boolean
@@ -45,6 +51,10 @@ export class FriendsSnapshot {
   checked: string = ''
   registered: boolean = false
   registration: string = ''
+  mode: string = 'friendship'
+  answered: number = -1
+  core: number = 0
+  empty: boolean = false
   history: string[] = []
   openRounds: string[] = []
 }
@@ -120,9 +130,14 @@ export async function readFriends(send: Request, active: () => boolean): Promise
   view.cutoff = stamp(status.cutoffAt)
   view.reveal = stamp(status.revealAt)
   view.registered = status.registered
+  view.mode = status.lastPreferences?.mode ?? 'friendship'
+  view.answered = status.answeredCount ?? -1
+  view.core = status.coreCount ?? 0
+  view.empty = status.resultState === 'empty'
   if (status.registered) {
     const mine = status.registration ?? JSON.parse(await get('friendship/rounds/' + view.round + '/registration', send, active)) as Registration
     view.registration = ownRegistration(mine)
+    view.mode = mine.mode
   }
   if (status.resultState !== 'none') {
     const history = JSON.parse(await get('friendship/history', send, active)) as History
@@ -153,6 +168,11 @@ export interface FriendQuestion {
   id: string
   text: string
   options: string[]
+  dimension: string
+  core?: boolean
+  group?: string
+  scoring?: string
+  weekly?: boolean
 }
 
 export interface FriendChoice {
@@ -172,6 +192,7 @@ interface Questions {
 interface Answers {
   version: number
   answers: Record<string, number>
+  important?: string[]
 }
 
 export interface FriendActivity {
@@ -182,6 +203,7 @@ export interface FriendActivity {
   frequency: number
   goal: string
   longTerm: boolean
+  confirmed: boolean
   note?: string
 }
 
@@ -191,8 +213,6 @@ interface Activities {
 
 interface Portrait {
   revision: number
-  interests?: string[]
-  friendship?: Record<string, string[]>
 }
 
 interface FriendOk {
@@ -216,21 +236,58 @@ export class FriendDraft {
     showCollege: false, showInterests: false, paused: false, revision: 0 }
   questions: Questions = { version: 0, tags: [], activities: [], items: [], weeklyQuestion: '', weeklyOptions: [] }
   answers: Record<string, number> = {}
+  important: string[] = []
+  supportsImportant: boolean = false
+  dirty: boolean = false
   activities: FriendActivity[] = []
   portraitRevision: number = 0
-  traits: boolean = false
 
   constructor(action: string, round: string) {
     this.action = action
     this.round = round
   }
 
+  firstGap(): number {
+    const index = this.questions.items.findIndex((q: FriendQuestion) => this.answers[q.id] === undefined)
+    return index < 0 ? this.questions.items.length : index
+  }
+
+  extraQuestions(): number[] {
+    if (this.firstGap() < this.coreSize()) return []
+    const indices: number[] = []
+    this.questions.items.forEach((q: FriendQuestion, i: number) => {
+      if (indices.length < 2 && q.weekly !== false && this.answers[q.id] === undefined) indices.push(i)
+    })
+    return indices
+  }
+
+  groupEnd(index: number): boolean {
+    const items = this.questions.items
+    return index === 3 || index === 7 || index === items.length - 1 || items[index].group !== items[index + 1].group
+  }
+
+  coreSize(): number {
+    return this.questions.items.filter((q: FriendQuestion) => q.core === true).length || Math.min(8, this.questions.items.length)
+  }
+
+  count(total: number): number {
+    return this.questions.items.slice(0, total).filter((q: FriendQuestion) => this.answers[q.id] !== undefined).length
+  }
+
+  enoughAnswers(): boolean {
+    const answered = this.questions.items.filter((q: FriendQuestion) => Number.isInteger(this.answers[q.id]))
+    return answered.length >= 4 && answered.some((q: FriendQuestion) => q.dimension !== answered[0].dimension)
+  }
+
+  priorities(): string[] {
+    return this.important.filter((id: string, i: number) => this.important.indexOf(id) === i &&
+      Number.isInteger(this.answers[id])).slice(0, 2)
+  }
+
   missing(): string {
     if (this.card.paused || !['male', 'female'].includes(this.own)) return '请核对教务身份和交友卡状态。'
-    if (this.mode !== 'friendship' && !this.activities.length) return '请先保存活动和可用时间。'
-    if (this.mode !== 'partner' && !this.card.interests.length && !Object.keys(this.answers).length && !this.traits) {
-      return '请先填写兴趣或回答至少一道性格问题。'
-    }
+    if (this.mode !== 'friendship' && !this.activities.some((a: FriendActivity) => a.confirmed)) return '请先确认活动和可用时间。'
+    if (this.mode !== 'partner' && !this.enoughAnswers()) return '请先回答至少 4 题，覆盖至少 2 个维度。'
     return ''
   }
 }
@@ -273,6 +330,9 @@ export async function loadEditor(action: string, round: string, send: Request, a
     const data = JSON.parse(await get('friendship/answers', send, active)) as Answers
     if (data.version !== d.questions.version) throw new Error('HTTP 409')
     d.answers = data.answers
+    d.supportsImportant = Array.isArray(data.important)
+    d.important = data.important ?? []
+    d.important = d.priorities()
   }
   if (action === 'activities' || action === 'register') {
     d.activities = (JSON.parse(await get('friendship/activities', send, active)) as Activities).activities
@@ -280,7 +340,6 @@ export async function loadEditor(action: string, round: string, send: Request, a
   if (action === 'register') {
     const p = JSON.parse(await get('friendship/portrait', send, active)) as Portrait
     d.portraitRevision = p.revision
-    d.traits = !!p.interests?.length || (!!p.friendship && Object.values(p.friendship).some((tags: string[]) => tags.length > 0))
     if (status.registered) {
       const r = status.registration ?? JSON.parse(await get('friendship/rounds/' + round + '/registration', send, active)) as Registration
       ownRegistration(r)
@@ -288,6 +347,9 @@ export async function loadEditor(action: string, round: string, send: Request, a
       d.choice = r.targetGender
       d.lower = r.allowLowerScore
       d.answer = r.weeklyAnswer
+    } else if (status.lastPreferences) {
+      d.mode = status.lastPreferences.mode
+      d.choice = status.lastPreferences.targetGender
     }
   }
   return d
@@ -314,7 +376,7 @@ export async function submitFriend(d: FriendDraft, send: Request, active: () => 
           d.own !== status.gender || d.registered !== status.registered) throw new Error('Registration changed')
         body = JSON.stringify({ mode: d.mode, targetGender: target, allowLowerScore: d.lower,
           profileRevision: d.card.revision, portraitRevision: d.portraitRevision,
-          activityIds: d.mode === 'friendship' ? [] : d.activities.map((a: FriendActivity) => a.id),
+          activityIds: d.mode === 'friendship' ? [] : d.activities.filter((a: FriendActivity) => a.confirmed).map((a: FriendActivity) => a.id),
           weeklyAnswer: d.answer.trim(), confirmDisplay: true, confirmThree: true })
       }
     } else if (action === 'profile') {
@@ -326,10 +388,12 @@ export async function submitFriend(d: FriendDraft, send: Request, active: () => 
         revision: c.revision })
     } else if (action === 'answers') {
       path = 'friendship/answers'
-      body = JSON.stringify({ version: d.questions.version, answers: d.answers })
+      const value: Answers = { version: d.questions.version, answers: d.answers }
+      if (d.supportsImportant) value.important = d.priorities()
+      body = JSON.stringify(value)
     } else {
       path = 'friendship/activities'
-      if (d.activities.length > 12 || d.activities.some((a: FriendActivity) => !a.slots.length || !a.goal)) {
+      if (d.activities.length > 12 || d.activities.some((a: FriendActivity) => !a.slots.length || !a.goal || !a.confirmed)) {
         throw new Error('HTTP 400')
       }
       body = JSON.stringify({ activities: d.activities })

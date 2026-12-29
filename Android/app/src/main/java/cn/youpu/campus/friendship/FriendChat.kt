@@ -10,6 +10,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,6 +77,7 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
     var conversation by remember { mutableStateOf<JSONObject?>(null) }
     var messages by remember { mutableStateOf(listOf<MarketMessage>()) }
     var text by remember { mutableStateOf("") }
+    var fromOpener by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<String?>(null) }
     var edit by remember { mutableStateOf<JSONObject?>(null) }
     var close by remember { mutableStateOf(false) }
@@ -81,11 +85,17 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
         vm.inThread = thread
         onDispose { vm.inThread = null }
     }
-    LaunchedEffect(thread,updates,revision) {
+    val started = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(thread,updates,revision,started) {
+        if (!started) { conversation = null; return@LaunchedEffect }
         try {
             // 仅在刚从在线好友列表进入的会话中预览本机记录，好友卡和发信仍等本次核验。
             messages = vm.repo.history(thread)
             val item = vm.repo.request("conversations").rows("items").find { it.field("id") == thread }
+            if (fromOpener && (item == null || text !in friendOpeners(item))) {
+                text = ""
+                fromOpener = false
+            }
             conversation = item
             if (item == null) { messages = emptyList(); vm.error = "会话已结束。"; return@LaunchedEffect }
             pending = vm.repo.unsent(thread)
@@ -95,9 +105,9 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
+            conversation = null
             if (e is ApiError && e.status in setOf(401,403,404)) {
                 messages = emptyList()
-                conversation = null
                 if (e.status == 401) vm.revokeAccess()
             }
             vm.error = friendError(e)
@@ -117,7 +127,6 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
             FriendHint(c.field("weeklyQuestion"))
             Text(c.field("weeklyAnswer"))
         }
-        c.strings("reasons").firstOrNull()?.let { FriendHint("从这里聊起 · $it") }
         if (activities.isNotEmpty()) OutlinedButton({ edit = JSONObject() }, Modifier.fillMaxWidth().mintPress()) {
             Glyph(R.drawable.mint_calendar_days, size = 18)
             Spacer(Modifier.width(8.dp))
@@ -134,7 +143,15 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
     FriendPanel {
         LocalFriendMessages(messages)
         val draft = pending
-        if (draft == null) FriendInput("消息",text,1000) { text = it }
+        if (draft == null) {
+            if (text.isEmpty()) {
+                FriendHint("不知道怎么开口？点选后可以编辑，由你决定是否发送。")
+                friendOpeners(c).forEach { suggestion ->
+                    FriendLink(suggestion) { text = suggestion; fromOpener = true }
+                }
+            }
+            FriendInput("消息",text,1000) { text = it; fromOpener = false }
+        }
         else {
             Text("上次发送结果未确认 · $draft")
             TextButton({ vm.execute { vm.repo.discard(thread); pending = null; text = "" } }) { Text("放弃重试") }

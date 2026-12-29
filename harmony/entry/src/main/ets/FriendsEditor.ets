@@ -1,7 +1,7 @@
 import { FriendCard, FriendDraft, FriendQuestion, FriendActivity, FriendChoice, modes, genders, preferredGender } from './FriendsData'
 
 const titles: Record<string, string> = {
-  'profile': '我的交友卡', 'answers': '性格与价值观', 'activities': '搭子需求', 'register': '确认本周意愿',
+  'profile': '我的交友卡', 'answers': '我的同频问卷', 'activities': '搭子需求', 'register': '确认本周意愿',
   'cancel': '取消本周报名', 'exit': '退出并移除交友资料'
 }
 
@@ -23,9 +23,21 @@ function friendNote() {
 export struct FriendsEditor {
   @State draft: FriendDraft = new FriendDraft('', '')
   send: (d: FriendDraft) => void = () => {}
+  progress: (d: FriendDraft, destination: string) => void = () => {}
+  edit: (action: string) => void = () => {}
   cancel: () => void = () => {}
   @State day: number = 1
   @State selected: number = 0
+  @State index: number = 0
+  @State extras: number[] = []
+  @State milestone: boolean = false
+
+  aboutToAppear(): void {
+    if (this.draft.action === 'answers') {
+      this.index = this.draft.firstGap()
+      this.extras = this.draft.extraQuestions()
+    }
+  }
 
   @Builder
   chips(labels: string[], marked: (i: number) => boolean, choose: (i: number) => void) {
@@ -85,31 +97,120 @@ export struct FriendsEditor {
     this.chips(Object.values(genders), (i: number) => (this.draft.choice ||
       preferredGender(this.draft.mode, this.draft.own)) === Object.keys(genders)[i],
       (i: number) => { this.draft.choice = Object.keys(genders)[i] })
-    this.flag('双方同意时放宽分数门槛', this.draft.lower, (v: boolean) => { this.draft.lower = v })
+    this.flag('双方都允许且有人未获推荐时，可由 70 分放宽到最低 50 分', this.draft.lower, (v: boolean) => { this.draft.lower = v })
     if (this.draft.mode !== 'friendship') {
-      Text('使用已保存的全部活动需求 · ' + this.draft.activities.length + ' 项').friendNote()
+      Text('使用已确认的活动需求 · ' + this.draft.activities.filter((a: FriendActivity) => a.confirmed).length + ' 项').friendNote()
+      Button('修改搭子需求').onClick(() => this.edit('activities'))
     }
     Text(this.draft.questions.weeklyQuestion).friendNote()
     this.chips(this.draft.questions.weeklyOptions, (i: number) => this.draft.answer === this.draft.questions.weeklyOptions[i],
       (i: number) => { this.draft.answer = this.draft.questions.weeklyOptions[i] })
-    TextArea({ text: this.draft.answer, placeholder: '本周公开回答 · 自填文字审核后展示' }).maxLength(200)
+    TextArea({ text: this.draft.answer, placeholder: '公开回答 · 可跳过' }).maxLength(200)
       .onChange((v: string) => { this.draft.answer = v })
+    Text('本周话题不参与评分，自填文字审核通过后展示。').friendNote()
+    if (this.draft.answer) {
+      Button('跳过本周话题').onClick(() => this.draft.answer = '')
+    }
     if (this.draft.missing()) {
       Text(this.draft.missing()).friendNote()
+      if (this.draft.mode !== 'partner' && !this.draft.enoughAnswers()) {
+        Button('去答题').onClick(() => this.edit('answers'))
+      }
     } else {
-      Text('双方偏好须相符。综合模式优先综合人选，再按共同意愿推荐。每周可选一人，互选后锁定。').friendNote()
+      Text('双方偏好须相符。综合模式优先综合人选，两项都要达标。揭晓后 72 小时内可选一人，可改选或撤回，互选后锁定。').friendNote()
       this.flag('同意向最多 3 位候选人展示交友卡、公开回答、教务性别（' + genders[this.draft.own] +
         '）和教务认证标识', this.draft.display, (v: boolean) => { this.draft.display = v })
     }
   }
 
   answer(q: FriendQuestion, index: number): void {
+    const core = this.draft.coreSize()
+    const complete = this.draft.count(core) === core
     const next: Record<string, number> = {}
     Object.keys(this.draft.answers).forEach((key: string) => {
       if (key !== q.id) next[key] = this.draft.answers[key]
     })
-    if (this.draft.answers[q.id] !== index) next[q.id] = index
+    if (index >= 0) next[q.id] = index
     this.draft.answers = next
+    this.draft.important = this.draft.priorities()
+    this.draft.dirty = true
+    if (index >= 0) {
+      this.milestone = !complete && this.draft.count(core) === core
+      this.advance()
+    }
+  }
+
+  advance(): void {
+    this.draft.important = this.draft.priorities()
+    const checkpoint = this.draft.groupEnd(this.index)
+    const extra = this.extras.indexOf(this.index)
+    this.index = extra < 0 ? this.index + 1 : this.extras[extra + 1] ?? this.draft.questions.items.length
+    if (checkpoint || this.milestone || this.index === this.draft.questions.items.length) this.progress(this.draft, '')
+  }
+
+  total(): number {
+    const core = this.draft.coreSize()
+    return this.index < core || this.milestone ? core : this.draft.questions.items.length
+  }
+
+  @Builder
+  question(q: FriendQuestion) {
+    Text(this.extras.includes(this.index) ? '本周补充 · ' + (this.extras.indexOf(this.index) + 1) + ' / ' + this.extras.length :
+      (this.index < this.draft.coreSize() ? '认识一下 · 第 ' + (Math.floor(this.index / 4) + 1) + ' 组' :
+      q.group || '自愿补充') + ' · 第 ' + (this.index + 1) + ' 题').friendNote()
+    Text(q.text).fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+    if (this.draft.supportsImportant) {
+      Button((this.draft.important.includes(q.id) ? '★' : '☆') + ' 这对我很重要 · ' + this.draft.important.length + '/2')
+        .fontColor($r('app.color.teal')).backgroundColor($r('app.color.foam'))
+        .enabled(this.draft.important.includes(q.id) || this.draft.important.length < 2)
+        .onClick(() => {
+          this.draft.important = toggle(this.draft.important, q.id)
+          if (this.draft.answers[q.id] !== undefined) this.draft.dirty = true
+        })
+    }
+    ForEach(q.options, (label: string, i: number) => {
+      Button(label).width('100%').height(48)
+        .fontColor(this.draft.answers[q.id] === i ? Color.White : $r('app.color.teal'))
+        .backgroundColor(this.draft.answers[q.id] === i ? $r('app.color.teal') : $r('app.color.foam'))
+        .onClick(() => this.answer(q, i))
+    }, (label: string, i: number) => q.id + i + label)
+    Row({ space: 6 }) {
+      Button('上一题').enabled(this.index > 0).onClick(() => {
+        this.draft.important = this.draft.priorities()
+        this.index--
+      })
+      if (this.draft.answers[q.id] !== undefined) {
+        Button('清除回答').onClick(() => this.answer(q, -1))
+      }
+      Button(this.draft.answers[q.id] === undefined ? '跳过' : '下一题').onClick(() => this.advance())
+    }
+  }
+
+  @Builder
+  questionnaire() {
+    Text('已答 ' + this.draft.count(this.total()) + ' / ' + this.total()).fontSize(19).fontWeight(FontWeight.Bold)
+      .fontColor($r('app.color.teal'))
+    Progress({ value: this.draft.count(this.total()), total: this.total(), type: ProgressType.Linear })
+      .width('100%').color($r('app.color.teal'))
+    Text('交朋友、综合需至少答 4 题，覆盖 2 个维度。只找搭子可跳过。答案和标记仅自己可见，每组结束或退出时自动保存。').friendNote()
+    if (this.milestone || this.index >= this.draft.questions.items.length) {
+      Text(this.draft.firstGap() === this.draft.questions.items.length ? '全部答完了' :
+        this.milestone ? '基础问答已完成' : this.extras.length ? '本周补充到这里就好' : '已走完问卷，还可以补答').friendNote()
+      if (this.draft.firstGap() < this.draft.questions.items.length) {
+        Button(this.milestone ? '再完善一点' : '继续补答').onClick(() => {
+          this.milestone = false
+          this.extras = []
+          this.index = this.draft.firstGap()
+        })
+      }
+      Button('从头查看和修改').onClick(() => { this.milestone = false; this.extras = []; this.index = 0 })
+    } else {
+      this.question(this.draft.questions.items[this.index])
+    }
+    if (this.draft.enoughAnswers()) {
+      Button('去报名').width('100%').backgroundColor($r('app.color.teal')).onClick(() => this.progress(this.draft, 'register'))
+    }
+    Button('保存并返回').width('100%').onClick(() => this.progress(this.draft, 'home'))
   }
 
   selectActivity(i: number): void {
@@ -119,7 +220,7 @@ export struct FriendsEditor {
       this.selected = index
     } else if (this.draft.activities.length < 12) {
       const activity: FriendActivity = { id: id, slots: ['any'], level: 2, desiredLevel: 0, frequency: 2,
-        goal: this.goals()[0], longTerm: true, note: '' }
+        goal: this.goals()[0], longTerm: true, note: '', confirmed: false }
       this.draft.activities = this.draft.activities.concat([activity])
       this.selected = this.draft.activities.length - 1
     }
@@ -131,6 +232,7 @@ export struct FriendsEditor {
   }
 
   touchActivity(): void {
+    this.draft.activities[this.selected].confirmed = false
     this.draft.activities = this.draft.activities.slice()
   }
 
@@ -141,7 +243,7 @@ export struct FriendsEditor {
       this.selected = 0
       this.draft.activities = this.draft.activities.filter((v: FriendActivity) => v.id !== a.id)
     })
-    this.flag('长期活动', a.longTerm, (v: boolean) => { a.longTerm = v })
+    this.flag('长期活动', a.longTerm, (v: boolean) => { a.longTerm = v; this.touchActivity() })
     this.flag('时间灵活', a.slots.includes('any'), (v: boolean) => { a.slots = v ? ['any'] : []; this.touchActivity() })
     if (!a.slots.includes('any')) {
       this.chips(['周一', '周二', '周三', '周四', '周五', '周六', '周日'], (i: number) => this.day === i + 1,
@@ -156,7 +258,12 @@ export struct FriendsEditor {
     this.chips(['不限','新手','普通','熟练'], (i: number) => a.desiredLevel === i, (i: number) => { a.desiredLevel = i; this.touchActivity() })
     this.chips(['偶尔','每周','经常'], (i: number) => a.frequency === i + 1, (i: number) => { a.frequency = i + 1; this.touchActivity() })
     this.chips(this.goals(), (i: number) => a.goal === this.goals()[i], (i: number) => { a.goal = this.goals()[i]; this.touchActivity() })
-    TextArea({ text: a.note ?? '', placeholder: '补充说明 · 审核后展示' }).maxLength(200).onChange((v: string) => { a.note = v })
+    TextArea({ text: a.note ?? '', placeholder: '补充说明 · 审核后展示' }).maxLength(200)
+      .onChange((v: string) => { a.note = v; this.touchActivity() })
+    this.flag('确认时间、水平、频率、长期意愿和目标', a.confirmed === true, (v: boolean) => {
+      a.confirmed = v
+      this.draft.activities = this.draft.activities.slice()
+    })
   }
 
   build() {
@@ -167,11 +274,7 @@ export struct FriendsEditor {
       } else if (this.draft.action === 'register') {
         this.registration()
       } else if (this.draft.action === 'answers') {
-        Text('再次点选可跳过，答案不会在交友卡上展示。').friendNote()
-        ForEach(this.draft.questions.items, (q: FriendQuestion) => {
-          Text(q.text).friendNote()
-          this.chips(q.options, (i: number) => this.draft.answers[q.id] === i, (i: number) => this.answer(q, i))
-        }, (q: FriendQuestion) => q.id)
+        this.questionnaire()
       } else if (this.draft.action === 'activities') {
         Text('选择活动后编辑 · 最多 12 项').friendNote()
         this.chips(this.draft.questions.activities.map((c: FriendChoice) => c.name),
@@ -184,12 +287,15 @@ export struct FriendsEditor {
         Text(warnings[this.draft.action]).friendNote()
         this.flag('我已了解并确认', this.draft.confirmed, (v: boolean) => { this.draft.confirmed = v })
       }
-      Button(this.draft.action === 'register' ? '确认报名' : warnings[this.draft.action] ? titles[this.draft.action] : '保存')
-        .width('100%').backgroundColor($r('app.color.teal'))
-        .enabled(this.draft.action === 'register' ? this.draft.display && !this.draft.missing() :
-          !warnings[this.draft.action] || this.draft.confirmed)
-        .onClick(() => this.send(this.draft))
-      Button('返回').onClick(() => this.cancel())
+      if (this.draft.action !== 'answers') {
+        Button(this.draft.action === 'register' ? '确认报名' : warnings[this.draft.action] ? titles[this.draft.action] : '保存')
+          .width('100%').backgroundColor($r('app.color.teal'))
+          .enabled(this.draft.action === 'register' ? this.draft.display && !this.draft.missing() :
+            this.draft.action === 'activities' ? this.draft.activities.every((a: FriendActivity) => a.confirmed && !!a.slots.length) :
+            !warnings[this.draft.action] || this.draft.confirmed)
+          .onClick(() => this.send(this.draft))
+        Button('返回').onClick(() => this.cancel())
+      }
     }.width('100%').padding(16).backgroundColor($r('app.color.paper')).borderRadius(18).alignItems(HorizontalAlign.Start)
   }
 }

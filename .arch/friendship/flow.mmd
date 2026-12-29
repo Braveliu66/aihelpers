@@ -1,7 +1,7 @@
 ---
 title: 同频交友 · 从自愿报名到双方建立联系
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets server/crates/demo/src/friendship/moderation.rs server/crates/admin/src/friendship.rs server/crates/demo/src/moderation/reports.rs
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/profile.rs server/crates/admin/src/friendship.rs server/migrations/051_friendship_v2.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendEditor.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendChat.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendResult.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipModels.kt server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets server/crates/demo/src/friendship/moderation.rs server/crates/admin/src/friendship.rs server/crates/demo/src/moderation/reports.rs
 %% @test harmony/test/friends.test.mjs | school sign-in or binding replaces separate verification, gender is required for matching | 教务登录或有效绑定，匹配还需性别资料
 %% @test harmony/test/friendSocial.test.mjs | explicit task import checks confirmation, end, revision, epoch and unique origin including trashed tasks | 确认邀约后方可导入，过期或重复不得新增
 %% @test harmony/test/friendSocial.test.mjs | lost authorization, a failed task store or account change cannot be reported as successful import | 撤权、写入失败或切号时不得报告导入成功
@@ -9,6 +9,9 @@ title: 同频交友 · 从自愿报名到双方建立联系
 %% @test server/crates/demo/src/friendship/tests.rs | registration_to_mutual_once | 资料与报名按版本确认，揭晓前变更性别时重新核对
 %% @test server/crates/demo/src/friendship/matching/tests.rs | score_boundaries_use_unrounded_points_and_both_modes | 综合两项都须按未取整分数达标
 %% @test server/crates/demo/src/friendship/matching/tests.rs | relaxed_never_displaces_standard_or_fills_both_sides | 标准优先，放宽只补空缺
+%% @test server/crates/demo/src/friendship/matching/tests.rs | priority_preserves_both_sides_and_does_not_leak | 双向重要偏好与隐私
+%% @test server/crates/demo/src/friendship/matching/tests.rs | new_reasons_for_extra_cards_and_fair_ties | 去重和同分轮转
+%% @test harmony/test/friends.test.mjs | the two optional prompts skip old answers and stop after completion | 补答跳过已答题
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 %% @pattern 消息收妥 | 接收设备持久化后确认，切号中止，改约需另行同意
 %% @platform Android | 按轮次推荐与互选，画像草稿需要授权
@@ -16,20 +19,20 @@ title: 同频交友 · 从自愿报名到双方建立联系
 flowchart TD
     Join["一次读取轮次、本人报名和结果状态"] --> Auth{"教务身份有效且本人资料含有效性别？"}
     Auth -->|否| Stop["提示登录、绑定或同步个人资料"]
-    Auth -->|是| Profile["自愿填写问答和偏好，复用统一署名"]
+    Auth -->|是| Profile["25 题先答 8 题，可标两道重要题，纯搭子免答"]
     Profile --> Submit["确认资料并报名"]
     Submit -->|截止前退出| Leave["退出当轮"]
     Submit -->|截止| Snapshot["冻结报名与规则，取快照后释放数据库连接"]
     Snapshot --> Filter["核对双方意愿、暂停、拉黑与十二周去重"]
     Filter --> Score["交友至少四题两维度，搭子须有共同活动、可约时段与两项可比偏好"]
-    Score --> Standard["综合分别达标，先分配七十分以上的首张卡及余卡"]
+    Score --> Standard["综合分别达标，标准首卡优先，余卡需有新依据"]
     Standard --> Relax["双方主动放宽才可用五十分以上的组合补首张卡"]
     Relax --> Commit{"轮次、报名版本和资格仍有效？"}
     Commit -->|变化| Snapshot
     Commit -->|有效| Round["分批保存，周五揭晓前复核，每人最多三张"]
 
-    Round -->|无合适对象| None["展示本轮结果"]
-    Round -->|有候选| Pick["七十二小时内双方独立决定"]
+    Round -->|无合适对象| None["空结果不推送"]
+    Round -->|有候选| Pick["看卡后停止临期提醒，七十二小时内双方独立决定"]
     Pick -->|互选成立| Chat["建立关系与会话"]
     Pick -->|未互选或到期| None
     Chat --> Invite["双方确认邀约，改约需重新同意"]

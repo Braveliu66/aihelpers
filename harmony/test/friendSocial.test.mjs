@@ -55,6 +55,37 @@ test('candidates show only public fields and common notes, reject expired and lo
   assert.equal(calls.filter(c => c[1] === 'PUT').length, 1)
 })
 
+test('only an explicit view records seen and cards expose two reasons and common count', async () => {
+  const { repo, data, calls } = setup()
+  data['friendship/rounds/' + round + '/candidates'].items = [{ ...card, scores: { friendship: 65, partner: 75 },
+    commonCount: 8, relaxed: true, reasons: ['活动', '节奏', '第三条'] }]
+  const [c] = await repo.cards(round)
+  assert.ok(calls.every(c => c[1] === 'GET'))
+  assert.match(c.scores, /同频 65 分.*搭子 75 分/)
+  assert.match(c.lines.join(' '), /放宽.*活动.*节奏/)
+  assert.doesNotMatch(c.lines.join(' '), /第三条/)
+  assert.match(c.basis.join(' '), /共同回答 8 题/)
+  await repo.seen(c)
+  assert.deepEqual(calls.at(-1).slice(0, 2), ['friendship/matches/' + id + '/seen', 'POST'])
+})
+
+test('three editable openers use current public fields, without fetching or sending any message', async () => {
+  const { repo, data, calls } = setup()
+  const row = data['friendship/conversations'].items[0]
+  row.commonActivities = card.commonActivities
+  row.peer = { ...peer, interests: ['摄影'] }
+  row.weeklyAnswer = '散步'
+  const tips = (await repo.thread(id)).openers
+  assert.equal(new Set(tips).size, 3)
+  assert.match(tips.join(' '), /跑步.*摄影.*散步/)
+  row.peer.showInterests = false
+  row.weeklyAnswer = ''
+  const fresh = (await repo.thread(id)).openers
+  assert.equal(new Set(fresh).size, 3)
+  assert.doesNotMatch(fresh.join(' '), /摄影|散步|secret/)
+  assert.ok(calls.every(([p, method]) => !p.includes('messages') && method === 'GET'))
+})
+
 test('old enrollment badges cannot grant current academic access to a profile', async () => {
   const { repo, data } = setup()
   data['friendship/conversations'].items[0].peer = { ...peer, authenticated:false, verifiedStudent:true }

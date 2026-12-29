@@ -223,13 +223,46 @@ async fn registration_to_mutual_once() {
             .bind(if t==&tb{b}else{a}).fetch_one(&db).await.unwrap();
         assert_eq!(pending, json!({"intro":"未审核介绍"}));
         let c = request(&db, t, "GET", "questions", Value::Null, 200).await;
-        assert_eq!(c["items"].as_array().unwrap().len(), 12);
+        assert_eq!(c["items"].as_array().unwrap().len(), 25);
+        assert_eq!(
+            c["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|q| q["core"] == true)
+                .count(),
+            8
+        );
+        assert_eq!(
+            c["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|q| q["weekly"] == true)
+                .count(),
+            2
+        );
+        for bad in [
+            json!(["q1", "q1"]),
+            json!(["q1", "q2", "q3"]),
+            json!(["q4"]),
+        ] {
+            request(
+                &db,
+                t,
+                "PUT",
+                "answers",
+                json!({"version":c["version"],"answers":{"q1":0,"q2":1,"q3":2},"important":bad}),
+                400,
+            )
+            .await;
+        }
         request(
             &db,
             t,
             "PUT",
             "answers",
-            json!({"version":c["version"],"answers":{"q1":0,"q2":2,"q3":1,"q4":0}}),
+            json!({"version":c["version"],"answers":{"q1":0,"q2":2,"q3":1,"q4":0},"important":["q2"]}),
             200,
         )
         .await;
@@ -378,6 +411,45 @@ async fn registration_to_mutual_once() {
     request(&db, &tc, "GET", &result, Value::Null, 404).await;
     let card = request(&db, &ta, "GET", &result, Value::Null, 200).await;
     assert_eq!(card["peer"]["gender"], "female");
+    let seen = format!("matches/{}/seen", card["matchId"].as_str().unwrap());
+    request(&db, &tc, "POST", &seen, Value::Null, 404).await;
+    for _ in 0..2 {
+        request(&db, &ta, "POST", &seen, Value::Null, 200).await;
+    }
+    let checked: bool = sqlx::query_scalar(
+        "SELECT seen FROM friendship.registration WHERE account=$1 AND round_id=$2::text::date",
+    )
+    .bind(a)
+    .bind(round)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(checked);
+    sqlx::query("UPDATE friendship.match SET expires=now()+interval '4 hours' WHERE a=$1 AND b=$2")
+        .bind(a)
+        .bind(b)
+        .execute(&db)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        rounds::tick(&db).await.unwrap();
+    }
+    let expiry: Vec<i64> = sqlx::query_scalar(
+        "SELECT account FROM friendship.event WHERE kind='expiry' AND account IN ($1,$2)",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(expiry, vec![b]);
+    let current = request(&db, &ta, "GET", "status", Value::Null, 200).await;
+    assert_eq!(current["coreCount"], 4);
+    assert_eq!(current["answeredCount"], 4);
+    assert_eq!(
+        request(&db, &ta, "GET", "answers", Value::Null, 200).await["important"],
+        json!(["q2"])
+    );
     assert!(card["peer"].get("avatar").is_none());
     assert!(card["peer"]["avatarVersion"].is_null());
     assert_eq!(card["peer"]["nickname"], "校园同学");
