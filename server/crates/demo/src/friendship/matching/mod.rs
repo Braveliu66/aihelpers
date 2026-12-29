@@ -37,7 +37,8 @@ struct Person<'a> {
     target: &'a str,
     mode: &'a str,
     relaxed: bool,
-    answers: Vec<Option<u8>>,
+    answers: Vec<Option<(u8, bool)>>,
+    missed: u64,
     interests: Vec<&'a str>,
     show_interests: bool,
     values: Vec<&'a str>,
@@ -72,11 +73,13 @@ impl<'a> Person<'a> {
         let answers = rules
             .questions
             .iter()
-            .map(|&(id, _)| {
-                d["answers"][id]
-                    .as_u64()
-                    .filter(|&x| x <= 2)
-                    .map(|x| x as u8)
+            .map(|&(id, _, _)| {
+                d["answers"][id].as_u64().filter(|&x| x <= 2).map(|x| {
+                    (
+                        x as u8,
+                        rules.v2 && strings(&d["important"]).any(|k| k == id),
+                    )
+                })
             })
             .collect();
         let activities = d["activities"]
@@ -87,6 +90,7 @@ impl<'a> Person<'a> {
             .collect();
         Some(Self {
             account: c.account,
+            missed: d["emptyRounds"].as_u64().unwrap_or_default(),
             limit: if d["request"]["confirmThree"] == true {
                 3
             } else {
@@ -145,6 +149,12 @@ pub(super) fn allocate(
         .collect();
     people.sort_by_key(|u| u.account);
     people.dedup_by_key(|u| u.account);
+    if rules.v2 && !people.is_empty() {
+        // 只改变同优先级下的遍历顺序，同轮重试保持一致。
+        let start = reveal_ms.div_euclid(604_800_000) as usize % people.len();
+        people.rotate_left(start);
+        people.sort_by_key(|p| std::cmp::Reverse(p.missed));
+    }
     let mut remaining: Vec<_> = people.iter().map(|p| p.limit).collect();
     let mut graph = graph::Graph::new(people.len());
     let mut standard = BTreeMap::<u32, Vec<(u32, u32)>>::new();
@@ -169,7 +179,8 @@ pub(super) fn allocate(
                         let a = &people[j];
                         if (!combined && a.mode == "combined" && b.mode == "combined")
                             || (a.target != "any" && a.target != b.gender)
-                            || excluded.contains(&(a.account, b.account))
+                            || excluded
+                                .contains(&(a.account.min(b.account), a.account.max(b.account)))
                         {
                             continue;
                         }
@@ -200,7 +211,16 @@ pub(super) fn allocate(
         remaining[i] -= 1;
         remaining[j] -= 1;
     }
+    let mut highlights = vec![HashSet::new(); people.len()];
     for cover in [true, false] {
+        // 首卡覆盖完成后才去重，不能因此让本来有合适对象的人落空。
+        if rules.v2 && !cover {
+            for &(i, j) in &pairs {
+                let material = scoring::highlights(&people[i], &people[j], &rules);
+                highlights[i].extend(material.iter().copied());
+                highlights[j].extend(material);
+            }
+        }
         for bucket in standard.values_mut().rev() {
             bucket.retain(|&(a, b)| {
                 let (i, j) = (a as usize, b as usize);
@@ -209,6 +229,17 @@ pub(super) fn allocate(
                 }
                 if cover && people[i].limit != remaining[i] && people[j].limit != remaining[j] {
                     return true;
+                }
+                if rules.v2 && !cover {
+                    let material = scoring::highlights(&people[i], &people[j], &rules);
+                    if [i, j]
+                        .iter()
+                        .any(|&k| material.iter().all(|x| highlights[k].contains(x)))
+                    {
+                        return false;
+                    }
+                    highlights[i].extend(material.iter().copied());
+                    highlights[j].extend(material);
                 }
                 pairs.push((i, j));
                 remaining[i] -= 1;
@@ -239,6 +270,11 @@ pub(super) fn allocate(
     let mut out = Vec::with_capacity(pairs.len());
     for (i, j) in pairs {
         let (a, b) = (&people[i], &people[j]);
+        let (a, b) = if a.account < b.account {
+            (a, b)
+        } else {
+            (b, a)
+        };
         if let Some(score) = assess(a, b, &rules, a.mode == "combined" && b.mode == "combined") {
             out.push((a.account, b.account, score.result(a, b, &rules)));
         }

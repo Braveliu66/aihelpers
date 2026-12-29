@@ -7,6 +7,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,12 +55,16 @@ internal fun FriendHistory(vm: FriendshipViewModel, open: (String)->Unit) {
 }
 
 @Composable
-internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)->Unit) {
+internal fun FriendResult(vm: FriendshipViewModel, round: String, leave: ()->Unit, chat: (String)->Unit) {
     var results by remember(round) { mutableStateOf<List<JSONObject>?>(null) }
     var viewing by remember(round) { mutableStateOf("") }
+    var seen by remember(round) { mutableStateOf(false) }
     val updates by vm.updates.collectAsState()
     var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(round,updates,revision) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val started = lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(round,updates,revision,started) {
+        if (!started) { results = null; return@LaunchedEffect }
         try { results = vm.repo.request("rounds/$round/candidates").rows("items") }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { results = null; vm.error = friendError(e) }
@@ -75,6 +84,18 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
         val value = cards.firstOrNull { it.field("matchId") == viewing } ?: chosen ?: cards.first()
         val peer = value.getJSONObject("peer")
         val id = value.getString("matchId")
+        var expanded by remember(id) { mutableStateOf(false) }
+        var visible by remember(id) { mutableStateOf(false) }
+        if (!seen && visible && lifecycle == Lifecycle.State.RESUMED && value.field("state") == "ready") LaunchedEffect(id) {
+            withFrameNanos { }
+            if (vm.serverNow() < value.getLong("decisionUntil")) try {
+                vm.repo.request("matches/$id/seen","POST",JSONObject())
+                seen = true
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e !is ApiError || e.status != 404) vm.error = "查看记录未同步，仍可能收到提醒。"
+            }
+        }
         fun decide(decision: String) = vm.execute {
             try {
                 vm.repo.request("matches/$id/decision","PUT",friendJson("decision" to decision))
@@ -85,7 +106,7 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (value.field("state") == "ready") FriendPanel {
-                FriendTitle("本周推荐 · ${cards.size} 人", R.drawable.mint_users_round)
+                FriendTitle("本周推荐 · ${cards.indexOf(value)+1} / ${cards.size}", R.drawable.mint_users_round)
                 FriendHint(friendDate(value.getLong("decisionUntil")) + " 前可选一人，也可以不选。单向选择保密，互选后立即锁定并开启聊天。")
                 if (cards.size > 1) {
                     FriendChips(cards.mapIndexed { index, card ->
@@ -97,19 +118,30 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
             FriendPanel(accent = true) {
                 FriendHint("$round · ${friendModes[value.field("resultMode")]}")
                 if(value.optBoolean("relaxed")) FriendTitle("双方允许放宽 · 补充推荐")
-                FriendIdentity(peer)
+                Box(Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }) { FriendIdentity(peer) }
                 if (peer.field("intro").isNotBlank()) Text(peer.field("intro"))
-                if (peer.strings("interests").isNotEmpty()) Text(peer.strings("interests").joinToString(" · "))
+                if (peer.optBoolean("showInterests",true) && peer.strings("interests").isNotEmpty())
+                    Text(peer.strings("interests").joinToString(" · "))
                 val scores = value.obj("scores")
-                val labels = listOfNotNull(scores.optional("friendship")?.let { "同频 $it 分" },
-                    scores.optional("partner")?.let { "搭子 $it 分" })
-                if (labels.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val labels = listOfNotNull(scores.field("friendship").takeIf { it.isNotBlank() }?.let { "同频 $it 分" },
+                    scores.field("partner").takeIf { it.isNotBlank() }?.let { "搭子 $it 分" })
+                if (labels.isNotEmpty()) Row(Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     labels.forEach { label ->
                         Text(label, Modifier.weight(1f).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
                             .padding(12.dp), fontSize = 19.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                 }
-                value.strings("reasons").forEach { reason ->
+                TextButton({ expanded = !expanded }) { Text(if (expanded) "收起匹配依据" else "查看匹配依据") }
+                if (expanded) {
+                    if (!value.isNull("commonCount")) Text("共同回答 ${value.optInt("commonCount")} 题")
+                    listOf("我" to "mySourceCategories","对方" to "sourceCategories").forEach { (name,key) ->
+                        val sources = value.strings(key).mapNotNull { friendSources[it] }
+                        FriendHint("$name · " + sources.joinToString("、").ifBlank { "仅基本条件" })
+                    }
+                    FriendHint("分数表示当前偏好的契合程度，无法预测交友成功率。")
+                }
+                value.strings("reasons").take(2).forEach { reason ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Glyph(R.drawable.mint_sparkles, size = 16)
                         Text(reason)
@@ -145,14 +177,9 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
                     }
                 }
             }
-            FriendPanel {
-                FriendTitle("本次匹配参考", R.drawable.mint_list_checks)
-                listOf("我" to "mySourceCategories","对方" to "sourceCategories").forEach { (name,key) ->
-                    val labels = value.strings(key).mapNotNull { friendSources[it] }
-                    Text("$name · ${labels.size} 类依据")
-                    FriendHint(labels.joinToString("、").ifBlank { "仅基本条件" })
-                }
-                FriendHint("资料类别反映判断依据的丰富程度。分数仅供参考。")
+            if (value.field("state") == "ready") Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (cards.size > 1) TextButton({ viewing = cards[(cards.indexOf(value)+1) % cards.size].getString("matchId") }) { Text("看下一位") }
+                if (chosen == null) TextButton(leave) { Text("暂时不选") }
             }
             key(id) {
                 FriendSafety(vm,peer.field("publicId",peer.field("id")),id) { results = null; revision++ }

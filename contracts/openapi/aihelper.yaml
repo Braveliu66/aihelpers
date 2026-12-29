@@ -543,6 +543,15 @@ paths:
                         matchId: {type: "string",nullable: true}
                         resultMode: {type: "string",nullable: true}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/friendship/matches/{id}/seen:
+    post:
+      operationId: friendSeen
+      summary: 实际查看本轮可见卡片后停止本轮临期提醒，重复提交有效
+      security: [{session: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: 已查看, content: {application/json: {schema: {$ref: '#/components/schemas/FriendOk'}}}}
+        default: {$ref: '#/components/responses/FriendError'}
   /api/v1/friendship/matches/{id}/decision:
     put:
       operationId: "friendDecide"
@@ -2421,6 +2430,16 @@ components:
       properties:
         authenticated: {type: boolean, description: 教务身份有效}
         registration: {type: object, nullable: true, description: 本人当前轮报名}
+        answeredCount: {type: integer, minimum: 0}
+        coreCount: {type: integer, minimum: 0, description: 已答核心题数}
+        lastPreferences:
+          type: object
+          nullable: true
+          description: 本人最近截止轮次的偏好，新一轮仍须主动确认
+          properties:
+            mode: {type: string, enum: [friendship, partner, combined]}
+            targetGender: {type: string, enum: [male, female, any]}
+            allowLowerScore: {type: boolean}
         eligible: {type: "boolean"}
         gender: {type: "string",nullable: true}
         paused: {type: "boolean"}
@@ -2455,6 +2474,7 @@ components:
     FriendQuestions:
       type: "object"
       properties:
+        questionVersion: {type: integer, description: 题库版本独立于配置版本，旧轮次可省略}
         version: {type: "integer"}
         threshold: {type: integer, minimum: 1, maximum: 100}
         relaxed: {type: integer, minimum: 1, maximum: 100}
@@ -2467,6 +2487,10 @@ components:
               text: {type: "string"}
               options: {type: "array",items: {type: "string"}}
               dimension: {type: "string"}
+              group: {type: string}
+              core: {type: boolean}
+              weekly: {type: boolean, description: 依据最近截止报名固定本周最多两题，已答不再提示}
+              scoring: {type: string, enum: [ordered, category, complement]}
         weeklyQuestion: {type: "string"}
         weeklyOptions: {type: "array",items: {type: "string"}}
         activities:
@@ -2476,7 +2500,15 @@ components:
     FriendAnswers:
       type: "object"
       required: ["version", "answers"]
-      properties: {version: {type: "integer"},answers: {type: "object",additionalProperties: {type: "integer"}}}
+      properties:
+        version: {type: integer, description: 对应本轮问题响应的 version}
+        answers: {type: object, additionalProperties: {type: integer, minimum: 0, maximum: 2}}
+        important:
+          type: array
+          description: 仅本人可见的已答题 ID。传空数组清除，省略保留仍然有效的标记。
+          maxItems: 2
+          uniqueItems: true
+          items: {type: string}
     FriendActivities:
       type: "object"
       required: ["activities"]
@@ -2535,6 +2567,8 @@ components:
     FriendResult:
       type: "object"
       properties:
+        commonCount: {type: integer, minimum: 0, nullable: true, description: 交友分使用的共同答题数}
+        relaxed: {type: boolean, description: 双方主动放宽的补充推荐}
         matchId: {type: "string",format: "uuid"}
         resultMode: {type: "string",enum: ["friendship", "partner", "combined"]}
         commonActivities:
@@ -2550,7 +2584,6 @@ components:
             interests: {type: "array",items: {type: "string"}}
             publicId: {type: "string",format: "uuid"}
             gender: {type: "string",enum: ["male", "female"]}
-            relaxed: {type: boolean, description: 双方选择放宽后获得的补充推荐}
             authenticated: {type: "boolean"}
             grade: {type: "string"}
             college: {type: "string"}
@@ -2590,6 +2623,7 @@ components:
                   avatarVersion: {type: string, format: uuid, nullable: true}
                   gender: {type: "string",enum: ["male", "female"]}
                   authenticated: {type: "boolean"}
+                  interests: {type: array, items: {type: string}, description: 对方当前仍公开的兴趣}
               resultMode: {type: "string",enum: ["friendship", "partner", "combined"]}
               commonActivities:
                 type: "array"

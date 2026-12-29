@@ -28,6 +28,10 @@ export struct FriendSocial {
   @State list: boolean = false
   @State cards: FriendResultCard[] = []
   @State index: number = 0
+  @State expanded: boolean = false
+  @StorageProp('appForeground') @Watch('foregroundChanged') foreground: boolean = true
+  private fromOpener: boolean = false
+  private seen: boolean = false
   @State threads: FriendThread[] = []
   @State chat: FriendThread | undefined = undefined
   @State history: FriendHistory = new FriendHistory()
@@ -60,6 +64,22 @@ export struct FriendSocial {
 
   private selected(): boolean {
     return this.cards.some((c: FriendResultCard) => c.selected)
+  }
+
+  private foregroundChanged(): void {
+    if (this.foreground && (this.chat || this.cards.length)) this.load()
+  }
+
+  private async recordSeen(): Promise<void> {
+    const card = this.cards[this.index]
+    if (!this.active() || !card || card.matched || this.seen) return
+    this.seen = true
+    try {
+      await new FriendSocialData(this.s, () => this.active()).seen(card)
+    } catch (e) {
+      this.seen = false
+      if (this.active() && (e as Error).message !== 'HTTP 404') this.s.notify('查看记录未同步，仍可能收到提醒。')
+    }
   }
 
   private async load(action: string = '', kind: string = '', target: string = this.target,
@@ -115,6 +135,7 @@ export struct FriendSocial {
       this.chat = undefined
       this.history = new FriendHistory()
       this.cards = []
+      this.expanded = false
       this.threads = []
       if (this.initial === 'blocks') {
         const blocks = await data.blocks()
@@ -122,6 +143,10 @@ export struct FriendSocial {
       } else if (target) {
         const thread = await data.thread(target)
         if (!this.active()) return
+        if (this.fromOpener && !thread.openers.includes(this.text)) {
+          this.text = ''
+          this.fromOpener = false
+        }
         const draft = this.plan
         if (draft && thread.invites.some((i: FriendInvite) => i.id === draft.id && i.revision !== draft.revision)) {
           this.plan = undefined
@@ -219,19 +244,27 @@ export struct FriendSocial {
   @Builder
   result(card: FriendResultCard) {
     if (!card.matched) {
-      this.title('本周推荐 · ' + this.cards.length + ' 人')
+      this.title('本周推荐 · ' + (this.index + 1) + ' / ' + this.cards.length)
       Text(card.until + ' 前可选一人，也可以不选。单向选择保密，互选后立即锁定并开启聊天。').socialHint()
       if (this.cards.length > 1) {
         ForEach(this.cards, (item: FriendResultCard, i: number) => {
           Button((i + 1) + ' · ' + item.name.split(' · ')[0] + (item.selected ? '（已选）' : ''))
             .socialAction().enabled(this.index !== i)
-            .onClick(() => { this.index = i; this.confirm = '' })
+            .onClick(() => { this.index = i; this.confirm = ''; this.expanded = false })
         })
       }
     }
     Column({ space: 10 }) {
       Text(this.initial + ' 期').socialHint()
       this.person(card.name, card.avatarVersion)
+      Button((card.scores || '匹配依据') + (this.expanded ? '  ▴' : '  ▾')).width('100%')
+        .fontSize(18).backgroundColor($r('app.color.teal')).onClick(() => this.expanded = !this.expanded)
+      if (this.expanded) {
+        ForEach(card.basis, (line: string) => {
+          Text(line).socialHint()
+        })
+        Text('分数表示当前偏好的契合程度，无法预测交友成功率。').socialHint()
+      }
       ForEach(card.lines, (line: string, i: number) => {
         Text(line).fontSize(16).lineHeight(24).fontColor($r('app.color.ink'))
       }, (line: string, i: number) => i + line)
@@ -247,11 +280,21 @@ export struct FriendSocial {
           .onClick(() => this.load('acceptCard'))
       }
     }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.foam')).padding(14).borderRadius(16)
-    this.title('本次匹配参考')
-    ForEach(card.basis, (line: string) => {
-      Text(line).socialHint()
-    })
-    Text('资料类别反映判断依据的丰富程度。分数仅供参考。').socialHint()
+      .onVisibleAreaChange([0], (visible: boolean) => { if (visible && this.foreground) this.recordSeen() })
+    if (!card.matched) {
+      Row({ space: 12 }) {
+        if (this.cards.length > 1) {
+          Button('看下一位').socialAction().onClick(() => {
+            this.index = (this.index + 1) % this.cards.length
+            this.confirm = ''
+            this.expanded = false
+          })
+        }
+        if (!this.selected()) {
+          Button('暂时不选').socialAction().onClick(() => this.back())
+        }
+      }
+    }
     this.safety()
   }
 
@@ -395,7 +438,17 @@ export struct FriendSocial {
       Text('上次发送结果未确认 · ' + this.history.pending.text).socialHint()
       Button('按原编号重试').onClick(() => this.load('send'))
     } else {
-      TextArea({ text: this.text, placeholder: '消息' }).maxLength(1000).onChange((v: string) => this.text = v)
+      if (!this.text) {
+        Text('不知道怎么开口？点选后可以编辑，由你决定是否发送。').socialHint()
+        ForEach(row.openers, (tip: string) => {
+          Text(tip).fontColor($r('app.color.teal')).padding(12).borderRadius(12)
+            .backgroundColor($r('app.color.foam')).width('100%').onClick(() => { this.text = tip; this.fromOpener = true })
+        })
+      }
+      TextArea({ text: this.text, placeholder: '消息' }).maxLength(1000).onChange((v: string) => {
+        this.text = v
+        this.fromOpener = false
+      })
       Button('发送').backgroundColor('#005E70').width('100%').enabled(!!this.text.trim()).onClick(() => this.load('send'))
     }
     Divider().color($r('app.color.rule'))

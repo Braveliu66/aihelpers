@@ -106,7 +106,9 @@ async fn weekly() {
              'allowLowerScore',i%5=0,
              'request',jsonb_build_object('confirmThree',true),
              'profile',jsonb_build_object('interests',jsonb_build_array('摄影'),'showInterests',true),
-             'answers',(SELECT jsonb_object_agg('q'||k,(i*19/(k+2))%3) FROM generate_series(1,12) k),
+             'answers',(SELECT jsonb_object_agg(q->>'id',(i*19/(k+2))%3) FROM friendship.settings s,
+                        jsonb_array_elements(s.config->'items') WITH ORDINALITY AS bank(q,k)),
+             'important',CASE WHEN i%3=0 THEN jsonb_build_array('q3','q1') ELSE '[]'::jsonb END,
              'activities',jsonb_build_array(jsonb_build_object('id','badminton','confirmed',true,'slots',jsonb_build_array((i%7+1)||':afternoon'),
                 'goal','健身','level',2,'desiredLevel',0,'frequency',2,'longTerm',true))),
              '{}'::jsonb,1
@@ -165,7 +167,11 @@ async fn weekly() {
     let max_cards: i64 = sqlx::query_scalar("SELECT max(cards) FROM (SELECT count(*) cards FROM friendship.match_member WHERE round_id=current_date-1 GROUP BY account) counts")
         .fetch_one(&db).await.unwrap();
     assert_eq!(max_cards, 3);
-    assert_eq!(notified, i64::from(n));
+    // 只有实际获得卡片的人收到揭晓通知。
+    assert_eq!(notified, unique);
+    let max_answers:i64=sqlx::query_scalar("SELECT max((result->>'commonCount')::bigint)
+        FROM friendship.match WHERE round_id=current_date-1").fetch_one(&db).await.unwrap();
+    assert_eq!(max_answers,25);
     let (standard,relaxed,invalid):(i64,i64,i64)=sqlx::query_as("WITH classified AS (
         SELECT mm.account,(m.result->>'relaxed')::boolean AS relaxed,
         least((m.result#>>'{scores,friendship}')::int,(m.result#>>'{scores,partner}')::int) AS score

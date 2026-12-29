@@ -10,7 +10,10 @@ pub(super) async fn current(db: &PgPool) -> Api<String> {
     times AS (SELECT f,c,(f+make_interval(mins=>(c->>'revealMinute')::int)) AT TIME ZONE 'Asia/Shanghai' AS reveal FROM friday),
     selected AS (SELECT f,c,reveal, reveal-make_interval(mins=>(c->>'closeBefore')::int) cutoff FROM times)
     INSERT INTO friendship.round(id,cutoff,reveal_at,config)
-    SELECT f,cutoff,reveal,c FROM selected WHERE coalesce((SELECT r.cutoff FROM friendship.round r WHERE r.id=f),cutoff)>now()
+    SELECT f,cutoff,reveal,CASE WHEN topic IS NULL THEN c ELSE
+        (c-'weeklyTopics')||jsonb_build_object('weeklyQuestion',topic->0,'weeklyOptions',topic-0) END
+    FROM selected LEFT JOIN LATERAL (SELECT (c->'weeklyTopics')->(((f-date '2020-01-03')/7)%
+        nullif(jsonb_array_length(c->'weeklyTopics'),0)) AS topic) w ON true WHERE coalesce((SELECT r.cutoff FROM friendship.round r WHERE r.id=f),cutoff)>now()
     ORDER BY f LIMIT 1 ON CONFLICT(id) DO UPDATE SET id=excluded.id RETURNING id::text")
     .fetch_one(db).await.map_err(db_error)
 }
@@ -45,6 +48,7 @@ pub(super) async fn status(State(s): State<Market>, h: HeaderMap) -> Reply {
     'serverTime',floor(extract(epoch FROM now())*1000)::bigint,'roundId',r.id::text,
     'cutoffAt',(extract(epoch FROM r.cutoff)*1000)::bigint,'revealAt',(extract(epoch FROM r.reveal_at)*1000)::bigint,
     'registered',g.account IS NOT NULL,'registration',CASE WHEN i.account IS NOT NULL AND NOT coalesce(p.suspended,false) THEN g.data->'request' END,
+    'lastPreferences',last.preferences,'answeredCount',coalesce(stats.total,0),'coreCount',coalesce(stats.core,0),
     'resultRoundId',last.id::text,'resultState',CASE WHEN last.id IS NULL THEN 'none'
         WHEN last.state<>'revealed' OR last.reveal_at>now() THEN 'computing' END,
     'unread',CASE WHEN EXISTS(SELECT FROM friendship.delivery d WHERE d.recipient=$1
@@ -53,7 +57,12 @@ pub(super) async fn status(State(s): State<Market>, h: HeaderMap) -> Reply {
         FROM friendship.identity WHERE account=$1 LIMIT 1) i ON true
     LEFT JOIN friendship.registration g ON g.account=$1 AND g.round_id=r.id
     LEFT JOIN friendship.profile p ON p.account=$1
-    LEFT JOIN LATERAL (SELECT past.id,past.state,past.reveal_at FROM friendship.round past
+    LEFT JOIN friendship.answer a ON a.account=i.account AND NOT coalesce(p.suspended,false)
+    LEFT JOIN LATERAL (SELECT count(*) total,count(*) FILTER (WHERE q->'core'='true'::jsonb) AS core
+        FROM jsonb_array_elements(r.config->'items') q WHERE a.answers ? (q->>'id')) stats ON true
+    LEFT JOIN LATERAL (SELECT past.id,past.state,past.reveal_at,
+        jsonb_build_object('mode',prior.data->'mode','targetGender',prior.data->'targetGender',
+        'allowLowerScore',prior.data->'allowLowerScore') preferences FROM friendship.round past
         JOIN friendship.registration prior ON prior.round_id=past.id
         WHERE prior.account=$1 AND past.cutoff<=now() ORDER BY past.id DESC LIMIT 1) last
         ON i.account IS NOT NULL AND NOT coalesce(p.suspended,false)
@@ -170,13 +179,13 @@ pub(super) async fn register(
     let mut tx = s.db.begin().await.map_err(db_error)?;
     let config = open_round(&mut tx, &r).await?;
     let row:Value=sqlx::query_scalar("SELECT jsonb_build_object('rev',p.revision,'draft',p.draft,
-      'portrait',coalesce(o.data,'{}'),'portraitRev',coalesce(o.revision,0),'answers',coalesce(a.answers,'{}'),
+      'portrait',coalesce(o.data,'{}'),'portraitRev',coalesce(o.revision,0),'answers',friendship.saved_answers(a,$2),'important',coalesce(a.important,'[]'),
       'activities',coalesce(f.activities,'[]'),'card',jsonb_build_object('intro',p.intro),
       'notes',(SELECT content FROM friendship.review WHERE account=$1 AND state='approved' AND kind='notes' LIMIT 1))
       FROM friendship.profile p JOIN friendship.people i USING(account)
-      LEFT JOIN friendship.answer a ON a.account=p.account AND a.version=$2
+      LEFT JOIN friendship.answer a ON a.account=p.account
       LEFT JOIN friendship.portrait o ON o.account=p.account LEFT JOIN friendship.activity_preference f ON f.account=p.account
-      WHERE p.account=$1 FOR UPDATE OF p").bind(id).bind(config["version"].as_i64().ok_or(CONFLICT)?)
+      WHERE p.account=$1 FOR UPDATE OF p").bind(id).bind(&config)
       .fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(FORBIDDEN)?;
     if row["rev"] != v["profileRevision"] || row["portraitRev"] != v["portraitRevision"] {
         return Err(CONFLICT);
@@ -238,7 +247,7 @@ pub(super) async fn register(
     card["weeklyAnswer"] = if preset { json!(answer) } else { Value::Null };
     let mut data = json!({"mode":mode,"targetGender":v["targetGender"],"allowLowerScore":v["allowLowerScore"],
         "request":v,"profile":{"interests":draft["interests"],"showInterests":draft["showInterests"]},
-        "answers":row["answers"],"portrait":row["portrait"],"activities":acts});
+        "answers":row["answers"],"important":row["important"],"portrait":row["portrait"],"activities":acts});
     data["request"]["weeklyAnswer"] = json!(answer);
     let changed=sqlx::query("INSERT INTO friendship.registration(account,round_id,data,card,revision) VALUES ($1,$2::text::date,$3,$4,1)
     ON CONFLICT(round_id,account) DO UPDATE SET data=excluded.data,card=excluded.card,revision=friendship.registration.revision+1
@@ -322,10 +331,27 @@ fn public_card(row: Value) -> Value {
     }
     let first = row["first"] == true;
     let m = &row["result"];
-    json!({"matchId":row["matchId"],"resultMode":m["resultMode"],"scores":m["scores"],"relaxed":m["relaxed"]==true,"reasons":m["reasons"],
+    json!({"matchId":row["matchId"],"resultMode":m["resultMode"],"scores":m["scores"],"commonCount":m["commonCount"],"relaxed":m["relaxed"]==true,"reasons":m["reasons"],
        "peer":card,"commonActivities":m["commonActivities"],"weeklyQuestion":row["weeklyQuestion"],
        "decision":row["decision"],"decisionUntil":row["decisionUntil"],"state":row["state"],
        "sourceCategories":m[if first{"sourceB"}else{"sourceA"}],"mySourceCategories":m[if first{"sourceA"}else{"sourceB"}]})
+}
+
+pub(super) async fn seen(State(s): State<Market>, h: HeaderMap, Path(mid): Path<Uuid>) -> Reply {
+    let id = session(&s.db, &h).await?;
+    let changed = sqlx::query("UPDATE friendship.registration g SET seen=true
+        FROM friendship.available_match m
+        WHERE m.id=$1 AND g.account=$2 AND g.round_id=m.round_id
+        AND g.account IN (m.a,m.b)
+        AND EXISTS(SELECT FROM friendship.people WHERE account=CASE WHEN m.a=$2 THEN m.b ELSE m.a END)
+        AND m.reveal_at<=now() AND m.expires>now()
+        AND EXISTS(SELECT FROM friendship.round r WHERE r.id=m.round_id AND r.state='revealed')
+        AND NOT EXISTS(SELECT FROM friendship.block WHERE (account=m.a AND peer=m.b) OR (account=m.b AND peer=m.a))")
+        .bind(mid).bind(id).execute(&s.db).await.map_err(db_error)?;
+    if changed.rows_affected() != 1 {
+        return Err(MISSING);
+    }
+    ok()
 }
 
 pub(super) async fn decide(
@@ -424,13 +450,18 @@ pub(super) async fn tick(db: &PgPool) -> Api<()> {
     INSERT INTO friendship.event(account,kind,ref)
     SELECT g.account,'match',NULL
     FROM due JOIN candidates g ON g.round_id=due.id
-    WHERE due.reveal_at>now()-interval '72 hours' ORDER BY g.account")
+    WHERE due.reveal_at>now()-interval '72 hours'
+    AND EXISTS(SELECT FROM friendship.match_member mm JOIN friendship.match m ON m.id=mm.match_id
+        WHERE mm.account=g.account AND mm.round_id=due.id AND NOT m.void
+        AND NOT EXISTS(SELECT FROM invalid i WHERE i.id=m.id)) ORDER BY g.account")
         .execute(&mut *tx).await.map_err(db_error)?;
     sqlx::query("WITH remind AS (UPDATE friendship.match SET reminded=true WHERE NOT void AND NOT reminded AND reveal_at<=now()
         AND expires>now() AND expires<=now()+interval '6 hours' RETURNING id)
     INSERT INTO friendship.event(account,kind,ref) SELECT mm.account,'expiry',NULL FROM remind m
     JOIN friendship.available_match a ON a.id=m.id
-    JOIN friendship.match_member mm ON mm.match_id=m.id WHERE mm.decision='pending'
+    JOIN friendship.match_member mm ON mm.match_id=m.id
+    JOIN friendship.registration g ON g.round_id=mm.round_id AND g.account=mm.account
+    WHERE mm.decision='pending' AND NOT g.seen
     AND NOT EXISTS(SELECT FROM friendship.match_member chosen JOIN friendship.available_match c ON c.id=chosen.match_id
         WHERE chosen.round_id=mm.round_id AND chosen.account=mm.account AND chosen.decision='accept')
     GROUP BY mm.account,mm.round_id ORDER BY mm.account")
@@ -445,7 +476,12 @@ async fn compute(db: &PgPool, r: &str, config: Value, reveal: i64, claim: Uuid) 
         .await
         .map_err(db_error)?;
     let rows: Vec<(i64, String, Value, i64)> = sqlx::query_as(
-        "SELECT p.account,p.gender,g.data,g.revision FROM friendship.registration g
+        "SELECT p.account,p.gender,g.data || jsonb_build_object('emptyRounds',
+        (SELECT count(*) FROM friendship.registration prior
+         WHERE prior.account=g.account AND prior.round_id < g.round_id AND prior.round_id>=g.round_id-84
+         AND prior.round_id>coalesce((SELECT max(mm.round_id) FROM friendship.match_member mm
+             WHERE mm.account=g.account AND mm.round_id<g.round_id AND mm.round_id>=g.round_id-84),g.round_id-85)
+         )),g.revision FROM friendship.registration g
       JOIN friendship.people p USING(account) WHERE g.round_id=$1::text::date ORDER BY p.account",
     )
     .bind(r)
