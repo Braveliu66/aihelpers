@@ -2,6 +2,7 @@ import { ProfileAvatar } from './ProfileAvatar'
 import { util } from '@kit.ArkTS'
 import { Session } from './Session'
 import { Account } from './Account'
+import { appLive } from './TeamLive'
 import { stamp, friendError } from './FriendsData'
 import { FriendSocialData, FriendThread, FriendHistory, FriendMessage, FriendResultCard, FriendInvite,
   FriendPlan, FriendBlock, CommonActivity, validFriendPlan } from './FriendSocialData'
@@ -23,6 +24,7 @@ export struct FriendSocial {
   back: () => void = () => {}
   private owner: Account | undefined = undefined
   private timer: number = -1
+  private liveTimer: number = -1
   @State busy: boolean = false
   @State error: string = ''
   @State list: boolean = false
@@ -50,12 +52,18 @@ export struct FriendSocial {
   aboutToAppear(): void {
     this.owner = this.s.account
     this.list = this.initial === 'list'
+    appLive.consume('friendship')
     this.load()
+    this.liveTimer = setInterval(() => {
+      if (!this.foreground || !this.active() || this.busy || this.confirm || this.adding || this.plan) return
+      if ((this.chat || this.cards.length) && appLive.consume('friendship')) this.load()
+    }, 1000)
   }
 
   aboutToDisappear(): void {
     this.owner = undefined
     clearTimeout(this.timer)
+    clearInterval(this.liveTimer)
   }
 
   private active(): boolean {
@@ -159,7 +167,8 @@ export struct FriendSocial {
       } else {
         const cards = await data.cards(this.initial)
         if (!this.active()) return
-        this.index = Math.max(0, cards.findIndex((c: FriendResultCard) => c.selected))
+        const current = action ? -1 : cards.findIndex((c: FriendResultCard) => c.id === card?.id)
+        this.index = current >= 0 ? current : Math.max(0, cards.findIndex((c: FriendResultCard) => c.selected))
         this.cards = cards
         if (cards.length && !cards[0].matched) {
           const deadline = Math.min(...cards.map((c: FriendResultCard) => c.deadline))
@@ -438,7 +447,7 @@ export struct FriendSocial {
       Text('上次发送结果未确认 · ' + this.history.pending.text).socialHint()
       Button('按原编号重试').onClick(() => this.load('send'))
     } else {
-      if (!this.text) {
+      if (!this.text && this.history.messages.length === 0 && row.unread === 0) {
         Text('不知道怎么开口？点选后可以编辑，由你决定是否发送。').socialHint()
         ForEach(row.openers, (tip: string) => {
           Text(tip).fontColor($r('app.color.teal')).padding(12).borderRadius(12)

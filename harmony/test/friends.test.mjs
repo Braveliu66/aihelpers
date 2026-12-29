@@ -170,6 +170,16 @@ test('the two optional prompts skip old answers and stop after completion', asyn
   assert.deepEqual(d.extraQuestions(), [])
 })
 
+test('completing this round’s suggestions does not replace them with other unanswered questions', async () => {
+  const all = items.concat([{ ...items[9], id: 'q11' }]).map((q, i) => ({ ...q, weekly: i === 8 || i === 9 }))
+  const { send } = editor({ 'friendship/questions': { version: 1, items: all } })
+  const d = await loadEditor('answers', round, send, active)
+  assert.equal(d.supportsImportant, false)
+  d.answers = Object.fromEntries(items.map(q => [q.id, 0]))
+  assert.deepEqual(d.extraQuestions(), [])
+  assert.equal(d.firstGap(), 10)
+})
+
 test('unconfirmed activity fails before a write and stale question versions are not used', async () => {
   const { send, calls, data } = editor({ 'friendship/activities': { activities: [{ ...activity, confirmed: false }] } })
   const d = await loadEditor('activities', round, send, active)

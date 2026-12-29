@@ -69,6 +69,13 @@ test('only an explicit view records seen and cards expose two reasons and common
   assert.deepEqual(calls.at(-1).slice(0, 2), ['friendship/matches/' + id + '/seen', 'POST'])
 })
 
+test('null source categories from old rounds do not prevent viewing a card', async () => {
+  const { repo, data } = setup()
+  data['friendship/rounds/' + round + '/candidates'].items = [{ ...card, sourceCategories: null, mySourceCategories: null }]
+  const [c] = await repo.cards(round)
+  assert.deepEqual(c.basis, ['我 · 仅基本条件', '对方 · 仅基本条件'])
+})
+
 test('three editable openers use current public fields, without fetching or sending any message', async () => {
   const { repo, data, calls } = setup()
   const row = data['friendship/conversations'].items[0]

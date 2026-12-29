@@ -144,7 +144,12 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession,
         when(page) {
             "同频交友" -> close()
             "聊天" -> open("我的朋友")
-            "我的同频问卷" -> if (vm != null) progress.save(vm) { open("同频交友") } else close()
+            "我的同频问卷" -> if (vm != null) progress.save(vm) {
+                if (progress.saved && status?.optBoolean("registered") == true) {
+                    vm.notice = "问卷已保存。如需本期生效，请在截止前更新报名。"
+                }
+                open("同频交友")
+            } else close()
             else -> open("同频交友")
         }
     }
@@ -324,7 +329,7 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
             FriendChips(genders,listOf(target)) { draft.choice = it }
             FriendCheck("双方都允许且有人未获推荐时，可由 70 分放宽到最低 50 分",draft.lower) { draft.lower = it }
             if (mode != "friendship") FriendLink("我的活动需求", R.drawable.mint_calendar_days) { open("搭子需求") }
-            val needsAnswers = mode != "partner" && status.has("answeredCount") && status.optInt("answeredCount") < 4
+            val needsAnswers = mode != "partner" && status.optInt("answeredCount",-1) in 0..3
             Button({ if (needsAnswers) open("我的同频问卷") else draft.review = true },
                 Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(), enabled = !vm.busy) {
                 Text(if (needsAnswers) "先答几题再报名" else if (registered) "修改报名" else "参加本周匹配")
@@ -340,7 +345,7 @@ private fun FriendHome(vm: FriendshipViewModel, status: JSONObject, draft: Regis
         val answered = status.optInt("answeredCount",-1)
         FriendLink("我的同频问卷" + if (answered >= 0) " · $answered / 25" else "", R.drawable.mint_heart) { open("我的同频问卷") }
         if (answered in 0..24) FriendHint(if (status.optInt("coreCount") >= 8)
-            "基础问答已完成，本周可再补 ${minOf(2,25-answered)} 题。" else "先试试 8 道基础题，其余自愿补充。")
+            "基础问答已完成，其余题目可以按兴趣补答。" else "先试试 8 道基础题，其余自愿补充。")
         FriendLink("我的朋友 · ${status.optInt("unread")} 条未读", R.drawable.mint_messages_square) { open("我的朋友") }
         listOf("我的交友卡" to R.drawable.mint_circle_user_round,
             "我的同频画像" to R.drawable.mint_sparkles, "搭子需求" to R.drawable.mint_calendar_days,

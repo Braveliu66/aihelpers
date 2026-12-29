@@ -106,6 +106,10 @@ async fn errands_from_offer_to_confirmation_and_simultaneous_claims() {
         .unwrap()
         .to_owned();
     approve(fast.clone()).await;
+    let path = format!("errands?id={fast}");
+    let open = call(&db, &path, None, owner, 200).await;
+    assert_eq!(open["state"], "open");
+    let cancel = json!({"op":"cancel","id":fast,"expectedState":open["state"]});
     let claim = |who: &str| {
         api(db.clone()).oneshot(
             Request::builder()
@@ -127,14 +131,22 @@ async fn errands_from_offer_to_confirmation_and_simultaneous_claims() {
         "{left}, {right}"
     );
     let win = if left == 200 { 1 } else { 2 };
+    // 委托人打开取消弹窗后已有同学接单，旧确认不能取消新状态。
+    call(&db, x, Some(cancel), owner, 409).await;
+    call(&db, x, Some(json!({"op":"cancel","id":fast})), owner, 400).await;
+    let invalid = json!({"op":"cancel","id":fast,"expectedState":"done"});
+    call(&db, x, Some(invalid), owner, 400).await;
+    let claimed = call(&db, &path, None, &people[win].0, 200).await;
+    assert_eq!(claimed["state"], "active");
+    assert_eq!(claimed["myApplication"]["state"], "accepted");
     sqlx::query("UPDATE school_identity SET active=false WHERE account_id=$1")
         .bind(people[win].1)
         .execute(&db)
         .await
         .unwrap();
-    let path = format!("errands?id={fast}");
     call(&db, &path, None, &people[win].0, 403).await;
     let detail = call(&db, &path, None, owner, 200).await;
     assert_eq!(detail["canMessage"], false);
-    call(&db, x, Some(json!({"op":"cancel","id":fast})), owner, 200).await;
+    let cancel = json!({"op":"cancel","id":fast,"expectedState":detail["state"]});
+    call(&db, x, Some(cancel), owner, 200).await;
 }

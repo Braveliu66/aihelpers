@@ -144,7 +144,7 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
         LocalFriendMessages(messages)
         val draft = pending
         if (draft == null) {
-            if (text.isEmpty()) {
+            if (text.isEmpty() && messages.isEmpty() && c.optInt("unread") == 0) {
                 FriendHint("不知道怎么开口？点选后可以编辑，由你决定是否发送。")
                 friendOpeners(c).forEach { suggestion ->
                     FriendLink(suggestion) { text = suggestion; fromOpener = true }

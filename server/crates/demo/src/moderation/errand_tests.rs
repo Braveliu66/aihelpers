@@ -144,6 +144,7 @@ async fn errands_are_pre_reviewed_private_and_compatible_with_older_devices() {
         .iter()
         .find(|r| r["id"] == json!(report_id))
         .unwrap();
+    assert!(report["title"].as_str().unwrap().contains("ErrandBook"));
     assert_eq!(report["post"]["version"], json!(version));
     assert!(report.get("account").is_none());
     let resolve =

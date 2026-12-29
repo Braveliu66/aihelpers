@@ -34,8 +34,8 @@ export struct FriendsEditor {
 
   aboutToAppear(): void {
     if (this.draft.action === 'answers') {
-      this.index = this.draft.firstGap()
-      this.extras = this.draft.extraQuestions()
+      if (this.draft.supportsImportant) this.extras = this.draft.extraQuestions()
+      this.index = this.extras[0] ?? this.draft.firstGap()
     }
   }
 
@@ -188,11 +188,16 @@ export struct FriendsEditor {
 
   @Builder
   questionnaire() {
-    Text('已答 ' + this.draft.count(this.total()) + ' / ' + this.total()).fontSize(19).fontWeight(FontWeight.Bold)
-      .fontColor($r('app.color.teal'))
-    Progress({ value: this.draft.count(this.total()), total: this.total(), type: ProgressType.Linear })
-      .width('100%').color($r('app.color.teal'))
-    Text('交朋友、综合需至少答 4 题，覆盖 2 个维度。只找搭子可跳过。答案和标记仅自己可见，每组结束或退出时自动保存。').friendNote()
+    if (this.draft.supportsImportant) {
+      Text('已答 ' + this.draft.count(this.total()) + ' / ' + this.total()).fontSize(19).fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.teal'))
+      Progress({ value: this.draft.count(this.total()), total: this.total(), type: ProgressType.Linear })
+        .width('100%').color($r('app.color.teal'))
+    } else {
+      Text('已答 ' + this.draft.count(this.draft.questions.items.length) + ' 题').friendNote()
+    }
+    Text('交朋友、综合需至少答 4 题，覆盖 2 个维度。只找搭子可跳过。' +
+      (this.draft.supportsImportant ? '答案和标记' : '答案') + '仅自己可见，每组结束或退出时自动保存。').friendNote()
     if (this.milestone || this.index >= this.draft.questions.items.length) {
       Text(this.draft.firstGap() === this.draft.questions.items.length ? '全部答完了' :
         this.milestone ? '基础问答已完成' : this.extras.length ? '本周补充到这里就好' : '已走完问卷，还可以补答').friendNote()

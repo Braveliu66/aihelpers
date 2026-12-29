@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
-private class ErrandChoice(val op: String, val label: String, val prompt: String, val target: String? = null)
+private class ErrandChoice(val op: String, val label: String, val prompt: String, val target: String? = null, val expectedState: String? = null)
 
 @Composable
 internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
@@ -27,8 +27,9 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
     }
     val actions = errandActions(job, now)
     val canMessage = "message" in actions
-    LaunchedEffect(canMessage, choice) {
-        if (canMessage && choice == null) {
+    val recheck = canMessage || "accept" in actions || choice != null
+    LaunchedEffect(recheck) {
+        if (recheck) {
             while (true) {
                 delay(15_000)
                 if (h.detail != null && !h.busy && !h.sending) h.load(silent = true)
@@ -63,6 +64,10 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
                     choice = ErrandChoice("withdraw", "撤回申请", "撤回后，委托人将无法选择本次申请。", applied.getString("id"))
                 }, width) { Text("撤回申请") }
                 if (canMessage) {
+                    if (job.optBoolean("mine")) {
+                        job.rows("applications").firstOrNull { it.str("state") == "accepted" }
+                            ?.str("note")?.takeIf { it.isNotBlank() }?.let { TeamSmall("接单留言 · $it") }
+                    }
                     val size = job.rows("messages").size
                     Button({ h.chat = true }, width) { Text(if (size > 0) "站内沟通 · $size 条消息" else "站内沟通") }
                     if ("submit" in actions) OutlinedButton({
@@ -76,7 +81,7 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
                     TeamSmall("对方的教务身份已失效，无法继续沟通或确认完成。")
                 }
                 if ("cancel" in actions) TextButton({
-                    choice = ErrandChoice("cancel", "取消委托", "取消后不能继续接单或沟通，请先处理已约定的事项。")
+                    choice = ErrandChoice("cancel", "取消委托", "取消后不能继续接单或沟通，请先处理已约定的事项。", expectedState = job.str("state"))
                 }) { Text("取消委托") }
                 if (!job.optBoolean("mine")) TextButton({
                     choice = ErrandChoice("report", "举报委托", "请提供具体原因供管理员核查，避免填写私人信息。")
@@ -103,6 +108,17 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
         }
     }
     choice?.let { action ->
+        val valid = when (action.op) {
+            "accept", "decline" -> action.op in actions && applicants.any { it.str("id") == action.target }
+            "withdraw" -> "withdraw" in actions && applied?.str("id") == action.target
+            "cancel" -> "cancel" in actions && action.expectedState == job.str("state")
+            "report" -> !job.optBoolean("mine")
+            else -> action.op in actions
+        }
+        if (!valid) {
+            SideEffect { choice = null }
+            return@let
+        }
         val limit = when (action.op) { "apply" -> 120; "report" -> 150; else -> 0 }
         var input by remember(action) { mutableStateOf("") }
         AlertDialog(onDismissRequest = { if (!h.sending) choice = null }, title = { Text(action.label) }, text = {
@@ -117,10 +133,10 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
             TextButton({
                 val request = JSONObject().put("op", action.op)
                 action.target?.let { request.put("target", it) }
+                action.expectedState?.let { request.put("expectedState", it) }
                 if (limit > 0) request.put(if (action.op == "apply") "note" else "reason", input.trim())
                 h.send(request) { choice = null }
-            }, enabled = !h.sending && !h.busy && (action.op != "report" || input.isNotBlank()) &&
-                (action.op == "report" || action.op in actions)) { Text(action.label) }
+            }, enabled = !h.sending && !h.busy && (action.op != "report" || input.isNotBlank())) { Text(action.label) }
         }, dismissButton = { TextButton({ choice = null }, enabled = !h.sending) { Text("返回") } })
     }
 }

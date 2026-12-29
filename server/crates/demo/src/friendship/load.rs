@@ -169,9 +169,14 @@ async fn weekly() {
     assert_eq!(max_cards, 3);
     // 只有实际获得卡片的人收到揭晓通知。
     assert_eq!(notified, unique);
-    let max_answers:i64=sqlx::query_scalar("SELECT max((result->>'commonCount')::bigint)
-        FROM friendship.match WHERE round_id=current_date-1").fetch_one(&db).await.unwrap();
-    assert_eq!(max_answers,25);
+    let max_answers: i64 = sqlx::query_scalar(
+        "SELECT max((result->>'commonCount')::bigint)
+        FROM friendship.match WHERE round_id=current_date-1",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(max_answers, 25);
     let (standard,relaxed,invalid):(i64,i64,i64)=sqlx::query_as("WITH classified AS (
         SELECT mm.account,(m.result->>'relaxed')::boolean AS relaxed,
         least((m.result#>>'{scores,friendship}')::int,(m.result#>>'{scores,partner}')::int) AS score

@@ -108,8 +108,10 @@ export struct Friends {
       if (!active() || this.generation !== generation) return
       draft.dirty = false
       this.saving = false
-      this.result.answered = draft.count(draft.questions.items.length)
-      this.result.core = draft.count(draft.coreSize())
+      if (this.result.answered >= 0 && draft.supportsImportant) {
+        this.result.answered = draft.count(draft.questions.items.length)
+        this.result.core = draft.count(draft.coreSize())
+      }
       if (destination === 'register') this.edit('register')
       if (destination === 'home') {
         this.draft = undefined
@@ -344,7 +346,7 @@ export struct Friends {
           .width('100%').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
           .onClick(() => this.edit('answers'))
         if (this.result.answered >= 0 && this.result.answered < 25) {
-          Text(this.result.core >= 8 ? '基础问答已完成，本周可再补 ' + Math.min(2, 25 - this.result.answered) + ' 题。' :
+          Text(this.result.core >= 8 ? '基础问答已完成，其余题目可以按兴趣补答。' :
             '先试试 8 道基础题，其余自愿补充。').friendCaption()
         }
         Button('好友与交友消息').width('100%').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))

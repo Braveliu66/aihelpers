@@ -222,8 +222,8 @@ function identity(peer: Peer): string {
   return peer.nickname + ' · ' + genders[peer.gender] + ' · 教务已认证'
 }
 
-function basis(keys: string[] = []): string {
-  return keys.filter((key: string) => Object.keys(sources).includes(key)).map((key: string) => sources[key]).join('、') || '仅基本条件'
+function basis(keys?: string[]): string {
+  return (keys ?? []).filter((key: string) => Object.keys(sources).includes(key)).map((key: string) => sources[key]).join('、') || '仅基本条件'
 }
 
 function resultCard(row: ResultCard, now: number, started: number): FriendResultCard {

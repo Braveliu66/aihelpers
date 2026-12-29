@@ -65,6 +65,18 @@ test('shared live connection coalesces only known topics and resets on identity 
   assert.equal(live.consume('tasks'),false)
   assert.equal(live.consume('inbox'),false)
 })
+test('friendship views refresh independently of inbox consumption and coalesce duplicate signals',()=>{
+  const {live,c}=fixture()
+  c.headersReceive({'content-type':'text/event-stream'})
+  c.send('data: ready\n\n')
+  assert.ok(live.consume('friendship'))
+  c.send('data: friendship\n\ndata: friendship\n\n')
+  assert.ok(live.consume('inbox'))
+  assert.ok(live.consume('friendship'))
+  assert.equal(live.consume('friendship'),false)
+  c.send('data: notices\n\n')
+  assert.equal(live.consume('friendship'),false)
+})
 test('denied or broken streams cannot spin or authorize a refresh after stop',async()=>{
   for (const code of [401,403,404,429,503]) {
     const {live,c,clients}=fixture()

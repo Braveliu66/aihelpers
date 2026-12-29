@@ -48,11 +48,13 @@ pub(super) async fn status(State(s): State<Market>, h: HeaderMap) -> Reply {
     'serverTime',floor(extract(epoch FROM now())*1000)::bigint,'roundId',r.id::text,
     'cutoffAt',(extract(epoch FROM r.cutoff)*1000)::bigint,'revealAt',(extract(epoch FROM r.reveal_at)*1000)::bigint,
     'registered',g.account IS NOT NULL,'registration',CASE WHEN i.account IS NOT NULL AND NOT coalesce(p.suspended,false) THEN g.data->'request' END,
-    'lastPreferences',last.preferences,'answeredCount',coalesce(stats.total,0),'coreCount',coalesce(stats.core,0),
+    'lastPreferences',last.preferences,
     'resultRoundId',last.id::text,'resultState',CASE WHEN last.id IS NULL THEN 'none'
         WHEN last.state<>'revealed' OR last.reveal_at>now() THEN 'computing' END,
     'unread',CASE WHEN EXISTS(SELECT FROM friendship.delivery d WHERE d.recipient=$1
         AND NOT d.seen AND d.status IN ('waiting','purge','done')) THEN NULL ELSE 0 END)
+    || CASE WHEN r.config ? 'questionVersion' THEN jsonb_build_object(
+        'answeredCount',stats.total,'coreCount',stats.core) ELSE '{}'::jsonb END
     FROM friendship.round r LEFT JOIN LATERAL (SELECT account,gender,grade,college
         FROM friendship.identity WHERE account=$1 LIMIT 1) i ON true
     LEFT JOIN friendship.registration g ON g.account=$1 AND g.round_id=r.id
@@ -331,10 +333,11 @@ fn public_card(row: Value) -> Value {
     }
     let first = row["first"] == true;
     let m = &row["result"];
+    let sources = |key: &str| m[key].as_array().cloned().unwrap_or_default();
     json!({"matchId":row["matchId"],"resultMode":m["resultMode"],"scores":m["scores"],"commonCount":m["commonCount"],"relaxed":m["relaxed"]==true,"reasons":m["reasons"],
        "peer":card,"commonActivities":m["commonActivities"],"weeklyQuestion":row["weeklyQuestion"],
        "decision":row["decision"],"decisionUntil":row["decisionUntil"],"state":row["state"],
-       "sourceCategories":m[if first{"sourceB"}else{"sourceA"}],"mySourceCategories":m[if first{"sourceA"}else{"sourceB"}]})
+       "sourceCategories":sources(if first{"sourceB"}else{"sourceA"}),"mySourceCategories":sources(if first{"sourceA"}else{"sourceB"})})
 }
 
 pub(super) async fn seen(State(s): State<Market>, h: HeaderMap, Path(mid): Path<Uuid>) -> Reply {

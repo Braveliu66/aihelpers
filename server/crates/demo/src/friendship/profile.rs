@@ -102,12 +102,30 @@ pub(super) async fn review(
 }
 // 撤销资料时，已发卡也不得继续展示旧快照。
 pub(super) async fn redact(tx: &mut Tx<'_>, id: i64, keys: &[&str]) -> Api<()> {
-    sqlx::query("UPDATE friendship.registration SET card=card-$2::text[] WHERE account=$1")
-        .bind(id)
-        .bind(keys)
-        .execute(&mut **tx)
-        .await
-        .map_err(db_error)?;
+    // 提交匹配前会再次比较 revision。撤回后仅保留用于计算的私密兴趣。
+    sqlx::query(
+        "WITH changed AS (
+        UPDATE friendship.registration SET card=card-$2::text[],
+        revision=revision+CASE WHEN 'interests'=ANY($2::text[]) AND
+            data#>>'{profile,showInterests}'='true' THEN 1 ELSE 0 END,
+        data=CASE WHEN 'interests'=ANY($2::text[]) THEN
+            jsonb_set(data,'{profile,showInterests}','false') ELSE data END
+        WHERE account=$1 AND (card ?| $2::text[] OR
+            ('interests'=ANY($2::text[]) AND data#>>'{profile,showInterests}'='true'))
+        RETURNING round_id)
+        INSERT INTO friendship.event(account,kind)
+        SELECT DISTINCT CASE WHEN m.a=$1 THEN m.b ELSE m.a END,'profile'
+        FROM changed c JOIN friendship.available_match m ON m.round_id=c.round_id
+        JOIN friendship.round r ON r.id=m.round_id AND r.state='revealed'
+        WHERE $1 IN(m.a,m.b) AND m.reveal_at<=now()
+        AND (m.expires>now() OR EXISTS(SELECT FROM friendship.active_thread t WHERE t.id=m.id))
+        ORDER BY 1",
+    )
+    .bind(id)
+    .bind(keys)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
     if keys.contains(&"interests") {
         sqlx::query(
             "UPDATE friendship.match SET result=jsonb_set(result,'{reasons}',
@@ -203,9 +221,11 @@ pub(super) async fn answers(State(s): State<Market>, h: HeaderMap) -> Reply {
         "SELECT friendship.saved_answers(a,$2), a.important FROM friendship.answer a WHERE account=$1")
         .bind(id).bind(&c).fetch_optional(&s.db).await.map_err(db_error)?;
     let (answers, important) = row.unwrap_or_else(|| (json!({}), json!([])));
-    Ok(Json(
-        json!({"version": c["version"], "answers": answers, "important": important}),
-    ))
+    let mut response = json!({"version": c["version"], "answers": answers});
+    if c.get("questionVersion").is_some() {
+        response["important"] = important;
+    }
+    Ok(Json(response))
 }
 
 pub(super) async fn save_answers(
@@ -231,7 +251,8 @@ pub(super) async fn save_answers(
     }
     if let Some(stars) = v.get("important") {
         let list = stars.as_array().ok_or(INVALID)?;
-        if list.len() > 2
+        if (!list.is_empty() && c.get("questionVersion").is_none())
+            || list.len() > 2
             || (list.len() == 2 && list[0] == list[1])
             || list
                 .iter()

@@ -229,7 +229,10 @@ enum Action {
     Decline {
         target: Uuid,
     },
-    Cancel {},
+    Cancel {
+        #[serde(rename = "expectedState")]
+        expected_state: String,
+    },
     Submit {},
     Complete {},
     Message {
@@ -380,7 +383,21 @@ async fn change(
             }
             "active"
         }
-        Action::Cancel {} if rights.can_cancel() => "cancelled",
+        Action::Cancel { expected_state } => {
+            if !matches!(
+                expected_state.as_str(),
+                "pending" | "open" | "active" | "submitted"
+            ) {
+                return Err(BAD);
+            }
+            if !j.mine && !j.helper {
+                return Err(DENIED);
+            }
+            if j.state != expected_state || !rights.can_cancel() {
+                return Err(STALE);
+            }
+            "cancelled"
+        }
         Action::Submit {} if j.helper && rights.both_valid && j.state == "active" => "submitted",
         Action::Complete {} if j.mine && rights.both_valid && j.state == "submitted" => "done",
         Action::Message { body, nonce } if rights.can_message() => {
@@ -399,7 +416,7 @@ async fn change(
             .map_err(fail)?;
             return Ok(());
         }
-        Action::Cancel {} | Action::Message { .. } if j.mine || j.helper => return Err(STALE),
+        Action::Message { .. } if j.mine || j.helper => return Err(STALE),
         Action::Submit {} if j.helper => return Err(STALE),
         Action::Complete {} if j.mine => return Err(STALE),
         _ => return Err(DENIED),

@@ -101,6 +101,22 @@ async fn shortlist_switch_and_lock() {
         .await
         .unwrap();
     }
+    // 旧答案按题号和语义继承。仅修改普通设置不使问卷失效。
+    let inherited: Value = sqlx::query_scalar(
+        "WITH old AS (INSERT INTO friendship.answer(account,version,answers)
+         VALUES($1,1,$2) RETURNING *)
+         SELECT friendship.saved_answers(old::friendship.answer,config||jsonb_build_object('version',999))
+         FROM old,friendship.settings")
+        .bind(a).bind(json!({"q1":1,"q8":2})).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(inherited, json!({"q1":1}));
+    // 公开兴趣撤回会使计算中的快照失效，且不会再次生成公开理由。
+    sqlx::query("UPDATE friendship.registration SET data=data||$2,card=$3 WHERE account=$1")
+        .bind(a)
+        .bind(json!({"profile":{"interests":["摄影"],"showInterests":true}}))
+        .bind(json!({"interests":["摄影"]}))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let mut paths = Vec::new();
     for (peer, score) in [(b, 82), (c, 96), (d, 74)] {
         let mid: Uuid = sqlx::query_scalar(
@@ -109,7 +125,7 @@ async fn shortlist_switch_and_lock() {
         )
         .bind(a)
         .bind(peer)
-        .bind(json!({"resultMode":"friendship","scores":{"friendship":score}}))
+        .bind(json!({"resultMode":"friendship","scores":{"friendship":score},"reasons":["你们有共同公开的兴趣"]}))
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -125,11 +141,20 @@ async fn shortlist_switch_and_lock() {
         .unwrap();
         paths.push(format!("matches/{mid}/decision"));
     }
+    profile::redact(&mut tx, a, &["interests"]).await.unwrap();
+    let hidden: bool = sqlx::query_scalar(
+        "SELECT revision=2 AND NOT card ? 'interests' AND data#>>'{profile,showInterests}'='false'
+        AND NOT EXISTS (SELECT FROM friendship.match WHERE a=$1 AND result->'reasons' ? '你们有共同公开的兴趣')
+        AND EXISTS (SELECT FROM friendship.event WHERE account=$2 AND kind='profile' AND ref IS NULL)
+        FROM friendship.registration WHERE account=$1")
+        .bind(a).bind(b).fetch_one(&mut *tx).await.unwrap();
+    assert!(hidden);
     tx.commit().await.unwrap();
     let list = "rounds/1971-01-01/candidates";
     let before = request(&db, &ta, "GET", list, Value::Null, 200).await;
     assert_eq!(before["items"].as_array().unwrap().len(), 3);
     assert_eq!(before["items"][0]["scores"]["friendship"], 96);
+    assert_eq!(before["items"][0]["sourceCategories"], json!([]));
     assert_eq!(
         request(&db, &ta, "GET", "history", Value::Null, 200).await["items"]
             .as_array()

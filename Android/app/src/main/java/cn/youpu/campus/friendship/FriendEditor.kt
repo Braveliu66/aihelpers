@@ -111,6 +111,8 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
 
 internal class FriendProgress {
     var pending by mutableStateOf<JSONObject?>(null)
+    var saved = false
+        private set
 
     fun save(vm: FriendshipViewModel, next: () -> Unit = {}) {
         if (vm.busy) return
@@ -118,6 +120,7 @@ internal class FriendProgress {
         vm.execute {
             vm.repo.request("answers","PUT",snapshot)
             pending = null
+            saved = true
             next()
             vm.refresh()
         }
@@ -130,10 +133,11 @@ private fun QuestionEditor(vm: FriendshipViewModel, initial: JSONObject, questio
     val items = remember { questions.rows("items") }
     if (items.isEmpty()) { FriendHint("暂时没有题目，请稍后刷新。"); return }
     val core = items.count { it.optBoolean("core") }.takeIf { it > 0 } ?: minOf(items.size,8)
+    val supportsImportant = initial.optJSONArray("important") != null
     var answers by remember { mutableStateOf(initial.obj("answers")) }
     var marked by remember { mutableStateOf(friendPriorities(answers,initial.strings("important"))) }
-    var index by remember { mutableIntStateOf(firstFriendGap(items,answers)) }
-    var extras by remember { mutableStateOf(friendExtraQuestions(items,answers,core)) }
+    var extras by remember { mutableStateOf(if (supportsImportant) friendExtraQuestions(items,answers,core) else emptyList()) }
+    var index by remember { mutableIntStateOf(extras.firstOrNull() ?: firstFriendGap(items,answers)) }
     var milestone by remember { mutableStateOf(false) }
     val count = items.take(core).count { !answers.isNull(it.getString("id")) }
     val total = if (index < core || milestone) core else items.size
@@ -146,13 +150,14 @@ private fun QuestionEditor(vm: FriendshipViewModel, initial: JSONObject, questio
     }
     fun changed() {
         progress.pending = friendJson("version" to questions.getInt("version"),"answers" to answers).apply {
-            if (initial.has("important")) put("important",JSONArray(friendPriorities(answers,marked)))
+            if (supportsImportant) put("important",JSONArray(friendPriorities(answers,marked)))
         }
     }
     FriendPanel(accent = true) {
-        FriendTitle("已答 $answered / $total", R.drawable.mint_list_checks)
-        LinearProgressIndicator(progress = { answered.toFloat() / total }, modifier = Modifier.fillMaxWidth())
-        FriendHint("交朋友、综合需至少答 4 题，覆盖 2 个维度。只找搭子可以跳过问卷。答案和标记仅自己可见。")
+        FriendTitle(if (supportsImportant) "已答 $answered / $total" else "已答 ${answers.length()} 题", R.drawable.mint_list_checks)
+        if (supportsImportant) LinearProgressIndicator(progress = { answered.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+        FriendHint("交朋友、综合需至少答 4 题，覆盖 2 个维度。只找搭子可以跳过问卷。" +
+            if (supportsImportant) "答案和标记仅自己可见。" else "答案仅自己可见。")
         FriendHint(when {
             vm.busy -> "正在保存…"
             progress.pending == null -> "进度已同步"
@@ -195,7 +200,7 @@ private fun QuestionEditor(vm: FriendshipViewModel, initial: JSONObject, questio
             val group = if (index < core) "认识一下 · 第 ${index / 4 + 1} 组" else item.field("group","自愿补充")
             FriendHint(if (index in extras) "本周补充 · ${extras.indexOf(index)+1} / ${extras.size}" else "$group · 第 ${index + 1} 题")
             FriendTitle(item.field("text"))
-            if (initial.has("important")) {
+            if (supportsImportant) {
                 TextButton({
                     marked = marked.toggleItem(id)
                     if (!answers.isNull(id)) changed()

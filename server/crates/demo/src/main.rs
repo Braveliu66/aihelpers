@@ -5,13 +5,13 @@ mod tasks;
 mod browse;
 mod campus;
 mod daily;
+mod errands;
 mod events;
 mod experience;
 mod feedback;
 #[cfg(test)]
 mod feedback_tests;
 mod teams;
-mod errands;
 mod friendship;
 mod library;
 mod library_web;
@@ -240,12 +240,23 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
     }
     // 手机审核队列基于原举报视图，先建立来源表，再扩展支持的类别。
     for (relation, script) in [
-        ("management.report_queue", include_str!("../../../migrations/047_mobile_reports.sql")),
-        ("errands.job", include_str!("../../../migrations/049_errands.sql")),
-        ("management.mobile_review_queue", include_str!("../../../migrations/050_errand_review.sql")),
+        (
+            "management.report_queue",
+            include_str!("../../../migrations/047_mobile_reports.sql"),
+        ),
+        (
+            "errands.job",
+            include_str!("../../../migrations/049_errands.sql"),
+        ),
+        (
+            "management.mobile_review_queue",
+            include_str!("../../../migrations/050_errand_review.sql"),
+        ),
     ] {
         if sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NULL")
-            .bind(relation).fetch_one(&mut *tx).await?
+            .bind(relation)
+            .fetch_one(&mut *tx)
+            .await?
         {
             sqlx::raw_sql(script).execute(&mut *tx).await?;
         }

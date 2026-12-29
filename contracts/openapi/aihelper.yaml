@@ -2343,9 +2343,16 @@ components:
             target: {type: string, format: uuid, description: 该任务的申请编号}
         - type: object
           additionalProperties: false
+          required: [op, id, expectedState]
+          properties:
+            op: {type: string, enum: [cancel]}
+            id: {type: string, format: uuid}
+            expectedState: {type: string, enum: [pending, open, active, submitted], description: 打开取消确认时看到的任务状态。锁定后状态不符返回 409，刷新后重新确认。}
+        - type: object
+          additionalProperties: false
           required: [op, id]
           properties:
-            op: {type: string, enum: [cancel, submit, complete]}
+            op: {type: string, enum: [submit, complete]}
             id: {type: string, format: uuid}
         - type: object
           additionalProperties: false
@@ -2670,7 +2677,7 @@ components:
         answers: {type: object, additionalProperties: {type: integer, minimum: 0, maximum: 2}}
         important:
           type: array
-          description: 仅本人可见的已答题 ID。传空数组清除，省略保留仍然有效的标记。
+          description: 仅本人可见的已答题 ID。传空数组清除，省略保留仍然有效的标记。旧轮次不返回该字段，也不接受非空标记。
           maxItems: 2
           uniqueItems: true
           items: {type: string}
