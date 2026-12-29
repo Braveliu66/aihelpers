@@ -1,4 +1,4 @@
-// The gateway keeps upstream bearer tokens in process memory and never proxies arbitrary hosts.
+// Only the fixed student upstream is reachable from this gateway.
 import http from 'node:http'
 import https from 'node:https'
 import { randomBytes, createHash } from 'node:crypto'
@@ -24,6 +24,18 @@ const agent = new https.Agent({ ca: readFileSync(cert), keepAlive: true, maxSock
 // Long-lived event streams must not occupy the request pool.
 const streamAgent = new https.Agent({ ca: readFileSync(cert) })
 const sessions = new Map()
+const persistent = hosted ? await import('./sessions.mjs') : null
+const store = persistent?.openSessions('/home/node/sessions.sqlite')
+function forget(id) {
+  sessions.delete(id)
+  store?.remove(id)
+}
+async function rotate(refreshToken) {
+  const result = await remote('/auth/refresh', 'POST', null, Buffer.from(JSON.stringify({ refreshToken })))
+  if (result.code === 401) return null
+  if (result.code !== 200) throw Error('Refresh temporarily unavailable')
+  return JSON.parse(result.body)
+}
 let observeDir = hosted || test ? undefined : process.env.STUDENT_OBSERVE_DIR
 const newId = () => randomBytes(32).toString('hex')
 const accountKey = (name) =>
@@ -107,11 +119,15 @@ function remote(path, method, token, body, tag) {
   })
 }
 function revoke(id, s) {
-  sessions.delete(id)
+  forget(id)
   return remote('/auth/logout', 'POST', s.token).catch(() => null)
 }
 setInterval(() => {
-  for (const [id, s] of sessions) if (s.until < Date.now()) void revoke(id, s)
+  store?.sweep()
+  for (const [id, s] of sessions) {
+    if (s.until <= Date.now()) void revoke(id, s)
+    else if (s.lastSeen && s.lastSeen + 3600_000 < Date.now() && !s.renewing) sessions.delete(id)
+  }
 }, 60000).unref()
 
 async function proxy(req, res) {
@@ -141,11 +157,14 @@ async function proxy(req, res) {
     return res.writeHead(404).end()
   const reply = (code, obj) =>
     res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(obj))
+  const cookie = req.headers.cookie
+  const browser = persistent?.cookieId(cookie)
   if (route === '/health' && method === 'GET') {
     const health = await remote('/health', 'GET')
     return reply(health.code === 404 ? 521 : health.code, {
       ok: health.code === 200 && JSON.parse(health.body).ok === true,
       isolated: test,
+      ...(browser && store.read(cookie, browser) ? { resumeKey: browser } : {}),
       ...(observeDir ? { observeOnce: true } : {}),
     })
   }
@@ -160,13 +179,30 @@ async function proxy(req, res) {
   )
     return reply(403, {})
   const id = req.headers['x-web-session']
-  const active = sessions.get(id)
-  if (active && active.until < Date.now()) {
-    void revoke(id, active)
+  const exchange = route === '/auth/school-session'
+  const needsSession = !start && (!login || exchange)
+  let active = needsSession ? sessions.get(id) : undefined
+  if (hosted && needsSession && !active?.ticket) {
+    // An old tab must never send its changes using a different browser login.
+    if (!browser || browser !== id) return reply(401, {})
+    if (!active) {
+      active = store.read(cookie, id)
+      if (active) sessions.set(id, active)
+    }
+    if (active) active.lastSeen = Date.now()
+  }
+  function expired() {
+    if (id) forget(id)
+    if (browser && browser === id) res.setHeader('Set-Cookie', persistent.clearCookie)
     return reply(401, {})
   }
-  const exchange = route === '/auth/school-session'
-  if (!start && (!login || exchange) && !active) return reply(401, {})
+  if (needsSession && (!active || active.until <= Date.now())) {
+    if (active) void revoke(id, active)
+    return expired()
+  }
+  if (active?.refreshToken && route !== '/auth/logout') {
+    if (!await store.renew(cookie, id, active, rotate)) return expired()
+  }
   if (
     active?.ticket &&
     !['/school/login', '/school/login/verify', '/auth/school-session', '/auth/logout'].includes(route)
@@ -193,7 +229,7 @@ async function proxy(req, res) {
   }
   // Local-only resume requires an unexpired gateway session with a previous successful /me.
   if (route === '/me/local' && method === 'GET') {
-    if (!active.account) return reply(403, {})
+    if (hosted || !active.account) return reply(403, {})
     return reply(200, { account: active.account, username: '同学', localOnly: true })
   }
   if (route.split('/')[1] === 'live') {
@@ -220,6 +256,8 @@ async function proxy(req, res) {
     return
   }
   if (route === '/auth/logout') {
+    // Clear this browser login even if upstream logout is unavailable.
+    if (browser && browser === id) res.setHeader('Set-Cookie', persistent.clearCookie)
     const response = await revoke(id, active)
     return reply(response?.code === 200 ? 200 : 502, {})
   }
@@ -244,15 +282,24 @@ async function proxy(req, res) {
   }
   const result = await remote(path, method, active?.token, payload, req.headers['if-none-match'])
   const { code, body, headers } = result
-  if (code === 401 && active) sessions.delete(id)
+  if (code === 401 && active) return expired()
   if (code >= 400) return reply(code, {})
   if (headers['x-youpu-time']) res.setHeader('X-Youpu-Time', headers['x-youpu-time'])
   if (code === 304) return res.writeHead(304, { etag: headers.etag }).end()
   if (code < 200 || code >= 300) return reply(502, {})
   if (login || start) {
-    const { token, username, schoolLogin } = JSON.parse(body)
+    const authData = JSON.parse(body)
+    const { token, username, schoolLogin } = authData
     if (!token || (!start && !username)) return reply(502, {})
     if (exchange) sessions.delete(id)
+    if (hosted && !start) {
+      const { key, cookie, session } = store.create(authData)
+      if (browser) forget(browser)
+      if (exchange && schoolLogin) session.progressToken = active.token
+      sessions.set(key, { ...session, lastSeen: Date.now() })
+      res.setHeader('Set-Cookie', cookie)
+      return reply(200, { key })
+    }
     const key = newId()
     sessions.set(key, {
       token,
