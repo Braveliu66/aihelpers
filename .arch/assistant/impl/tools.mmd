@@ -1,12 +1,16 @@
 ---
-title: Android 校园工具 · 读取与外发分开授权
+title: Android 与鸿蒙校园工具 · 读取与外发分开授权
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/CampusToolRegistry.kt
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/CampusToolRegistry.kt harmony/entry/src/main/ets/ModelTools.ets
+%% @test harmony/test/modelTools.test.mjs | a provider proposal cannot read or resubmit on its own and round four has no tools | 鸿蒙模型建议不能自动读取和发送资料
 %% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | refusingPreloadedFactsStopsBeforeRequest | 拒绝预取结果时模型请求为零
 %% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | reviewFreshDataBeforeAnyToolResultIsSent | 新取资料在传给模型前接受复核
 %% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | refusalAndProviderFailureNeverResubmitSensitiveData | 拒绝或调用失败后不重发敏感资料
 flowchart TD
     A["限定本题资料和模型"] --> Preload{"本机已识别并需要预取？"}
+    A -->|鸿蒙手选类别| Manual{"本机查询或模型建议条件？"}
+    Manual -->|确认查询| C
+    Manual -->|先确认发送问题和工具说明| B
     Preload -->|是| C["核对查询条件、身份与所需类别授权"]
     Preload -->|否| B["请求选定模型"]
     B -->|工具补查或兼容回退| C

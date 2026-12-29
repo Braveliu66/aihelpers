@@ -71,7 +71,24 @@ export function reminder(type:string,id:string,title:string,body:string,time:num
     read:false,receipt:false,favorite:false,local:true,target:target,important:type === 'exam'}
 }
 
-export function checkAlarms(book:InboxBook,alarms:Alarm[],now:number,digest:KeyOf):void {
+// 系统只接收提醒时间，同一分钟的多条消息共用一次提示。
+export function alarmTimes(alarms:Alarm[],p:InboxPrefs,now:number,expires:number,focusUntil:number):number[] {
+  const times = new Set<number>()
+  const busy = alarms.filter((item:Alarm) => item.end > item.at)
+  for (const a of alarms) {
+    if (!p.enabled.includes(a.type)) continue
+    for (const lead of a.leads) {
+      const due = a.at-lead*60000
+      if (!Number.isSafeInteger(due) || due <= now || due >= expires) continue
+      const occupied = p.inClass && busy.some((item:Alarm) => due >= item.at && due < item.end)
+      if (!isMuted(p,due,occupied,due < focusUntil,a.type === 'exam')) times.add(due)
+    }
+  }
+  return Array.from(times).sort((a:number,b:number) => a-b)
+}
+
+export function checkAlarms(book:InboxBook,alarms:Alarm[],now:number,digest:KeyOf,scheduled:number[]=[]):Set<string> {
+  const delegated = new Set<string>()
   const known = new Set(book.known)
   const posted = new Set(book.posted)
   const active: string[] = []
@@ -88,9 +105,14 @@ export function checkAlarms(book:InboxBook,alarms:Alarm[],now:number,digest:KeyO
         '「'+a.title+'」请预留完成时间，原计划未调整。',now,digest))
     }
     const last = known.has(key) ? book.previous : now
-    const crossed = a.leads.filter((lead:number) => a.at-lead*60000 > last && a.at-lead*60000 <= now && (now < a.at || lead === 0))
+    const crossed = a.leads.filter((lead:number) => {
+      const due = a.at-lead*60000
+      return due > last && due <= now && (now < a.at || lead === 0 || scheduled.includes(due))
+    })
     if (crossed.length) {
-      const id = 'due:'+key+':'+Math.min(...crossed)
+      const lead = Math.min(...crossed)
+      const id = 'due:'+key+':'+lead
+      if (scheduled.includes(a.at-lead*60000)) delegated.add(id)
       if (!posted.has(id)) {
         const title = a.type === 'exam' ? '考试提醒' : a.type === 'course' ? '即将上课' :
           now >= a.at ? '待办已到截止时间' : '待办即将截止'
@@ -111,6 +133,7 @@ export function checkAlarms(book:InboxBook,alarms:Alarm[],now:number,digest:KeyO
   book.previous = now
   book.known = active
   book.posted = nextPosted
+  return delegated
 }
 
 export function actLocal(book:InboxBook,keys:string[],action:string):void {

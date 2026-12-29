@@ -15,16 +15,18 @@ async fn events_require_admin_session_and_same_origin() {
     });
     let path = || Path("events".to_owned());
     let mut headers = HeaderMap::new();
-    assert!(matches!(
-        crate::read(
-            State(s.clone()),
-            headers.clone(),
-            path(),
-            Query(Filter::default())
-        )
-        .await,
-        Err(Error(Code::UNAUTHORIZED, _))
-    ));
+    for resource in ["events", "feedback"] {
+        assert!(matches!(
+            crate::read(
+                State(s.clone()),
+                headers.clone(),
+                Path(resource.into()),
+                Query(Filter::default())
+            )
+            .await,
+            Err(Error(Code::UNAUTHORIZED, _))
+        ));
+    }
     let request = || Json(json!({"action":"invite","name":"合成组织","reason":"测试"}));
     assert!(matches!(
         write(State(s.clone()), headers.clone(), path(), request()).await,

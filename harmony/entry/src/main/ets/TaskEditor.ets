@@ -1,6 +1,9 @@
+import { common } from '@kit.AbilityKit'
 import { parseLeads } from './InboxRules'
 import { Session } from './Session'
-import { TaskDoc, TaskEvent, taskRepeats, taskToday, copyTask, taskUndo, taskFinish, taskActive, taskChecklist, taskTags } from './TaskData'
+import { TaskAttachment, TaskDoc, TaskEvent, taskRepeats, taskToday, copyTask, taskUndo, taskFinish, taskActive, taskChecklist, taskTags } from './TaskData'
+import { pickTaskFile, exportTaskFile, taskBytes } from './TaskFiles'
+import { taskSync, taskProblem } from './TaskSync'
 
 @Extend(Text)
 function taskLabel() {
@@ -17,12 +20,49 @@ export struct TaskEditor {
   @State private search: string = ''
   @State private preview: boolean = false
   @State private leads: string = ''
+  @State private fileBusy: boolean = false
   private epoch: number = 0
+  private owner: number = -1
+  private added: string[] = []
 
   aboutToAppear(): void {
     this.d = copyTask(this.initial)
     this.leads = this.d.alerts?.join(',') ?? ''
     this.epoch = this.s.taskEpoch
+    this.owner = this.s.identityRevision
+  }
+
+  aboutToDisappear(): void {
+    if (this.owner === this.s.identityRevision) {
+      for (const hash of this.added) this.s.dropTaskBytes(hash)
+    }
+    this.owner = -1
+  }
+
+  private async attachment(file?:TaskAttachment): Promise<void> {
+    const active = ():boolean => this.owner === this.s.identityRevision && this.epoch === this.s.taskEpoch
+    if (this.fileBusy || this.s.demo) return
+    if (!active()) { this.s.notify('待办已有变化，请重新打开'); return }
+    this.fileBusy = true
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+      if (file) {
+        const bytes = await taskSync(this.s).file(file,active)
+        if (await exportTaskFile(context,file,bytes,active) && active()) this.s.notify('原件已另存')
+      } else {
+        const picked = await pickTaskFile(context,this.s,active)
+        if (!picked || this.owner !== this.s.identityRevision) return
+        this.added.push(picked.hash)
+        if (!active()) return
+        const files = this.d.attachments ?? []
+        if (files.some((f:TaskAttachment) => f.hash === picked.hash)) this.s.notify('此事项已添加相同原件')
+        else this.d.attachments = files.concat([picked])
+      }
+    } catch (e) {
+      if (active()) this.s.notify(taskProblem((e as Error).message))
+    } finally {
+      this.fileBusy = false
+    }
   }
 
   private save(): void {
@@ -50,7 +90,7 @@ export struct TaskEditor {
 
   private pickTime(value: string, set: (v:string) => void): void {
     this.getUIContext().showTimePickerDialog({
-      useMilitaryTime: true, selected: value.length > 10 ? new Date(value+':00') : new Date(),
+      useMilitaryTime: true, selected: value.length > 10 ? new Date(value.slice(0,16)+':00') : new Date(),
       onAccept: (time:TimePickerResult) => set((value || this.d.date).slice(0,10)+'T'+
         String(time.hour ?? 0).padStart(2,'0')+':'+String(time.minute ?? 0).padStart(2,'0'))
     })
@@ -156,6 +196,18 @@ export struct TaskEditor {
       }
       this.dateField('重复到',this.d.until,false,(v:string) => this.d.until = v)
     }
+    if (!this.s.demo) {
+      this.action(this.fileBusy ? '正在处理附件…' : '＋ 添加附件 · 单份最多 32 MiB', () => { this.attachment() })
+      ForEach(this.d.attachments ?? [],(file:TaskAttachment) => {
+        Row() {
+          Text(file.name+' · '+taskBytes(file.size)).taskLabel().layoutWeight(1)
+          this.action('另存',() => { this.attachment(file) })
+          this.action('移除',() => {
+            this.d.attachments = this.d.attachments?.filter((item:TaskAttachment) => item.hash !== file.hash)
+          })
+        }.width('100%').enabled(!this.fileBusy)
+      })
+    }
     this.action('＋ 前置事项 · '+this.d.parents.length, () => { this.choosing = '前置事项'; this.search = '' })
     ForEach(this.s.taskDocs.filter((p:TaskDoc) => this.d.parents.includes(p.id)), (p:TaskDoc) => {
       Text(p.title).taskLabel()
@@ -191,7 +243,7 @@ export struct TaskEditor {
         this.action(this.choosing ? '返回' : '取消', () => { if (this.choosing) this.choosing = ''; else this.close() })
         Text(this.choosing || (this.d.kind === 'folder' ? '文件夹' : '事项详情')).fontSize(18).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink')).layoutWeight(1).textAlign(TextAlign.Center)
-        Button(this.choosing ? '完成' : '保存').backgroundColor('#005E70')
+        Button(this.choosing ? '完成' : '保存').backgroundColor('#005E70').enabled(!this.fileBusy)
           .onClick(() => { if (this.choosing) this.choosing = ''; else this.save() })
       }.width('100%').height(56)
       Scroll() {

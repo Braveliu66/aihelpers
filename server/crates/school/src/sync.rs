@@ -228,6 +228,16 @@ pub async fn init(db: &PgPool) -> Result<()> {
             .await
             .map_err(|_| "room_run_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('management.feedback') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/043_feedback.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "feedback_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 

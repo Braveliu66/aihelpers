@@ -19,7 +19,8 @@ const menu=[
  ['teams','临时组队','M3 20v-2a6 6 0 0 1 12 0v2M9 4a4 4 0 1 0 0 8 4 4 0 1 0 0-8M17 7h6M20 4v6','社区管理'],
  ['experiences','经验与求助审核','M4 4h16v16H4z M7 12l3 3 7-7'],
  ['friendship','同频交友','M8 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M2 20a6 6 0 0 1 12 0M15 4a4 4 0 0 1 0 8M16 14a6 6 0 0 1 6 6'],
- ['audit','操作日志','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l4 2','系统管理'],
+ ['feedback','问题反馈','M4 4h16v13H9l-5 4z M12 7v4 M12 13v1','系统管理'],
+ ['audit','操作日志','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l4 2'],
  ['security','安全设置','M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M9 12l2 2 4-5']]
 const icons=Object.fromEntries(menu.map(([k,,d])=>[k,d]))
 Object.assign(icons,{cpu:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3',memory:'M2 5h20v12H2z M6 9v4 M10 9v4 M14 9v4 M18 9v4 M6 17v3 M12 17v3 M18 17v3',disk:'M3 14l3-10h12l3 10v6H3z M3 14h18 M7 17h1 M11 17h1',net:'M7 20V4L3 8 M7 4l4 4 M17 4v16l4-4 M17 20l-4-4',moon:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12z',exit:'M10 4H4v16h6 M9 12h12 M17 8l4 4-4 4',menu:'M3 6h18M3 12h18M3 18h18',arrow:'M5 12h14m-6-6 6 6-6 6'})
@@ -161,7 +162,13 @@ function listing(){
  let controls='',content=''
  if(page==='notices')return notices.render(items,index)
  if(page==='events')return events.render(items,filters,index,tasks)
- if(page==='teams'){
+ if(page==='feedback'){
+    const kinds={bug:'功能异常',suggestion:'改进建议',other:'其他'}
+    controls=filter('kind',{'':'全部类型',...kinds})
+    content=table('类型|反馈内容|平台与版本|提交时间',items.map(x=>[
+      pill(kinds[x.category]),'<div class="review-copy body">'+esc(x.content)+'</div>',
+      esc(x.platform==='harmony'?'鸿蒙':x.platform)+' '+esc(x.version),stamp(x.created)]))
+ }else if(page==='teams'){
     controls=filter('status',{'':'招募待审',reports:'待处理举报'})
     content=table('操作|招募或举报依据|时间',items.map(x=>[
       button(x.report?'处理举报':'审核招募','team-review',x.id),
@@ -226,7 +233,7 @@ function notifications(list){
 }
 async function load(quiet=false){
  const tick=++generation
- const listPage=['notices','events','accounts','articles','alerts','audit','teams','experiences','friendship','sources'].includes(page)
+ const listPage=['notices','events','accounts','articles','alerts','audit','feedback','teams','experiences','friendship','sources'].includes(page)
  const resource=monitoring()?'resources?live=true':'resources'
  const history='history?range='+range
  const cached=quiet&&trend?.path===history&&Date.now()<trend.until

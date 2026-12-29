@@ -70,10 +70,10 @@ test('cancellation during verification closes only the short-lived flow and bloc
   assert.deepEqual(paths,['school/login','auth/logout'])
 })
 
-function academicReader(session, section) {
+function academicReader(session, section, needsSync) {
   const file = read('Academic')
   const method = file.slice(file.indexOf('  private async readData('),file.indexOf('  @Builder', file.indexOf('  private async readData(')))
-  const Controller=Function('schoolError',stripTypeScriptTypes('class Reader {\n'+method+'\n}')+'\nreturn Reader')(schoolError)
+  const Controller=Function('schoolError','roomSnapshotNeedsSync',stripTypeScriptTypes('class Reader {\n'+method+'\n}')+'\nreturn Reader')(schoolError,needsSync)
   return Object.assign(new Controller(),{s:session,section,requestId:0,username:'reader',revision:1,
     raw:'old',caption:'old',empty:'old',weeks:[1],fields:[1],jobs:[1],gpaRaw:'old'})
 }
@@ -95,4 +95,57 @@ test('returning to sync management refreshes the job list even with a same-day c
   page.display=()=>{}
   await page.readData()
   assert.deepEqual(calls,['school/jobs'])
+})
+
+test('only an explicit direct-school refresh requests rooms, cached or filtered views never do', async () => {
+  for (const [manual, direct, needsSync, expected] of [
+    [false,true,true,0], [true,false,true,0], [true,true,false,0], [true,true,true,1]
+  ]) {
+    const calls = []
+    const session = { account:{ username:'reader', schoolLogin:direct }, school:true, signedIn:true, schoolRevision:1,
+      schoolCopy:()=>'', cache:{currentDay:()=>false},
+      api:async path=>{calls.push(path); return needsSync?'null':'fresh'} }
+    const page = academicReader(session,'rooms',raw=>raw==='null')
+    page.display = (_,raw)=>{page.raw = raw}
+    page.sync = async section=>{assert.equal(page.busy,false); calls.push('sync:'+section)}
+    await page.readData(manual, manual)
+    assert.equal(calls[0],'school/rooms')
+    assert.equal(calls.filter(p=>p==='sync:rooms').length,expected)
+    if (needsSync) assert.equal(page.raw,'old')
+    else assert.equal(page.raw,'fresh')
+  }
+})
+
+test('a revoked session, switching identity or a failed rooms read never initiates collection', async () => {
+  for (const event of ['switch','revoked','offline']) {
+    const s = { account:{username:'reader', schoolLogin:true}, school:true, signedIn:true, schoolRevision:1,
+      schoolCopy:()=>'', api:async()=>{
+        if (event==='switch') s.account = {username:'someone else'}
+        if (event==='revoked') s.schoolRevision++
+        if (event==='offline') throw Error('Network unavailable')
+        return 'null'
+      }}
+    const page = academicReader(s,'rooms',()=>true)
+    let requests = 0
+    page.sync = async ()=>{ requests++ }
+    await page.readData(true,true)
+    assert.equal(requests,0)
+  }
+})
+
+test('direct room refresh passes just the device key and reports classroom, JWTS and identity failures',async()=>{
+  const key = 'd'.repeat(64)
+  for (const [reason,label] of [['rooms_busy',/正在更新/], ['rooms_unavailable',/暂时无法获取/],
+    ['outside_term',/教学期/], ['jwts_connection_closed',/关闭/], ['jwts_browser_error',/浏览器/],
+    ['jwts_unavailable',/新教务/], ['identity_inactive',/停用/], ['school_tls_error',/证书/]]) {
+    const calls = []
+    const s = { school:true, account:{schoolLogin:true,deviceKey:key}, api:async (path,method,body)=>{
+      calls.push([path,method,JSON.parse(body)])
+      return JSON.stringify({token:'a'.repeat(64)})
+    }}
+    const model = mock(async () => JSON.stringify({state:'failed',reason}))
+    await assert.rejects(model.syncSection(s,'rooms',()=>true,()=>{},async()=>'',async()=>{}),
+      err => label.test(model.schoolError(err.message)))
+    assert.deepEqual(calls,[['school/rooms/refresh','POST',{deviceKey:key}]])
+  }
 })

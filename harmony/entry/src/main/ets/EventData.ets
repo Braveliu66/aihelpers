@@ -16,6 +16,13 @@ export interface Organization {
   name: string
 }
 
+interface EventByline {
+  nickname: string
+  avatarVersion?: string
+  orgId?: string
+  orgVerified: boolean
+}
+
 export interface Identity {
   orgs?: Organization[]
   colleges?: string[]
@@ -49,6 +56,8 @@ export interface Activity {
   owned?: boolean
   avatar?: string
   orgId?: string
+  orgIntro?: string
+  byline?: EventByline
   version: number
   title: string
   state: string
@@ -75,6 +84,22 @@ export interface EventPage {
   more: boolean
 }
 
+export function publisher(event: Activity): string {
+  return event.byline?.nickname || event.nickname || (event.source === 'school' ? '校方公开信息' : '校园同学')
+}
+
+export function revoked(event: Activity): boolean {
+  return event.source === 'org' && (!event.verified || event.byline?.orgVerified === false)
+}
+
+export function canManage(event: Activity, me?: Identity): boolean {
+  if (!event.owned || event.state === 'cancelled' || !Number.isInteger(event.version) || event.version < 1) return false
+  if (event.source === 'student') return !event.orgId && !event.byline?.orgId
+  if (event.source !== 'org' || !event.orgId || revoked(event)) return false
+  if (event.byline && event.byline.orgId !== event.orgId) return false
+  return !me || !!me.orgs?.some((org: Organization) => org.id === event.orgId)
+}
+
 export interface Mark {
   id: string
   session: string
@@ -90,6 +115,7 @@ export interface Choice {
   mark: Mark
   fit: string
   reason: string
+  conflict: string
   primary: boolean
   signup: boolean
   score: number
@@ -220,6 +246,7 @@ export class EventPrefs {
   period: string = '不限时段'
   interests: string[] = []
   tasks: boolean = false
+  school: boolean = false
 }
 
 function overlaps(a: Period, b: Period): boolean {
@@ -233,7 +260,7 @@ function inPeriod(slot: Slot, period: string): boolean {
 }
 
 export function choices(page: EventPage, marks: Mark[], now: string, prefs: EventPrefs = new EventPrefs(),
-  blocks: Block[] = []): Choice[] {
+  blocks: Block[] = [], uncertain: string[] = []): Choice[] {
   const registered = new Map<string, Slot>()
   const school = new Set<string>()
   const others = new Set<string>()
@@ -273,7 +300,7 @@ export function choices(page: EventPage, marks: Mark[], now: string, prefs: Even
         if (!conflict && key !== event.id + ':' + slot.id && overlaps(slot, other)) conflict = '已报名活动'
       })
       const problem = block || (mark.registered ? '已标记报名' : mark.attended ? '已参加' : status === '待核对' ? '参加资格待核对' :
-        conflict ? '与' + conflict + '时间冲突' : '')
+        conflict ? '与' + conflict + '时间冲突' : uncertain.includes(slot.start.slice(0,10)) ? '课时待核对' : '')
       const key = JSON.stringify([event.link, event.title, slot.start])
       const duplicate = event.state === 'published' && school.has(key) && others.has(key)
       const interested = prefs.interests.includes(event.kind)
@@ -283,7 +310,7 @@ export function choices(page: EventPage, marks: Mark[], now: string, prefs: Even
       const score = problem ? -1 : (event.creditVerified ? 3 : event.verified ? 2 : 1) + (waiting ? 0 : 1) +
         goalScore + (interested ? 10 : 0) + (preferred ? 5 : 0)
       rows.push({ event: event, slot: slot, mark: mark, fit: status, primary: !problem, score: score,
-        signup: !block && !waiting, reason: reason,
+        signup: !block && !waiting, reason: reason, conflict: conflict,
         folded: duplicate && event.source === 'school', alsoSchool: duplicate && event.source !== 'school' })
     })
   })
@@ -303,7 +330,7 @@ export function filterChoices(rows: Choice[], filters: string[], search: string,
     if (filters[3] === '今天' && day !== today || filters[3] === '明天' && day !== shift(today, 1) ||
       filters[3] === '近 7 天' && (day < today || day > shift(today, 6))) return false
     if (!inPeriod(row.slot, filters[4])) return false
-    return !query || [e.title, e.kind, e.host, e.nickname, e.summary, row.slot.place]
+    return !query || [e.title, e.kind, e.host, publisher(e), e.summary, row.slot.place]
       .some((v: string | undefined) => !!v && v.toLowerCase().includes(query))
   })
 }
@@ -345,9 +372,8 @@ function minute(value: string): boolean {
 }
 
 export function draftProblem(draft: Activity): string {
-  if (draft.id && (draft.version < 1 || !draft.owned || draft.state === 'cancelled')) return '请从我的发布管理最新版本'
+  if (draft.id && !canManage(draft)) return '请从我的发布管理最新版本，并核对当前发布身份'
   if (!draft.title.trim() || draft.title.length > 100) return '请填写不超过 100 字的标题'
-  if (!draft.orgId && (!draft.nickname.trim() || draft.nickname.length > 30)) return '请填写不超过 30 字的昵称'
   if ((draft.summary ?? '').length > 3000 || (draft.host ?? '').length > 100) return '概述最多 3000 字，主办方最多 100 字'
   if (draft.link && !linkHost(draft.link)) return '请检查活动来源链接'
   const slots = draft.sessions

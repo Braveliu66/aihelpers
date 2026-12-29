@@ -7,7 +7,17 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
-    "requestPermissions": [{ "name": "ohos.permission.VIBRATE" }, { "name": "ohos.permission.INTERNET" }],
+    "requestPermissions": [
+      { "name": "ohos.permission.VIBRATE" },
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.PUBLISH_AGENT_REMINDER" }
+    ],
+    "extensionAbilities": [{
+      "name": "MessageWorker",
+      "srcEntry": "./ets/MessageWorker.ets",
+      "type": "workScheduler",
+      "exported": false
+    }],
     "abilities": [{
       "name": "EntryAbility",
       "srcEntry": "./ets/EntryAbility.ets",

@@ -12,7 +12,7 @@ const avatar = 'data:image/jpeg;base64,/9j/2Q=='
 const key = 'e'.repeat(64)
 const status = { bound:true, authorized:true, pending:false, verified:true, gender:'female' }
 
-test('appearance is local only, trimmed, bounded and rejects control characters or remote avatars', () => {
+test('cached appearance is trimmed, bounded and rejects control characters or remote avatars', () => {
   assert.deepEqual(JSON.parse(encodeAppearance('  小满  ', avatar)), { nickname:'小满', avatar })
   assert.equal(restoreAppearance('').valid, true)
   assert.equal(restoreAppearance(encodeAppearance('', '')).nickname, '')
@@ -46,35 +46,113 @@ test('only explicitly granting a direct school account sends student and device,
 })
 
 const ui = read('ProfilePanel')
-const logic = ui.slice(ui.indexOf('  aboutToAppear()'),ui.indexOf('  @Builder'))
-const { Panel } = await import(moduleUrl(source + '\n' + stripTypeScriptTypes('export class Panel {\n' + logic + '\n}')))
+const shared = ui.slice(ui.indexOf('function applyProfile('),ui.indexOf('@Component'))
+const panelCode = ui.slice(ui.indexOf('export struct ProfilePanel'))
+const logic = panelCode.slice(panelCode.indexOf('  aboutToAppear()'),panelCode.indexOf('  @Builder'))
+const { Panel, refreshProfile } = await import(moduleUrl(source + '\n' + stripTypeScriptTypes(shared + 'export class Panel {\n' + logic + '\n}')))
 
-function panel(api, saved='') {
+const original = { nickname:'校园同学', avatar:'', version:null, draft:null }
+const revision = '00000000-0000-4000-8000-000000000001'
+const publicName = { ...original, nickname:'小满', avatar, version:revision }
+const pending = { ...publicName, draft:{ nickname:'小鱼', avatar:'', state:'pending', reason:null,
+  version:revision.replace(/1$/, '2') } }
+function panel(api, saved='', appearance=async () => JSON.stringify(original)) {
   const s = { account:{ username:'account', schoolLogin:true, deviceKey:key }, signedIn:true, demo:false,
-    name:'教务账号', profileAvatar:'', api, notify:() => {}, readLocal: () => saved, saveLocal:() => true }
+    name:'教务账号', profileRequest:0, profileReview:'', profileAvatar:'', api: (path,...args) => path === 'me/appearance' ? appearance(path,...args) : api(path,...args), notify:() => {}, readLocal: () => saved, saveLocal:() => true }
   const ui = Object.assign(new Panel(), { s, busy:false, student:'', confirm:'', message:'', selecting:false })
   ui.aboutToAppear()
   return ui
 }
 
-test('appearance save is account scoped, cannot write damaged records and never publishes to the network', () => {
+test('local migration is opt-in and a damaged record cannot be overwritten or published', async () => {
   const calls = []
-  const view = panel((...args) => calls.push(args))
   const saved = []
+  const send = async (...args) => { calls.push(args); return JSON.stringify(original) }
+  const view = panel(null,encodeAppearance('旧昵称',avatar),send)
   view.s.saveLocal = (...args) => { saved.push(args); return true }
-  view.nickname = ' 小满 '
-  view.avatar = avatar
-  view.save()
-  assert.deepEqual(saved,[['appearance',encodeAppearance('小满',avatar)]])
-  assert.equal(view.s.name,'小满')
-  assert.equal(view.s.profileAvatar,avatar)
+  await Promise.resolve()
+  assert.equal(view.nickname, '旧昵称')
+  assert.equal(view.avatar, avatar)
+  assert.equal(calls.length,1)
+  assert.equal(calls[0][1],'GET')
+  assert.ok(!JSON.stringify(calls).includes('旧昵称'))
   view.s.account = {}
-  view.save()
-  const bad = panel(() => {}, 'oops')
+  await view.sync(true)
+  const bad = panel(null,'oops',send)
   bad.s.saveLocal = view.s.saveLocal
-  bad.save()
-  assert.equal(saved.length,1)
-  assert.deepEqual(calls,[])
+  await bad.sync(true)
+  assert.equal(calls.length,1)
+  assert.deepEqual(saved,[])
+})
+
+test('a pending or rejected draft is editable but only approved bylines reach the local cache', async () => {
+  for (const state of ['pending','rejected']) {
+    const data = { ...pending, draft:{ ...pending.draft, state, reason:state==='rejected'?'需调整':null } }
+    const saved = []
+    const calls = []
+    const view = panel(null,'',async (...args) => { calls.push(args); return JSON.stringify(data) })
+    view.s.saveLocal = (...args) => { saved.push(args); return true }
+    await Promise.resolve()
+    assert.equal(view.s.name,'小满')
+    assert.equal(view.s.profileAvatar,avatar)
+    assert.deepEqual(saved,[['appearance',encodeAppearance('小满',avatar)]])
+    assert.equal(view.nickname,'小鱼')
+    assert.equal(view.avatar,'')
+    assert.match(view.review, state==='pending'? /审核中/:/需调整/)
+    await view.sync(true)
+    assert.deepEqual(calls.at(-1),['me/appearance','PUT',
+      JSON.stringify({nickname:'小鱼',version:pending.draft.version,avatar:''})])
+  }
+})
+
+test('first submit is versioned, reuses approved avatar and requires reloading after conflict', async () => {
+  const calls = []
+  const view = panel(null,'',async (path, method, body) => {
+    calls.push([path,method,body])
+    if (method==='PUT') throw new Error('HTTP 409')
+    return JSON.stringify(original)
+  })
+  await Promise.resolve()
+  view.nickname = ' 小满 '
+  await view.sync(true)
+  assert.deepEqual(JSON.parse(calls.at(-1)[2]),{nickname:'小满',version:null})
+  assert.match(view.review,/刷新/)
+  await view.sync(true)
+  assert.equal(calls.length,2)
+})
+
+test('no second request or late profile write after switching accounts or closing the page', async () => {
+  for (const done of [p => {p.s.account = {}},p => p.aboutToDisappear(),p => {p.s.signedIn = false}]) {
+    let finish, calls = 0, saved = 0
+    const view = panel(null,'',() => new Promise(resolve => { calls++; finish = resolve }))
+    view.s.saveLocal = () => { saved++; return true }
+    await view.sync()
+    await view.sync(true)
+    done(view)
+    finish(JSON.stringify(publicName))
+    await Promise.resolve()
+    assert.equal(calls,1)
+    assert.equal(saved,0)
+    assert.equal(view.s.name,'教务账号')
+  }
+})
+
+test('invalid response or failed network never unlocks submit, invalid drafts stop before upload', async () => {
+  for (const raw of [{}, {...publicName,version:'bad'}, {...pending,draft:{...pending.draft,version:null}},
+    {...pending,draft:{...pending.draft,state:'approved'}}, {...publicName,avatar:'https://example.org'}]) {
+    const calls = []
+    const view = panel(null,'',async (...args) => { calls.push(args);return JSON.stringify(raw) })
+    await Promise.resolve()
+    await view.sync(true)
+    assert.equal(calls.length,1)
+    assert.equal(view.s.name,'教务账号')
+  }
+  const calls=[]
+  const view = panel(null,'',async (...args) => { calls.push(args);return JSON.stringify(original) })
+  await Promise.resolve()
+  view.nickname = 'bad\nname'
+  await view.sync(true)
+  assert.equal(calls.length,1)
 })
 
 test('verification opens without granting, requires explicit confirmation, then allows revocation', async () => {
@@ -117,18 +195,15 @@ test('pending requests are single-flight and ignored after logout, switch, or cl
   }
 })
 
-test('save failure leaves active appearance unchanged and reset uses the school fallback', () => {
-  const view = panel(() => {})
+test('cache write failure leaves current account intact, retry with a valid fresh profile succeeds', async () => {
+  const view = panel(null,'',async () => JSON.stringify(publicName))
   view.s.saveLocal = () => false
-  view.avatar = avatar
-  view.nickname = '未保存'
-  view.save()
+  await Promise.resolve()
   assert.equal(view.s.name,'教务账号')
   assert.equal(view.s.profileAvatar,'')
   view.s.saveLocal = () => true
-  view.nickname = ''
-  view.save()
-  assert.equal(view.s.name,'教务账号')
+  await view.sync()
+  assert.equal(view.s.name,'小满')
   assert.equal(view.s.profileAvatar,avatar)
 })
 
@@ -164,4 +239,61 @@ test('malformed verification or missing binding blocks grant, revoking is still 
   view.confirm = 'revoke'
   await view.verify(false)
   assert.deepEqual(calls,['GET','GET','PUT'])
+})
+
+test('public avatar reads approved IDs only and never trusts remote image URLs', async () => {
+  const { publicAvatar } = await import(moduleUrl(source))
+  const id = '00000000-0000-4000-8000-000000000001'
+  const calls = []
+  const request = async path => { calls.push(path); return JSON.stringify({jpeg:'/9j/2Q=='}) }
+  assert.equal(await publicAvatar(id, request), avatar)
+  for (const version of ['', '../me', 'remote', id + '/bad']) assert.equal(await publicAvatar(version, request), '')
+  assert.deepEqual(calls, ['avatars/' + id])
+  assert.equal(await publicAvatar(id, async () => '{"jpeg":"https://invalid.local/"}'), '')
+  assert.equal(await publicAvatar(id, async () => { throw new Error('HTTP 404') }), '')
+})
+
+test('a late identity refresh cannot replace newer review state or cross account and guest boundaries', async () => {
+  const writes = []
+  const pending = []
+  const s = { account:{}, signedIn:true, demo:false, profileRequest:0, readLocal:() => '',
+    saveLocal:(key,value) => { writes.push([key,value]); return true },
+    api:() => new Promise(resolve => pending.push(resolve)) }
+  const first = refreshProfile(s)
+  const second = refreshProfile(s)
+  pending[1](JSON.stringify(publicName))
+  await second
+  pending[0](JSON.stringify({...publicName,nickname:'过时'}))
+  await first
+  const third = refreshProfile(s)
+  s.account = {}
+  pending[2](JSON.stringify({...publicName,nickname:'其他用户'}))
+  await third
+  s.demo = true
+  await refreshProfile(s)
+  s.demo = false
+  s.signedIn = false
+  await refreshProfile(s)
+  assert.equal(pending.length,3)
+  assert.equal(s.name,'小满')
+  assert.match(s.profileReview,/通过/)
+  assert.deepEqual(writes,[['appearance',encodeAppearance('小满',avatar)]])
+})
+
+test('a new photo is submitted as a thumbnail on user action, status refresh never repeats the write', async () => {
+  const calls = []
+  const view = panel(null,'',async (path,method,body) => {
+    calls.push([path,method,body])
+    return JSON.stringify(method==='GET' ? original : {...original, draft:{ ...pending.draft,avatar }})
+  })
+  await Promise.resolve()
+  view.avatar = avatar
+  view.nickname = '小鱼'
+  await view.sync(true)
+  assert.deepEqual(JSON.parse(calls.at(-1)[2]),{nickname:'小鱼',version:null,avatar})
+  assert.equal(view.s.name,'校园同学')
+  assert.equal(view.s.profileAvatar,'')
+  assert.match(view.review,/审核中/)
+  await view.sync()
+  assert.deepEqual(calls.map(row => row[1]), ['GET','PUT','GET'])
 })

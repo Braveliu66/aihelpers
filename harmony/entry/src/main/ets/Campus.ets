@@ -3,7 +3,7 @@ import { Session } from './Session'
 import { usage } from './StatsUsage'
 import { CampusFilters } from './CampusFilters'
 import { Article, Fact, Conditions, Seen, Version, VersionList, SourceInfo, beijingDay, channels, tabs, articlePath,
-  detailPath, versionsPath, readFeed, readDetail, readSources, warnings, deadlineLabel, seenKey, mergeSeen,
+  detailPath, versionsPath, readFeed, readDetail, warnings, deadlineLabel, seenKey, mergeSeen,
   isRead, feedMessage } from './Feed'
 
 @Extend(Text)
@@ -34,15 +34,12 @@ export struct Campus {
   @State loading: boolean = false
   @State refreshing: boolean = false
   @State issue: string = ''
-  @State statusError: string = ''
   @State sources: SourceInfo = new SourceInfo()
-  @State term: string = ''
   @State seen: Seen = new Seen()
   @State marking: boolean = false
   @State now: number = Date.now()
   private list: Scroller = new Scroller()
   private sequence: number = 0
-  private statusSequence: number = 0
   private clock: number = -1
   private closed: boolean = false
 
@@ -62,14 +59,15 @@ export struct Campus {
     if (!this.s.account || this.s.demo) return
     this.order = tabs(this.jobs(), this.jobs() ? this.s.readLocal(this.orderKey()) : '')
     this.channel = this.order.includes(this.param) ? this.param : ''
-    this.reload()
+    if (!this.detail()) this.updateSeen([])
+    this.load()
   }
 
   shown(): void {
     usage.page(this.page)
     if (!this.s.account || this.s.demo) return
     this.tick()
-    if (!this.detail() && this.term) this.updateSeen([])
+    if (!this.detail()) this.updateSeen([])
     clearInterval(this.clock)
     this.clock = setInterval(() => this.tick(), 60000)
   }
@@ -78,7 +76,7 @@ export struct Campus {
     const time = Date.now()
     if (beijingDay(time) !== beijingDay(this.now)) {
       if (this.detail()) this.s.nav.pop()
-      else this.reload()
+      else this.load()
     }
     this.now = time
   }
@@ -86,16 +84,15 @@ export struct Campus {
   aboutToDisappear(): void {
     this.closed = true
     this.sequence++
-    this.statusSequence++
     clearInterval(this.clock)
   }
 
   updateSeen(entries: Version[]): boolean {
-    if (this.closed || !this.s.account || this.s.demo || !this.term) return false
+    if (this.closed || !this.s.account || this.s.demo) return false
     const key = seenKey(this.s.account.schoolLogin)
     try {
       const raw = this.s.readLocal(key)
-      const updated = mergeSeen(raw, this.term, entries)
+      const updated = mergeSeen(raw, entries)
       if ((entries.length || raw) && JSON.stringify(updated) !== raw && !this.s.saveLocal(key, JSON.stringify(updated))) return false
       this.seen = updated
       return true
@@ -105,57 +102,42 @@ export struct Campus {
     }
   }
 
+  clearIfDenied(reason: string): boolean {
+    if (!['HTTP 401', 'HTTP 403', 'HTTP 404'].includes(reason)) return false
+    this.sequence++
+    this.issue = reason
+    this.items = []
+    this.sources = new SourceInfo()
+    this.cursor = ''
+    this.loading = false
+    this.refreshing = false
+    return true
+  }
+
   async markAll(): Promise<void> {
     const owner = this.s.account
-    const term = this.term
-    if (!owner || this.s.demo || !term || this.marking || this.loading) return
+    if (!owner || this.s.demo || this.marking || this.loading) return
     this.marking = true
     try {
       const path = versionsPath(this.jobs(), this.channel, this.query, this.active, this.filter)
       const data = JSON.parse(await this.s.api(path)) as VersionList
-      if (!this.closed && this.s.account === owner && term === this.term && this.updateSeen(data.items)) {
+      if (!this.closed && this.s.account === owner && this.updateSeen(data.items)) {
         this.s.notify('已标记 ' + data.items.length + ' 条')
       }
     } catch (error) {
-      if (!this.closed && this.s.account === owner) this.s.notify(feedMessage((error as Error).message))
+      if (!this.closed && this.s.account === owner) {
+        const reason = (error as Error).message
+        if (!this.clearIfDenied(reason)) this.s.notify(feedMessage(reason))
+      }
     } finally {
       if (!this.closed) this.marking = false
     }
   }
 
-  async status(): Promise<void> {
-    const owner = this.s.account
-    if (!owner || this.s.demo) return
-    const seq = ++this.statusSequence
-    const path = 'campus/sources'
-    this.statusError = ''
-    this.term = ''
-    try {
-      const saved = this.s.cache.preview(path)
-      if (saved) this.sources = readSources(saved)
-    } catch { this.sources = new SourceInfo() }
-    try {
-      const raw = await this.s.api(path)
-      if (this.statusSequence !== seq || this.s.account !== owner) return
-      this.sources = readSources(raw)
-      this.term = this.sources.term
-      if (!this.detail()) this.updateSeen([])
-      else if (!this.loading && this.items.length) this.updateSeen(this.items)
-    } catch (error) {
-      if (this.statusSequence !== seq || this.s.account !== owner) return
-      this.sources = new SourceInfo()
-      this.statusError = feedMessage((error as Error).message)
-    }
-  }
-
-  reload(): void {
-    this.status()
-    this.load()
-  }
-
   changeFilter(): void {
     this.list.scrollToIndex(0)
     this.items = []
+    this.sources = new SourceInfo()
     this.load()
   }
 
@@ -164,6 +146,7 @@ export struct Campus {
     if (!owner || this.s.demo || this.closed || (more && (this.loading || !this.cursor))) return
     const seq = ++this.sequence
     const previous: Article[] = more ? this.items : []
+    let preview = false
     this.loading = true
     this.issue = ''
     if (!more) this.cursor = ''
@@ -173,7 +156,16 @@ export struct Campus {
       if (!this.items.length || more) {
         try {
           const saved = this.s.cache.preview(path)
-          if (saved) this.items = this.detail() ? [readDetail(saved, this.param)] : readFeed(saved, previous).items
+          if (saved && this.detail()) {
+            this.items = [readDetail(saved, this.param)]
+          } else if (saved) {
+            const page = readFeed(saved, previous)
+            this.items = page.items
+            if (!more) {
+              this.sources = page.sources
+              preview = true
+            }
+          }
         } catch { this.items = previous }
       }
       if (this.query.trim()) {
@@ -188,15 +180,14 @@ export struct Campus {
       } else {
         const result = readFeed(raw, previous, this.items)
         this.items = result.items
+        if (!more) this.sources = result.sources
         this.cursor = this.cursor === result.nextCursor ? '' : result.nextCursor
       }
     } catch (error) {
       if (this.sequence !== seq || this.s.account !== owner) return
       this.issue = (error as Error).message || 'Unavailable'
-      if (['HTTP 401', 'HTTP 403', 'HTTP 404'].includes(this.issue)) {
-        this.items = []
-        this.cursor = ''
-      } else this.items = previous
+      if (this.clearIfDenied(this.issue)) return
+      if (!preview || this.issue !== 'Network unavailable') this.items = previous
     } finally {
       if (this.sequence === seq) {
         this.loading = false
@@ -317,7 +308,7 @@ export struct Campus {
       if (this.jobs()) {
         Button('栏目排序').newsAction().onClick(() => this.panel = '排序')
       }
-      Button('全部已读').newsAction().enabled(!!this.term && !this.loading && !this.marking && !!this.items.length)
+      Button('全部已读').newsAction().enabled(!this.loading && !this.marking && !!this.items.length)
         .onClick(() => this.markAll())
     }.width('100%').height(46)
   }
@@ -407,11 +398,10 @@ export struct Campus {
   results() {
     Refresh({ refreshing: $$this.refreshing }) {
       List({ space: 10, scroller: this.list }) {
-        if (this.statusError) {
-          ListItem() { this.feedback(this.statusError, () => this.reload()) }
-        }
         if (this.warning()) {
           ListItem() { Text(this.warning()).newsHint().fontSize(13) }
+        } else if (this.sources.checked[this.channel]) {
+          ListItem() { Text('上次更新 ' + this.sources.checked[this.channel]).newsHint().fontSize(13) }
         }
         ForEach(this.visible(), (item: Article) => {
           ListItem() {
@@ -430,7 +420,7 @@ export struct Campus {
                 .onVisibleAreaChange([0], (visible: boolean) => { if (visible) this.load(true) })
             } else if (this.visible().length) {
               Text('已显示全部结果').newsHint()
-            } else if (!this.statusError && !this.warning()) {
+            } else if (!this.warning()) {
               Text(this.sources.states[this.channel] === 'empty' ? '这个栏目暂时没有发布内容' :
                 this.jobs() && this.active ? '暂无符合条件的机会，可关闭「仅看有效」查看往期信息' :
                   '暂无符合条件的信息').newsHint()
@@ -438,7 +428,7 @@ export struct Campus {
           }.width('100%').padding({ top: 16, bottom: 32 })
         }
       }.width('100%').height('100%')
-    }.layoutWeight(1).width('100%').onRefreshing(() => this.reload())
+    }.layoutWeight(1).width('100%').onRefreshing(() => this.load())
   }
 
   denied(): boolean {
@@ -455,14 +445,14 @@ export struct Campus {
           if (!this.s.signedIn || this.issue === 'HTTP 401') {
             Button('账号登录').newsAction().onClick(() => this.s.open('账号登录'))
           }
-          Button('重试').newsAction().onClick(() => this.reload())
+          Button('重试').newsAction().onClick(() => this.load())
         } else if (this.detail()) {
           if (this.items.length) {
             ForEach(this.items, (item: Article) => {
               this.article(item, deadlineLabel(item.until, item.channel === 'fair', this.now))
             }, (item: Article) => JSON.stringify(item) + deadlineLabel(item.until, item.channel === 'fair', this.now))
           } else if (this.issue) {
-            this.feedback(feedMessage(this.issue), () => this.reload())
+            this.feedback(feedMessage(this.issue), () => this.load())
           } else {
             LoadingProgress().width(32).height(32).color($r('app.color.teal'))
           }

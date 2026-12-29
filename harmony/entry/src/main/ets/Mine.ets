@@ -1,4 +1,5 @@
 import { Frog } from './Frog'
+import { ProfileStatus } from './ProfilePanel'
 import { Session, icon, frogs } from './Session'
 
 @Component
@@ -47,10 +48,13 @@ export struct Mine {
         Text(this.s.name || (this.s.school ? '教务账号' : '体验访客')).fontSize(19).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.identity()).fontSize(14).fontColor($r('app.color.muted'))
+        if (this.s.account && !this.s.demo) {
+          ProfileStatus({ s: this.s })
+        }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Text(this.s.demo || this.s.signedIn ? '编辑' : '登录').fontSize(14).fontColor($r('app.color.teal'))
     }.width('100%').padding({ top: 2, bottom: 3 }).onClick(() => this.s.open('账号资料'))
-    if (!this.s.demo && (!this.s.signedIn || !this.s.school)) {
+    if (!this.s.demo && !this.s.signedIn) {
       Row({ space: 10 }) {
         if (!this.s.signedIn) {
           Button('账号登录').fontSize(15).layoutWeight(1).backgroundColor('#005E70')
@@ -110,6 +114,8 @@ export struct Mine {
         })
         if (this.s.demo) {
           this.group(['演示状态'])
+        } else {
+          this.group(this.s.account?.schoolLogin ? ['组织认证', '问题反馈'] : ['问题反馈'])
         }
         if (this.s.demo || this.s.signedIn || this.s.school) {
           Button(this.s.demo ? '退出离线演示' : '退出登录').width('100%').fontSize(15)

@@ -114,6 +114,22 @@ test('my lists and public details only use GET, permission loss clears preceding
 const { BoardDraft } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const payload = call => JSON.parse(call.body)
 
+test('organization credits on both boards survive editing and revoked credits stay read-only',()=>{
+  for(const exp of [true,false]){
+    const read = orgVerified => {
+      const item={...(exp ? help : food),owned:true,link:'',place:'食堂',
+        byline:{nickname:'读书社',orgId:other,orgVerified}}
+      return detailPost(JSON.stringify(exp ? {items:[item]} : item),exp,id)
+    }
+    const post=read(true)
+    assert.equal(post.author,'读书社')
+    const draft=new BoardDraft('',post)
+    assert.equal(payload(draft.publish()).orgId,other)
+    assert.equal(read(false).editable,false)
+    assert.equal(read(false).author,'读书社')
+  }
+})
+
 test('posting validates the share and preserves original photos on a full edit', () => {
   const draft = Object.assign(new BoardDraft('好物'), { title:' 灯 ', price:'2.06', categories:['宿舍神器'], link:'https://example.org' })
   assert.throws(() => draft.publish())

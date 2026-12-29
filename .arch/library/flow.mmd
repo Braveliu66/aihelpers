@@ -1,21 +1,27 @@
 ---
 title: 个人知识库 · 区分本机资料与配对空间
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/KnowledgeStore.kt Android/app/src/main/java/cn/youpu/campus/LibrarySync.kt web/src/libraryData.ts server/crates/demo/library/library.js server/crates/demo/src/library.rs harmony/entry/src/main/ets/LibraryData.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/KnowledgeStore.kt Android/app/src/main/java/cn/youpu/campus/LibrarySync.kt Android/app/src/main/java/cn/youpu/campus/PersonalLibrary.kt web/src/libraryData.ts server/crates/demo/library/library.js server/crates/demo/src/library.rs harmony/entry/src/main/ets/LibraryData.ets harmony/entry/src/main/ets/Library.ets harmony/entry/src/main/ets/LibrarySync.ets harmony/entry/src/main/ets/LibraryFiles.ets harmony/entry/src/main/ets/CacheSettings.ets
 %% @test Android/app/src/test/java/cn/youpu/campus/KnowledgeTest.kt | conflictPreservesEditsAndDeleteIntentionWithoutResurrecting | 冲突时保留编辑与删除意图
+%% @test harmony/test/librarySync.test.mjs | two phones exchange metadata only until upload consent, then download on demand and verify before indexing | 鸿蒙仅在单独授权后上传原件，按需下载核验后离线检索
+%% @test harmony/test/librarySync.test.mjs | an entire changes page is validated and committed with the cursor, never skipping a failed batch | 整页落库后推进游标，失败可重试
+%% @test harmony/test/librarySync.test.mjs | an account switch or consent change during a request blocks its retry, response and next page | 切号或关闭同步后旧请求不得重试或写入
 %% @adr docs/decisions/ADR-0007-个人知识库与跨端同步.md
 %% @pattern 增量同步 | 配对限定知识库，整页保存后推进游标，冲突保留整条记录待选
 %% @platform Android | 本机资料可与独立知识库网页配对同步
-%% @platform 鸿蒙 | 本机检索与原件管理，配对同步待接入
+%% @platform 鸿蒙 | 默认本机，登录后分开授权目录与原件，电脑需私有入口配对
 %% @platform 学生 Web | 学生入口使用本机资料，配对网页另有独立凭据
 flowchart TD
     Add["导入文件、链接或笔记"] --> Local["在所属端和账号保存正文、原件与索引"]
     Local --> Read["本机检索与阅读"]
     Local --> Type{"所在入口"}
-    Type -->|学生 Web 或鸿蒙本机资料| Device["保留本端资料"]
-    Type -->|Android 或配对知识库网页| Pair{"已连接且允许同步？"}
+    Type -->|学生 Web 或访客| Device["保留本端资料"]
+    Type -->|Android 或鸿蒙| Pair{"已登录且开启目录同步？"}
+    Type -->|独立知识库网页| Desktop{"私有入口配对授权有效？"}
+    Desktop -->|否| Device
+    Desktop -->|是| Sync
     Pair -->|否| Device
-    Pair -->|是| Sync["按版本同步条目并处理冲突"]
+    Pair -->|是| Sync["整页保存后推进游标，按版本提交并保留冲突副本"]
     Sync --> File{"允许传输原件？"}
     File -->|是| Verify["单独传输并核对文件"]
     File -->|否| Meta["仅同步获准的条目内容"]

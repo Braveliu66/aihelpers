@@ -9,6 +9,13 @@ export interface TaskFinish {
   title: string
 }
 
+export interface TaskAttachment {
+  hash: string
+  name: string
+  size: number
+  type?: string
+}
+
 export class TaskEvent {
   date: string = ''
   deadline: string = ''
@@ -27,6 +34,11 @@ export class TaskDoc {
   title: string = ''
   origin: string = ''
   legacy: string = ''
+  source?: string
+  time?: string
+  goal?: string
+  purged?: boolean
+  attachments?: TaskAttachment[]
   folder: string = ''
   notes: string = ''
   course: string = ''
@@ -76,7 +88,7 @@ function taskClock(at: number): string {
 
 function taskDateOk(value: string, timed: boolean): boolean {
   if (!value) return true
-  return (timed || value.length === 10) && /^[1-9]\d{3}-\d\d-\d\d(T([01]\d|2[0-3]):[0-5]\d)?$/.test(value) &&
+  return (timed || value.length === 10) && /^[1-9]\d{3}-\d\d-\d\d(T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,9})?)?)?$/.test(value) &&
     Number.isFinite(Date.parse(value.slice(0,10))) && taskMove(value,0) === value
 }
 

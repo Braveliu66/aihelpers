@@ -1,23 +1,34 @@
 ---
 title: 奶蛙 · 问答、工具与用户动作
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt Android/app/src/main/java/cn/youpu/campus/ModelUsage.kt harmony/entry/src/main/ets/AssistantPanel.ets web/src/Assistant.tsx
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt Android/app/src/main/java/cn/youpu/campus/ModelUsage.kt harmony/entry/src/main/ets/AssistantPanel.ets web/src/Assistant.tsx harmony/entry/src/main/ets/ModelData.ets harmony/entry/src/main/ets/ModelPanel.ets harmony/entry/src/main/ets/ModelService.ets harmony/entry/src/main/ets/ModelTools.ets harmony/entry/src/main/ets/ModelReplyData.ets harmony/entry/src/main/ets/ModelReply.ets harmony/entry/src/main/ets/ModelPicture.ets harmony/entry/src/main/ets/BoardPhoto.ets
+%% @test harmony/test/modelTools.test.mjs | a provider proposal cannot read or resubmit on its own and round four has no tools | 模型不能擅自读取或提交资料，第四轮关闭工具
+%% @test harmony/test/modelReply.test.mjs | single image requests carry no credentials and reject redirects, oversized images and stale pages | 外部配图按张加载，禁用跳转、缓存和凭据
+%% @test harmony/test/model.test.mjs | home follow-up contains only selected facts and complete turns, rechecks on consent and before showing results | 建议追问逐次确认，撤权停止
 %% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | ordinaryQuestionsAndOptOutDoNotQueryPersonalData | 普通问题与明确拒绝时不查询私人资料
 %% @test Android/app/src/test/java/cn/youpu/campus/AssistantAccessTest.kt | clearingSchoolDataInvalidatesAllAcademicResultsIncludingRoomsAndExams | 清除教务资料后旧结果失效
 %% @adr docs/decisions/ADR-0006-奶蛙本机工具与主动分析.md
 %% @platform Android | 流式问答，按授权使用本机校园工具
-%% @platform 鸿蒙 | 自带模型的单轮文字对话，工具调用待接入
+%% @platform 鸿蒙 | 自带模型多轮文字与流式图文回复。手选单图或勾选校园工具后按本题单独预览，逐次确认。首页追问只带所选建议与本页追问
 flowchart TD
+    Advice["鸿蒙首页继续追问"] --> Recheck["复核选中事实与当前授权"]
+    Recheck -->|仍有效| Context
     Input["选择对话、资料或联网模式"] --> Context["按当前身份和模式限定上下文"]
     Context --> Local["本机查询或指令"]
     Context --> Model{"已配置服务且允许本次发送？"}
     Model -->|否| Remain["保留草稿与可用的本机功能"]
-    Model -->|是| Need{"Android 需先取校园资料？"}
+    Model -->|是| Need{"需先取校园资料？"}
+    Input -->|鸿蒙手选单图| Photo["本机重编码为 JPEG，只在本页保留"]
+    Photo --> Review
+    Local -->|鸿蒙本题选中工具| Guard
     Need -->|是| Guard["核对资料授权和查询范围"]
     Need -->|否| Call["向选定模型提交本次输入"]
     Call -->|支持工具且请求补查| Guard
     Guard -->|拒绝| Stop["停止查询，不发送本批资料"]
-    Guard -->|获准的必要结果| Call
+    Guard -->|获准的必要结果| Review{"预览并确认本次外发？"}
+    Review -->|已配置且复核通过| Call
+    Review -->|取消或权限变化| Stop
     Call -->|完成| Reply["显示回答和可用的用量记录"]
     Local --> Reply
+    Reply -->|外部配图| Image["先显示域名，确认完整地址后单独获取限尺寸图片"]
     Reply -->|建议业务变更| Approve["用户确认后交所属业务执行"]

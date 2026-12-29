@@ -1,4 +1,4 @@
-param([string]$Studio = 'D:\APPS\DevEco Studio', [string]$PublicDir, [switch]$Prepare, [switch]$Install)
+param([string]$Studio = 'D:\APPS\DevEco Studio', [switch]$Prepare, [switch]$Install)
 $ErrorActionPreference = 'Stop'
 $previousPath = $env:Path
 $previousJava = $env:JAVA_HOME
@@ -16,15 +16,6 @@ try {
     Copy-Item ../Android/app/src/main/res/drawable-nodpi/mint_coast.png AppScope/resources/base/media/mint_coast.png
     & "$Studio\tools\node\node.exe" prepare.mjs
     if ($LASTEXITCODE) { throw 'Asset preparation failed' }
-    if (!$PublicDir) {
-        $PublicDir = '../.local/student-public'
-        if (!(Test-Path $PublicDir) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-            $common = git rev-parse --path-format=absolute --git-common-dir
-            if ($common) { $PublicDir = Join-Path (Split-Path $common) '.local/student-public' }
-        }
-    }
-    & "$Studio\tools\node\node.exe" gateway.mjs $PublicDir
-    if ($LASTEXITCODE) { throw 'Gateway preparation failed' }
     if ($Prepare) { return }
     & "$Studio\tools\hvigor\bin\hvigorw.bat" --mode module -p product=default -p module=entry@default -p buildMode=debug assembleHap --no-daemon
     if ($LASTEXITCODE) { throw "Hvigor failed ($LASTEXITCODE)" }

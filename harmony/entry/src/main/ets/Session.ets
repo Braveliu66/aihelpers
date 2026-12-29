@@ -8,7 +8,7 @@ import { endpoint } from './Gateway'
 import { preferences, relationalStore } from '@kit.ArkData'
 import { Account, restoreAccount, refreshAccount, logoutAccount } from './Account'
 import { LocalStore } from './FocusLogic'
-import { request, getPhoto } from './Transport'
+import { request, getPhoto, libraryFile } from './Transport'
 import { vibrator } from '@kit.SensorServiceKit'
 import { cards, groups, recordKey, DataSource, PreviewSource } from './Preview'
 
@@ -35,6 +35,7 @@ const icons: Record<string, Resource> = {
   '创新学分': $r('app.media.mint_badge_check'), '首页卡片': $r('app.media.mint_panels_top_left'),
   '数据与同步': $r('app.media.mint_cloud'), '隐私与安全': $r('app.media.mint_shield_check'),
   '账号登录': $r('app.media.mint_user_round'), '学校身份': $r('app.media.mint_badge_check'),
+  '组织认证': $r('app.media.mint_badge_check'), '问题反馈': $r('app.media.mint_messages_square'),
   '外观与动效': $r('app.media.mint_eye'), '我的 AI 伙伴': $r('app.media.mint_sparkles'),
   '记忆管理': $r('app.media.mint_bookmark'), '管理关注': $r('app.media.mint_heart'),
   '联合规划': $r('app.media.mint_layout_grid'), '技能库': $r('app.media.mint_book_open'),
@@ -60,6 +61,9 @@ export class Session implements LocalStore {
   homeHidden: string[] = []
   homeEvent:string = ''
   identityRevision:number = 0
+  modelRevision: number = 0
+  libraryRevision: number = 0
+  runAllowed?: () => boolean
   homeEditing: boolean = false
   homePicker: boolean = false
   motion: boolean = true
@@ -74,6 +78,8 @@ export class Session implements LocalStore {
   messages: string[] = []
   name: string = ''
   profileAvatar: string = ''
+  profileReview: string = ''
+  profileRequest: number = 0
   signedIn: boolean = false
   school: boolean = false
   demo: boolean = false
@@ -82,16 +88,19 @@ export class Session implements LocalStore {
   gradesHidden: boolean = false
   inboxUnread: number = 0
   inboxEpoch: number = 0
+  backgroundChecking: boolean = false
   onTaskChange: () => void = () => {}
+  onTaskEdit: () => void = () => {}
   onForgetSchool: () => void = () => {}
   schoolRevision: number = 0
+  schoolUpdate: number = 0
   offlineSchedule: boolean = false
   scheduleReady: boolean = false
   lessons: string[] = []
   account: Account | undefined = undefined
   prefs?: preferences.Preferences
   private store?: relationalStore.RdbStore
-  refreshSchedule: () => void = () => {}
+  refreshSchedule: (force?:boolean) => void = () => {}
   onIdentity: () => void = () => {}
   browseCampus: () => void = () => {}
   onLogin: () => void = () => {}
@@ -106,9 +115,8 @@ export class Session implements LocalStore {
   deadline: number = 0
 
   open(name: string, param: string = ''): void {
-    if (!this.demo && (name === '学校身份' || (name === '账号资料' && !this.account))) {
-      name = name === '学校身份' ? '教务处登录' : '账号登录'
-    }
+    if (!this.demo && name === '学校身份') name = this.account ? '账号资料' : '教务处登录'
+    if (!this.demo && name === '账号资料' && !this.account) name = '账号登录'
     if (!this.demo && name === '校园知识库') {
       this.browseCampus()
       return
@@ -125,9 +133,9 @@ export class Session implements LocalStore {
       const account = await restoreAccount()
       if (account) this.accept(account)
       else this.reset(false)
-    } catch {
+    } catch (e) {
       this.reset(false)
-      this.notify('无法恢复登录，请解锁设备后重试')
+      this.notify((e as Error).message === 'Gateway changed' ? '服务地址已更新，请重新登录' : '无法恢复登录，请解锁设备后重试')
     } finally {
       this.busy = false
     }
@@ -164,11 +172,9 @@ export class Session implements LocalStore {
         this.small = plan.small
         this.links = plan.links
       }
+      const pins = this.readLocal('features.pins')
+      if (pins) this.pins = this.validPins(JSON.parse(pins) as string[])
       if (!this.prefs) return
-      const options: string[] = []
-      groups.forEach((g: string[]) => options.push(...g))
-      this.pins = (this.prefs.getSync('pins', this.pins) as string[])
-        .filter((v: string, i: number, values: string[]) => options.includes(v) && values.indexOf(v) === i).slice(0, 4)
       if (!raw) {
         // 0.0.7 的全机偏好只含卡片名称。首次保存后按当前账号独立读取。
         this.layout = (this.prefs.getSync('layout', this.layout) as string[]).filter((v: string) => cards.includes(v))
@@ -182,11 +188,21 @@ export class Session implements LocalStore {
     }
   }
 
+  private validPins(items:string[]):string[] {
+    return items.filter((v:string,i:number) => groups.some((g:string[]) => g.includes(v)) && items.indexOf(v) === i).slice(0,4)
+  }
+
+  savePins(items:string[]):boolean {
+    const next = this.validPins(items)
+    if (!this.demo && !this.saveLocal('features.pins',JSON.stringify(next))) return false
+    this.pins = next
+    return true
+  }
+
   savePreferences(): void {
     if (this.demo) return
     if (!this.prefs) { this.notify('本次布局仅在当前会话有效'); return }
     try {
-      this.prefs.putSync('pins', this.pins)
       this.prefs.putSync('motion',this.motion)
       this.prefs.putSync('feedback', this.switches.includes('触觉反馈'))
       this.prefs.flush().catch(() => this.notify('布局保存失败'))
@@ -197,18 +213,20 @@ export class Session implements LocalStore {
 
   setGradesHidden(hidden: boolean): void {
     if (!this.account || !this.saveLocal('grades.hidden', hidden ? '1' : '0')) return
+    if (this.gradesHidden !== hidden) this.modelRevision++
     this.gradesHidden = hidden
     if (hidden) this.replace('重要事情', [])
   }
 
-  async prepareSchool(): Promise<void> {
+  async prepareSchool(force:boolean = false): Promise<void> {
     const owner = this.account
     const revision = this.schoolRevision
+    const update = this.schoolUpdate
     for (const section of ['exams', 'scores', 'gpa', 'profile', 'progress', 'cet', 'innovation', 'rooms', 'jobs']) {
-      if (!owner || owner !== this.account || !this.school || revision !== this.schoolRevision) return
+      if (!owner || owner !== this.account || !this.school || revision !== this.schoolRevision || update !== this.schoolUpdate) return
       if (this.gradesHidden && ['scores', 'gpa', 'cet'].includes(section)) continue
       const path = 'school/' + section
-      if (this.cache.currentDay(path)) continue
+      if (!force && this.cache.currentDay(path)) continue
       try {
         await this.api(path)
         if (section === 'exams' && owner === this.account && revision === this.schoolRevision) this.homeRevision++
@@ -224,6 +242,7 @@ export class Session implements LocalStore {
   }
 
   clearCache(module: string = ''): boolean {
+    this.modelRevision++
     if (module === 'school') {
       this.schoolRevision++
       this.onForgetSchool()
@@ -235,7 +254,7 @@ export class Session implements LocalStore {
     return this.cache.clear(module)
   }
 
-  async api(path: string, method: string = 'GET', body: string = ''): Promise<string> {
+  async api(path: string, method: string = 'GET', body: string = '', active?: () => boolean): Promise<string> {
     const owner = this.account
     const module = method === 'GET' ? cacheModule(path) : ''
     const school = module === 'school'
@@ -245,17 +264,23 @@ export class Session implements LocalStore {
     const route = path + (version ? '?version=' + version : '')
     try {
       const raw = await this.withToken<string>((token: string) =>
-        request(route, method, body, token, module && !school ? check : undefined))
-      if (this.account !== owner) throw new Error('Session changed')
+        request(route, method, body, token, module && !school ? check : undefined), active)
+      if (this.account !== owner || (active && !active())) throw new Error('Session changed')
       if (school) {
         if (epoch !== this.cache.schoolEpoch) throw new Error('Session changed')
         const data = schoolResult(path, raw, check.body)
         if (data !== 'null' && (path !== 'school/schedule/snapshot' || snapshotTag(data))) {
           if (!this.cache.write(path, data, changeTag(path, check, data))) this.notify('本次教务记录未能保存到手机')
+          else if (path === 'school/schedule/snapshot' || path === 'school/exams') this.onTaskChange()
         }
         return data
       }
       if (method === 'PUT' && path === 'school/profile/verification') this.clearCache()
+      if (!this.runAllowed && method === 'GET') {
+        const opened = path === 'friendship/status' ? 'friendship.opened' :
+          path === 'experiences/me' || path.split('?')[0] === 'experiences' ? 'experience.opened' : ''
+        if (opened && this.readLocal(opened) !== '1') this.saveLocal(opened,'1')
+      }
       if (module && epoch === this.cache.epoch) {
         this.cache.authorize(path, raw)
         if (check.received) this.cache.write(path, raw, check.received)
@@ -267,6 +292,9 @@ export class Session implements LocalStore {
       const reason = (e as Error).message
       if (owner && this.account === owner && reason === 'Network unavailable') this.cache.disconnected()
       if (this.account === owner && owner && (reason === 'HTTP 403' || reason === 'HTTP 404')) {
+        if (path === 'friendship/status' || path.startsWith('friendship/sync?')) this.saveLocal('friendship.opened','')
+        if (path === 'experiences/me') this.saveLocal('experience.opened','')
+        if (path === 'market/inbox') this.saveLocal('market.opened','')
         if ((school || /^school\/[a-z]+\/refresh$/.test(path)) && reason === 'HTTP 403') {
           this.school = false
           this.clearCache('school')
@@ -294,22 +322,36 @@ export class Session implements LocalStore {
     }
   }
 
-  private async withToken<T>(send: (token: string) => Promise<T>): Promise<T> {
+  async libraryUpload(id: string, base: number, bytes: ArrayBuffer, active?: () => boolean): Promise<string> {
+    return await this.withToken<string | ArrayBuffer>((token: string) => libraryFile(id,token,base,bytes),active) as string
+  }
+
+  async libraryDownload(id: string, active?: () => boolean): Promise<ArrayBuffer> {
+    return await this.withToken<string | ArrayBuffer>((token: string) => libraryFile(id,token),active) as ArrayBuffer
+  }
+
+  private async withToken<T>(send: (token: string) => Promise<T>, active?: () => boolean): Promise<T> {
     const account = this.account
     if (!account || this.demo) throw new Error('HTTP 401')
+    const current = (): boolean => this.account === account && (!active || active()) && (!this.runAllowed || this.runAllowed())
+    if (!current()) throw new Error('Session changed')
     const token = account.token
     let result: T
     try {
       result = await send(token)
     } catch (e) {
-      if (this.account !== account || (e as Error).message !== 'HTTP 401') throw new Error((e as Error).message)
+      // 后台扩展运行在独立进程，不能与前台竞争轮换一次性续期凭据。
+      if (this.runAllowed || !current() || (e as Error).message !== 'HTTP 401') throw new Error((e as Error).message)
       try {
         if (account.token === token) {
           const next = await refreshAccount(account)
           if (this.account !== account) throw new Error('Session changed')
           account.token = next.token
           account.refreshToken = next.refreshToken
+          account.authenticated = next.authenticated
+          account.profileVersion = next.profileVersion
         }
+        if (!current()) throw new Error('Session changed')
         result = await send(account.token)
       } catch (error) {
         if (this.account === account && (error as Error).message === 'HTTP 401') {
@@ -319,14 +361,14 @@ export class Session implements LocalStore {
         throw new Error((error as Error).message)
       }
     }
-    if (this.account !== account) throw new Error('Session changed')
+    if (!current()) throw new Error('Session changed')
     return result
   }
 
-  accept(account: Account): void {
+  accept(account: Account, forceSchool:boolean = false): void {
     this.reset(false, account)
     this.onLogin()
-    this.refreshSchedule()
+    this.refreshSchedule(forceSchool)
   }
 
   enterDemo(): void {
@@ -372,6 +414,9 @@ export class Session implements LocalStore {
     this.small = []
     this.links = []
     this.identityRevision++
+    this.modelRevision++
+    this.profileReview = ''
+    this.profileRequest++
     this.homeHighlights = []
     this.homeHidden = []
     this.homeEvent = ''
@@ -469,23 +514,44 @@ export class Session implements LocalStore {
     }
   }
 
+  readRequired(key: string): string {
+    if (!this.store || this.demo) throw new Error('Storage')
+    const value = this.readLocal(key)
+    if (this.failedReads.has(key)) throw new Error('Storage')
+    return value
+  }
+
   saveLocal(key: string, value: string, secondKey: string = '', secondValue: string = ''): boolean {
+    const changes = new Map<string,string>()
+    changes.set(key,value)
+    if (secondKey) changes.set(secondKey,secondValue)
+    return this.saveLocalBatch(changes)
+  }
+
+  saveLocalBatch(changes: Map<string,string>): boolean {
     if (this.demo) return false
+    if (this.runAllowed && !this.runAllowed()) return false
     if (!this.store) { this.notify('本机存储暂不可用'); return false }
-    if (this.failedReads.has(key) || this.failedReads.has(secondKey)) {
-      this.notify('读取失败，请重新打开页面再保存')
-      return false
+    if (!changes.size) return true
+    const values: string[] = []
+    const owner = this.owner()
+    for (const key of changes.keys()) {
+      if (this.failedReads.has(key)) {
+        this.notify('读取失败，请重新打开页面再保存')
+        return false
+      }
+      values.push(owner,key,changes.get(key) ?? '')
     }
     try {
-      const values: string[] = [this.owner(), key, value]
-      if (secondKey) values.push(this.owner(), secondKey, secondValue)
-      this.store.executeSync('INSERT OR REPLACE INTO local_data(owner,name,body) VALUES(?,?,?)' +
-        (secondKey ? ',(?,?,?)' : ''), values)
-      return true
+      this.store.executeSync('INSERT OR REPLACE INTO local_data(owner,name,body) VALUES' +
+        '(?,?,?),'.repeat(changes.size).slice(0,-1), values)
     } catch {
       this.notify('本机保存失败，请重试')
       return false
     }
+    if (changes.has('class-times') || changes.has('focusTimer')) this.onTaskChange()
+    if (changes.has('library.sync.v1') || changes.has('library.index.v1')) this.libraryRevision++
+    return true
   }
 
   taskId(row: string): string {
@@ -548,7 +614,34 @@ export class Session implements LocalStore {
     return this.writeTasks([],ids,epoch)
   }
 
-  private writeTasks(changes: TaskDoc[], remove: string[], epoch: number): boolean {
+  tasksReady(): boolean {
+    return !!this.store && !this.failedReads.has('tasks')
+  }
+
+  get remindersAvailable(): boolean {
+    return this.tasksReady() && !this.failedReads.has('messages.options') && !this.failedReads.has('class-times') &&
+      !this.failedReads.has('focusTimer')
+  }
+
+  commitTaskSync(changes: TaskDoc[], remove: string[], epoch: number, state: string): boolean {
+    if (!this.account || !state || this.failedReads.has('task.sync')) return false
+    return this.writeTasks(changes,remove,epoch,state)
+  }
+
+  private attachmentHashes(docs: TaskDoc[]): Set<string> {
+    const hashes = new Set<string>()
+    for (const d of docs) {
+      if (d.attachments) for (const item of d.attachments) hashes.add(item.hash)
+    }
+    return hashes
+  }
+
+  dropTaskBytes(hash: string): void {
+    if (!this.tasksReady() || this.demo || !/^[a-f0-9]{64}$/.test(hash) || this.attachmentHashes(this.taskDocs).has(hash)) return
+    this.store?.executeSync('DELETE FROM local_data WHERE owner=? AND name LIKE ?',[this.owner(),'task.bytes.'+hash+'.%'])
+  }
+
+  private writeTasks(changes: TaskDoc[], remove: string[], epoch: number, state: string = ''): boolean {
     const db = this.store
     if (!db || this.demo || this.failedReads.has('tasks')) { this.notify('本机存储暂不可用'); return false }
     if (epoch !== this.taskEpoch) { this.notify('待办已有变化，请重新打开'); return false }
@@ -576,6 +669,13 @@ export class Session implements LocalStore {
             'ON CONFLICT(owner,task_id) DO UPDATE SET body=excluded.body,done=excluded.done,finished_ms=excluded.finished_ms,details=excluded.details',
             [owner,row,d.done ? 1 : 0,d.finished,d.id,JSON.stringify(d)])
         }
+        const kept = this.attachmentHashes(next)
+        for (const hash of this.attachmentHashes(this.taskDocs)) {
+          if (!kept.has(hash) && /^[a-f0-9]{64}$/.test(hash)) {
+            db.executeSync('DELETE FROM local_data WHERE owner=? AND name LIKE ?',[owner,'task.bytes.'+hash+'.%'])
+          }
+        }
+        if (state) db.executeSync('INSERT OR REPLACE INTO local_data(owner,name,body) VALUES(?,?,?)',[owner,'task.sync',state])
         db.commit()
       } catch (err) {
         db.rollBack()
@@ -587,6 +687,7 @@ export class Session implements LocalStore {
     }
     this.publishTasks(next)
     this.onTaskChange()
+    if (!state) this.onTaskEdit()
     return true
   }
 

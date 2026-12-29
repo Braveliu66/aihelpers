@@ -1,13 +1,27 @@
 ---
-title: Android 校园问答 · 什么许可可以复用
+title: 校园问答 · 哪些许可可以复用
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantSettings.kt Android/app/src/main/java/cn/youpu/campus/AssistantScreen.kt
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantSettings.kt Android/app/src/main/java/cn/youpu/campus/AssistantScreen.kt harmony/entry/src/main/ets/ModelPanel.ets harmony/entry/src/main/ets/ModelTools.ets harmony/entry/src/main/ets/Session.ets
+%% @test harmony/test/modelTools.test.mjs | preloaded campus facts need separate preview, never enter the next chat or usage, and expire on withdrawal | 鸿蒙手动读取与外发分开，结果不进后续对话和用量，撤权失效
+%% @test harmony/test/modelTools.test.mjs | photo requires its own review, leaving during picker and withdrawal during reply discard late data | 鸿蒙单图需确认为本次发送，退出和撤权丢弃迟到结果
+%% @test harmony/test/modelTools.test.mjs | a consent flag alone, a changed draft or a newer school sync cannot release an unreviewed request | 核对预览与发送一致，期间发生同步则取消
+%% @test harmony/test/modelReply.test.mjs | an external illustration needs one confirmation per attempt and discards results after exit | 查看配图每次独立确认，退出丢弃结果
 %% @test Android/app/src/test/java/cn/youpu/campus/AssistantToolsTest.kt | legacyLocalGrantsNeverEnableExternalSharing | 旧本机许可不自动获得外发权限
 %% @test Android/app/src/test/java/cn/youpu/campus/AssistantAccessTest.kt | hidingAndShowingGradesAgainLeavesOnlyEarlierGradeResultsInvalid | 隐藏后重新显示成绩不恢复先前结果
 %% @gap 新旧许可在换模型和地址后的差异仅核对了实现与界面，缺少直接自动化用例。
-%% @topic 模型授权 | docs/01-产品需求.md#奶蛙校园问答 · Android 0.24-dev | docs/05-测试与验收.md#2026-12-26 · 奶蛙流式校园问答 | assistant/flow.mmd assistant/impl/tools.mmd | 本机读取与外发分开授权。普通对话可按类别记住，访客和独立对话每次确认，可撤回。拒绝首次预取时模型请求为零。单题最多四次请求，压缩和规划另计费。校园资料与回答不写历史、摘要或导出。换模型后旧版许可失效，新版未撤销许可保留，仅静态核对。
+%% @topic 模型授权 | docs/01-产品需求.md#奶蛙校园问答 · Android 0.24-dev | docs/05-测试与验收.md#2026-12-26 · 奶蛙流式校园问答 | assistant/flow.mmd assistant/impl/tools.mmd | 本机读取与外发分开授权。Android 普通对话可按类别记住，访客和独立对话每次确认，可撤回。换模型后旧版许可失效，新版未撤销许可保留，仅静态核对。鸿蒙限登录后本人逐次确认，单图与校园资料只供本题使用。拒绝首次预取时模型请求为零。校园查询每题最多四次请求，压缩和规划另计费。校园资料与回答不写历史、摘要或导出。
 flowchart TD
-    Type["普通聊天需要向模型发送某类资料"] --> Fresh{"访客、独立对话或本次需重问？"}
+    Type["Android 普通聊天需要发送某类资料"] --> Fresh{"访客、独立对话或本次需重问？"}
+    Harmony["鸿蒙本人勾选类别或手动选图"] -->|校园查询| Local{"本次同意读取且权限有效？"}
+    Harmony -->|选图| Preview["核对图文、接收方、费用和本题资料"]
+    Local -->|否| Stop
+    Local -->|是| Preview
+    Preview -->|拒绝| Stop
+    Preview -->|仅本次| Recheck{"账号、资料、模型仍有效？"}
+    Recheck -->|是| Send["发送一次，第四轮关闭工具"]
+    Send -->|模型建议补查选中类别| Local
+    Recheck -->|否| Clear["停止并清除临时内容"]
+    Revoke["撤权、清除缓存、隐藏成绩或切号"] --> Clear
     Fresh -->|是| Ask["请求本人确认"]
     Fresh -->|否| Saved{"还保留该类长期外发许可？"}
     Saved -->|没有或已撤销| Ask

@@ -3,12 +3,12 @@ import { TaskDoc } from './TaskData'
 import { fresh, FriendDraft, roundDate, modes, genders, stamp } from './FriendsData'
 
 interface Peer {
-  avatar?: string
+  avatarVersion?: string
   id: string
   publicId: string
   nickname: string
   gender: string
-  verifiedStudent: boolean
+  authenticated: boolean
   showCollege?: boolean
   showGrade?: boolean
   showInterests?: boolean
@@ -55,6 +55,7 @@ interface CardList {
 export class FriendResultCard {
   id: string = ''
   peer: string = ''
+  avatarVersion: string = ''
   name: string = ''
   matched: boolean = false
   selected: boolean = false
@@ -114,6 +115,7 @@ export interface FriendThread {
   invites: FriendInvite[]
   id: string
   peer: string
+  avatarVersion: string
   name: string
   unread: number
   friendship: string
@@ -212,9 +214,8 @@ function uuid(value: string): string {
 }
 
 function identity(peer: Peer): string {
-  if (peer.verifiedStudent !== true || !peer.nickname || !['male','female'].includes(peer.gender)) throw new Error('HTTP 403')
-  const avatar = ['🌱','🦊','🐳','🐸','🍊','🪐','🐼','🌙'][Number(peer.avatar?.slice(-2)) - 1] ?? '🌱'
-  return avatar + ' ' + peer.nickname + ' · ' + genders[peer.gender] + ' · 在读已核验'
+  if (peer.authenticated !== true || !peer.nickname || !['male','female'].includes(peer.gender)) throw new Error('HTTP 403')
+  return peer.nickname + ' · ' + genders[peer.gender] + ' · 教务已认证'
 }
 
 function basis(keys: string[] = []): string {
@@ -227,6 +228,7 @@ function resultCard(row: ResultCard, now: number, started: number): FriendResult
   c.id = uuid(row.matchId)
   c.peer = uuid(p.publicId)
   c.name = identity(p)
+  c.avatarVersion = p.avatarVersion ?? ''
   c.selected = row.decision === 'accept'
   c.matched = row.state === 'matched'
   c.until = stamp(row.decisionUntil)
@@ -331,7 +333,7 @@ export class FriendSocialData {
             respond: invite.state === 'pending' && invite.mine === false && invite.at > now })
         }
       }
-      return { id: uuid(c.id), peer: uuid(c.peer.id), name: identity(c.peer), unread: c.unread,
+      return { id: uuid(c.id), peer: uuid(c.peer.id), name: identity(c.peer), avatarVersion: c.peer.avatarVersion ?? '', unread: c.unread,
         activities: ['partner','combined'].includes(c.resultMode) ? c.commonActivities ?? [] : [], now: now,
         friendship: c.friendship, partner: c.partner, lines: lines, invites: invites }
     })

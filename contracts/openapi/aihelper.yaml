@@ -8,7 +8,7 @@ externalDocs:
   url: ./admin.yaml
 servers:
   - url: https://appa.braveniu.top
-    description: Android 正式包。统一账号入口，无设备配对。Cloudflare 终止 HTTPS 后经隧道校验源站证书。管理后台、电脑知识库页面与电脑换码不公开。
+    description: Android 正式包和鸿蒙客户端。统一账号入口，无设备配对。Cloudflare 终止 HTTPS 后经隧道校验源站证书。管理后台、电脑知识库页面与电脑换码不公开。
   - url: https://{host}:{port}
     variables:
       host:
@@ -23,6 +23,39 @@ servers:
       host: {default: student.example.org}
       port: {default: "443"}
 paths:
+  /api/v1/feedback:
+    post:
+      summary: 登录用户向本机管理后台提交问题反馈
+      description: 每账号一小时最多 5 条新反馈。同一账号以同一请求编号重试相同内容返回原回执。正文去除首尾空白后校验，不接收截图、日志或附加资料。
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, category, content, platform, version]
+              properties:
+                requestId: {type: string, format: uuid}
+                category: {type: string, enum: [bug, suggestion, other]}
+                content: {type: string, minLength: 1, maxLength: 1000}
+                platform: {type: string, enum: [harmony]}
+                version: {type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$', maxLength: 32}
+      responses:
+        '200':
+          description: 已持久化的反馈编号
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, format: uuid}
+        '400': {description: 请求字段或正文无效}
+        '401': {description: 未登录、账号被停用或会话失效}
+        '409': {description: 同一请求编号已提交不同内容}
+        '429': {description: 已达到提交频率上限}
   /api/v1/tasks/sync/preview:
     post:
       summary: 预览本机将合并的账号待办和原件用量
@@ -2815,8 +2848,8 @@ components:
       type: object
       properties:
         orgId: {type: string, description: 认证组织标识，个人投稿留空}
-        nickname: {type: string, maxLength: 30}
-        avatar: {type: string}
+        nickname: {type: string, maxLength: 30, description: 署名由服务器确定，兼容旧客户端的昵称字段}
+        avatar: {type: string, readOnly: true, description: 历史活动头像标识，投稿不再单独提交头像}
         poster: {type: string}
         qr: {type: string}
         title: {type: string, maxLength: 100}

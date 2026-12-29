@@ -1,5 +1,5 @@
 import { Account } from './Account'
-import { restoreAppearance } from './ProfileData'
+import { PublisherChoice } from './Publisher'
 import { Session } from './Session'
 import { pickJpeg } from './BoardPhoto'
 import { MarketItem, MarketThread, marketPrice, marketTime } from './MarketData'
@@ -29,7 +29,6 @@ export struct MarketPublish {
   @State error: string = ''
   @State draft: ListingDraft = new ListingDraft()
   @State name: string = ''
-  @State nickname: string = ''
   @State gender: string = ''
   @State show: boolean = false
   @State expanded: string = ''
@@ -111,7 +110,7 @@ export struct MarketPublish {
     this.busy = true
     try {
       if (op === 'publish') await desk.publish(this.draft)
-      else if (op === 'profile') await desk.profile(this.name, this.show)
+      else if (op === 'profile') await desk.profile(this.show)
       else if (item) await desk.manage(op, item, buyer, this.removal === op && this.expanded === item.id)
       else return
       if (this.owner !== this.s.account || !this.owner) return
@@ -122,8 +121,8 @@ export struct MarketPublish {
     } catch (e) {
       if (!desk.active()) return
       const message = (e as Error).message
-      if (message === 'Invalid name' || message === 'Invalid listing') {
-        this.s.notify(message === 'Invalid name' ? '请检查昵称长度和特殊字符' : this.draft.issue())
+      if (message === 'Invalid listing') {
+        this.s.notify(this.draft.issue())
       } else if (['HTTP 403', 'HTTP 404', 'HTTP 409'].includes(message)) {
         this.error = '商品、身份或权限已变化，请刷新后再操作。'
       } else {
@@ -169,7 +168,9 @@ export struct MarketPublish {
       .onChange((v: string) => { this.draft.description = v })
     TextInput({ text: this.draft.place, placeholder: '面交区域，建议选择公共场所' }).maxLength(80)
       .onChange((v: string) => { this.draft.place = v })
-    Text(this.name + (this.show ? ' · 公开性别 ' + this.gender : '')).fontColor($r('app.color.ink'))
+    PublisherChoice({ s:this.s, selected:this.draft.orgId, change:(id:string) => this.draft.orgId = id })
+    Text(this.draft.orgId ? '使用组织署名，不展示个人性别' :
+      this.name + (this.show ? ' · 公开性别 ' + this.gender : '')).fontColor($r('app.color.ink'))
     Row({ space: 8 }) {
       Text(this.draft.city ? '威海同城，校外用户也能联系' : '仅本校可见').sellerNote().layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.draft.city }).selectedColor($r('app.color.teal'))
@@ -182,22 +183,17 @@ export struct MarketPublish {
 
   @Builder
   profile() {
-    Text('保存后，集市里的其他用户会看到你的昵称。').sellerNote()
-    TextInput({ text: this.name, placeholder: '集市昵称' }).maxLength(20).onChange((v: string) => { this.name = v })
-    if (this.nickname) {
-      Button('使用我的昵称').sellerLink().enabled(this.name !== this.nickname)
-        .onClick(() => { this.name = this.nickname })
-      Text('只填入当前草稿，保存资料后才在集市公开。').sellerNote()
-    }
+    Text('当前署名 · ' + this.name).sellerNote()
+    Button('前往账号资料修改昵称和头像').sellerLink().onClick(() => { this.dismiss(); this.s.open('账号资料') })
     if (this.gender) {
       Row({ space: 8 }) {
         Text('在集市公开性别 · ' + this.gender).sellerNote().layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.show }).selectedColor($r('app.color.teal'))
           .onChange((v: boolean) => { this.show = v })
       }.width('100%')
+      Button('保存性别展示设置').backgroundColor($r('app.color.teal')).width('100%')
+        .onClick(() => this.save('profile'))
     }
-    Button('保存集市资料').backgroundColor($r('app.color.teal')).width('100%')
-      .enabled(!!this.name.trim()).onClick(() => this.save('profile'))
   }
 
   @Builder
@@ -297,7 +293,6 @@ export struct MarketPublish {
     Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(['发布闲置', '我的商品', '编辑资料'], (label: string) => {
           Button(label).sellerLink().margin({ right: 6, bottom: 4 }).onClick(() => {
-            if (label === '编辑资料') this.nickname = restoreAppearance(this.s.readLocal('appearance')).nickname
             this.open(label)
           })
       })

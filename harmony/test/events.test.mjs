@@ -72,8 +72,10 @@ test('marks retain independent per-session flags, union on opt-in only and seria
 
 const service = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/EventService.ets', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, ''))
-const { loadEventCard, refreshEvents, setMark, setSync, saved, submitEvent, eventAction, draftProblem, moveMonth, eventRows } = await import('data:text/javascript;base64,' +
-  Buffer.from(source + '\n' + service).toString('base64'))
+const timetable = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/Timetable.ets', import.meta.url), 'utf8'))
+const { loadEventCard, refreshEvents, setMark, setSync, saved, submitEvent, eventAction, draftProblem, moveMonth, eventRows,
+  canManage, publisher, eventAgenda } = await import('data:text/javascript;base64,' +
+  Buffer.from([timetable, source, service].join('\n')).toString('base64'))
 
 function session(api) {
   const storage = new Map()
@@ -215,6 +217,71 @@ test('local attendance survives mark refresh without uploading personal status',
   assert.equal(saved(s).items[0].attended,true)
   await setMark(s,{...attended,followed:true})
   assert.deepEqual(writes,[{op:'mark',...mark}])
+})
+
+test('event publication uses approved identity and only an active organization can edit or cancel', async () => {
+  const posts = []
+  const s = session(async (path, method, body) => {
+    posts.push(JSON.parse(body))
+    return JSON.stringify({id,state:'published',version:2})
+  })
+  const byline = {nickname:'组织名称',orgId:second,orgVerified:true,avatarVersion:id}
+  const org = {...draft, id, version:1, owned:true, source:'org', orgId:second, byline, verified:true}
+  const manager = {...me, orgs:[{id:second,name:'组织名称'}]}
+  assert.equal(draftProblem({...draft,nickname:''}), '')
+  await submitEvent(s,draft,{avatar:'private'})
+  assert.equal('nickname' in posts[0],false)
+  assert.equal('avatar' in posts[0],false)
+  assert.equal(publisher(org),'组织名称')
+  assert.equal(canManage(org,manager),true)
+  assert.equal(canManage(org,me),false)
+  await submitEvent(s,org,{avatar:'forbidden'})
+  assert.equal(posts[1].orgId,second)
+  assert.equal('byline' in posts[1],false)
+  assert.equal('avatar' in posts[1],false)
+  for (const change of [{orgId:''},{byline:{...byline,orgVerified:false}},{verified:false},{owned:false}]) {
+    const denied = {...org,...change}
+    assert.equal(canManage(denied,manager),false)
+    await assert.rejects(submitEvent(s,denied,{}))
+    await assert.rejects(eventAction(s,denied,true,''))
+  }
+  assert.equal(posts.length,2)
+})
+
+test('agenda checks current local school copies only on opt-in and flags unknown periods and cancelled exams', () => {
+  const s = session(() => assert.fail('local only'))
+  s.account.expiresAt = 4102444800
+  s.school = true
+  s.taskDocs = []
+  s.saveLocal('class-times','10:00-11:45|')
+  const schedule = {weeks:[{scope:'示例',key:'第1周',checkedAt:'2026-12-28T12:00Z',data:{
+    term:'示例',week:'第1周',dates:['12/28','12/29','12/30','12/31','01/01','01/02','01/03'],
+    entries:[{name:'课堂',day:6,period:'1-2',sessions:[{}]},{name:'缺课时',day:7,period:'3-4',sessions:[{}]}]
+  }}]}
+  const exam = {课程名称:'考试课',考试具体时间:'2027年1月2日',start:'18:00',end:'20:00'}
+  const exams = [{data:exam},{data:{...exam,cancelled:true}},{data:{...exam,pending:true}}]
+  let reads=0
+  s.schoolCopy = path => { reads++; return JSON.stringify(path==='school/exams' ? exams : schedule) }
+  const days = ['2027-01-02','2027-01-03']
+  assert.deepEqual(eventAgenda(s,{},days).blocks,[])
+  assert.equal(reads,0)
+  const prefs = {school:true}
+  const agenda = eventAgenda(s,prefs,days)
+  assert.equal(reads,2)
+  assert.deepEqual(agenda.blocks.map(b=>b.start),['2027-01-02T10:00','2027-01-02T18:00'])
+  assert.deepEqual(agenda.uncertain,['2027-01-03'])
+  assert.match(agenda.warnings.join(' '),/考试/)
+  const choose = start => choices(page([{...event,sessions:[{...slot,start,end:''}]}]),[],now,undefined,agenda.blocks,agenda.uncertain)[0]
+  assert.match(choose(slot.start).reason,/课表/)
+  assert.match(choose('2027-01-02T19:59').reason,/考试/)
+  assert.equal(choose('2027-01-02T20:00').primary,true)
+  assert.equal(choose('2027-01-03T18:00').primary,false)
+  s.school=false
+  assert.deepEqual(eventAgenda(s,prefs,days).blocks,[])
+  s.school=true
+  s.account.expiresAt=1
+  assert.deepEqual(eventAgenda(s,prefs,days).blocks,[])
+  assert.equal(reads,2)
 })
 
 test('calendar retains day or clamps month end and mine keeps sessions grouped only for publications', () => {

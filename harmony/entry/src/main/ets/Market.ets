@@ -1,4 +1,5 @@
 import { MarketPublish } from './MarketPublish'
+import { ProfileAvatar } from './ProfileAvatar'
 import { MarketTools } from './MarketTools'
 import { Account } from './Account'
 import { parseGoods } from './MarketData'
@@ -278,7 +279,13 @@ export struct Market {
     Text('面交 · ' + item.place).fontColor($r('app.color.ink'))
     Text(marketTime(item.createdAt) + ' 发布').marketHint()
     Divider().color($r('app.color.rule'))
-    Text(item.seller.name).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+    Row({space:8}) {
+      ProfileAvatar({s:this.s,version:item.seller.byline?.avatarVersion ?? '',name:item.seller.name,side:32})
+      Text(item.seller.name).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      if (item.seller.byline?.orgId) {
+        Text(item.seller.byline?.orgVerified ? '认证组织' : '发布时已认证').marketHint()
+      }
+    }
     Text(identity(item.seller) + (item.seller.school ? ' · ' + item.seller.school : '')).marketHint()
     if (this.box && this.box.me.id !== item.seller.id) {
       MarketTools({ s: this.s, me: this.box.me.id, peer: item.seller, item: item, changed: () => this.load() })
@@ -374,7 +381,7 @@ export struct Market {
           this.browse(this.box)
         }
       } else if (!this.busy && !this.error) {
-        Text('首次进入时，服务器会创建集市档案并分配随机昵称。').marketHint()
+        Text('首次进入时会创建集市档案，个人署名使用已通过审核的账号资料。').marketHint()
         Button('进入' + this.page).backgroundColor($r('app.color.teal')).onClick(() => this.load(true))
       }
       if (this.busy) {

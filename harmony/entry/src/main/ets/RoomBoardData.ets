@@ -10,9 +10,9 @@ interface Snapshot extends Batch {
 }
 
 // 与 Android schoolResponse 一致，整批教室必须覆盖完整周次，校验通过后才能写缓存。
-export function validateRoomBatch(raw: string): void {
+export function validateRoomBatch(raw: string): boolean {
   const data = JSON.parse(raw) as Snapshot | null
-  if (data === null) return
+  if (data === null || (Array.isArray(data.rooms) && !data.rooms.length)) return false
   if (!Array.isArray(data.rooms) || !Number.isInteger(data.first_week) || !Number.isInteger(data.last_week) ||
     data.first_week < 1 || data.last_week > 53 || data.last_week < data.first_week) throw new Error('rooms')
   const seen = new Set<number>()
@@ -22,6 +22,20 @@ export function validateRoomBatch(raw: string): void {
     seen.add(room.week)
   }
   if (seen.size !== data.last_week - data.first_week + 1) throw new Error('weeks')
+  return true
+}
+
+// 只在用户点击刷新、平台已返回完整响应后判断。筛选结果不参与判断。
+export function roomSnapshotNeedsSync(raw: string, schedule: string): boolean {
+  const data = JSON.parse(raw) as Snapshot | null
+  if (!data || !data.rooms.length) return true
+  if (!schedule) return false
+  try {
+    const term = parseWeeks(schedule)[0]?.term
+    return !!term && term !== data.term
+  } catch {
+    return false
+  }
 }
 
 export interface RoomWeek {
@@ -46,7 +60,7 @@ export class RoomCalendar {
       return
     }
     if (data === null) {
-      this.error = '尚未获取空教室数据，请等待管理员核验采集账号。'
+      this.error = '尚未获取空教室数据。'
       return
     }
     let weeks: Week[] = demoWeeks

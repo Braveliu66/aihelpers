@@ -1,11 +1,7 @@
-interface Verification {
-  bound: boolean
-  authorized: boolean
-  verified: boolean
-  pending?: boolean
-}
-
 interface RoundStatus {
+  authenticated: boolean
+  gender: string
+  registration?: Registration
   eligible: boolean
   paused?: boolean
   registered: boolean
@@ -40,8 +36,7 @@ interface History {
 export class FriendsSnapshot {
   checkedAccess: boolean = false
   bound: boolean = false
-  authorized: boolean = false
-  pending: boolean = false
+  missingGender: boolean = false
   paused: boolean = false
   reason: string = ''
   round: string = ''
@@ -86,7 +81,7 @@ function ownRegistration(mine: Registration): string {
 
 export function friendError(message: string): string {
   if (message === 'HTTP 401') return '登录已失效，请重新登录。'
-  if (message === 'HTTP 403') return '当前没有查看资格，请重新核对学籍授权和交友状态。'
+  if (message === 'HTTP 403') return '当前没有查看资格，请重新核对教务身份和交友状态。'
   if (message === 'HTTP 404' || message === 'HTTP 503') return '同频交友暂不可用，请稍后重试。'
   if (message === 'HTTP 409') return '本期状态或资料版本已改变，请刷新后重试。'
   if (message === 'HTTP 400' || message === 'HTTP 422') return '请检查填写内容及报名条件。'
@@ -106,20 +101,15 @@ async function get(path: string, send: Request, active: () => boolean): Promise<
 // Checking status never grants verification, registers or retrieves other students.
 export async function readFriends(send: Request, active: () => boolean): Promise<FriendsSnapshot> {
   const view = new FriendsSnapshot()
-  const check = JSON.parse(await get('school/profile/verification', send, active)) as Verification
-  view.checkedAccess = true
-  view.bound = check.bound === true
-  view.authorized = check.authorized === true
-  view.pending = check.pending === true
-  if (check.bound !== true || check.authorized !== true || check.verified !== true) {
-    view.reason = !check.bound ? '当前账号未关联本校教务身份。' : check.pending ? '学籍正在核验，请稍后刷新。' :
-      !check.authorized ? '还没有本校学籍核验授权。' : '没有有效的在读核验结果，请先完成学籍核验。'
-    return view
-  }
   const status = JSON.parse(await get('friendship/status', send, active)) as RoundStatus
-  if (status.eligible !== true || status.paused === true) {
-    view.paused = status.eligible === true && status.paused === true
-    view.reason = status.paused === true ? '交友已暂停，匹配、联系和消息收取均已暂停。' : '当前账号暂不具备同频交友资格。'
+  view.checkedAccess = true
+  view.bound = status.authenticated === true
+  view.missingGender = view.bound && !['female', 'male'].includes(status.gender)
+  if (!view.bound || view.missingGender || status.eligible !== true || status.paused === true) {
+    view.paused = view.bound && !view.missingGender && status.eligible === true && status.paused === true
+    view.reason = !view.bound ? '请使用本校教务账号登录，或完成有效绑定。' :
+      view.missingGender ? '教务个人信息缺少有效性别，请先同步个人信息。' :
+      view.paused ? '交友已暂停，匹配、联系和消息收取均已暂停。' : '当前交友权限已暂停。'
     return view
   }
   if (typeof status.registered !== 'boolean' || (!states[status.resultState] && status.resultState !== 'none')) {
@@ -131,8 +121,8 @@ export async function readFriends(send: Request, active: () => boolean): Promise
   view.reveal = stamp(status.revealAt)
   view.registered = status.registered
   if (status.registered) {
-    const mine = await get('friendship/rounds/' + view.round + '/registration', send, active)
-    view.registration = ownRegistration(JSON.parse(mine) as Registration)
+    const mine = status.registration ?? JSON.parse(await get('friendship/rounds/' + view.round + '/registration', send, active)) as Registration
+    view.registration = ownRegistration(mine)
   }
   if (status.resultState !== 'none') {
     const history = JSON.parse(await get('friendship/history', send, active)) as History
@@ -222,7 +212,7 @@ export class FriendDraft {
   lower: boolean = false
   answer: string = ''
   registered: boolean = false
-  card: FriendCard = { nickname: '', avatar: 'avatar_01', intro: '', interests: [], showGrade: false,
+  card: FriendCard = { nickname: '', avatar: '', intro: '', interests: [], showGrade: false,
     showCollege: false, showInterests: false, paused: false, revision: 0 }
   questions: Questions = { version: 0, tags: [], activities: [], items: [], weeklyQuestion: '', weeklyOptions: [] }
   answers: Record<string, number> = {}
@@ -236,7 +226,7 @@ export class FriendDraft {
   }
 
   missing(): string {
-    if (this.card.paused || !['male', 'female'].includes(this.own)) return '请核对学籍和交友卡状态。'
+    if (this.card.paused || !['male', 'female'].includes(this.own)) return '请核对教务身份和交友卡状态。'
     if (this.mode !== 'friendship' && !this.activities.length) return '请先保存活动和可用时间。'
     if (this.mode !== 'partner' && !this.card.interests.length && !Object.keys(this.answers).length && !this.traits) {
       return '请先填写兴趣或回答至少一道性格问题。'
@@ -253,16 +243,14 @@ export function preferredGender(mode: string, own: string): string {
 }
 
 export interface FriendIdentity extends RoundStatus {
-  gender: string
   grade?: string
   college?: string
 }
 
 export async function fresh(d: FriendDraft, send: Request, active: () => boolean): Promise<FriendIdentity> {
-  const check = JSON.parse(await get('school/profile/verification', send, active)) as Verification
-  if (check.bound !== true || check.authorized !== true || check.verified !== true) throw new Error('HTTP 403')
   const status = JSON.parse(await get('friendship/status', send, active)) as FriendIdentity
-  if (status.eligible !== true || (status.paused && d.action !== 'profile')) throw new Error('HTTP 403')
+  if (status.authenticated !== true || !['female', 'male'].includes(status.gender) || status.eligible !== true ||
+    (status.paused && d.action !== 'profile')) throw new Error('HTTP 403')
   if (d.action === 'register' || d.action === 'cancel') {
     if (roundDate(d.round) !== status.roundId || !(status.serverTime < status.cutoffAt)) throw new Error('HTTP 409')
   }
@@ -294,7 +282,7 @@ export async function loadEditor(action: string, round: string, send: Request, a
     d.portraitRevision = p.revision
     d.traits = !!p.interests?.length || (!!p.friendship && Object.values(p.friendship).some((tags: string[]) => tags.length > 0))
     if (status.registered) {
-      const r = JSON.parse(await get('friendship/rounds/' + round + '/registration', send, active)) as Registration
+      const r = status.registration ?? JSON.parse(await get('friendship/rounds/' + round + '/registration', send, active)) as Registration
       ownRegistration(r)
       d.mode = r.mode
       d.choice = r.targetGender
@@ -305,23 +293,12 @@ export async function loadEditor(action: string, round: string, send: Request, a
   return d
 }
 
-export async function submitFriend(d: FriendDraft, send: Request, active: () => boolean,
-  student: string = '', deviceKey: string = ''): Promise<void> {
+export async function submitFriend(d: FriendDraft, send: Request, active: () => boolean): Promise<void> {
   if (!active()) throw new Error('Session changed')
   const action = d.action
   let path = 'friendship/profile'
   let method = 'PUT'
   let body = ''
-  if (action === 'authorize' || action === 'revoke') {
-    if (!d.confirmed) throw new Error('Consent required')
-    const allow = action === 'authorize'
-    if (allow && deviceKey && !/^[0-9]{4,32}$/.test(student)) throw new Error('HTTP 400')
-    body = allow && deviceKey ? JSON.stringify({ authorized: true, student: student, deviceKey: deviceKey }) :
-      JSON.stringify({ authorized: allow })
-    const result = JSON.parse(await send('school/profile/verification', 'PUT', body)) as Verification
-    if (!active() || result.authorized !== allow) throw new Error('Verification changed')
-    return
-  }
   if (action === 'exit' && d.confirmed) {
     method = 'DELETE'
   } else if (['register', 'cancel', 'profile', 'answers', 'activities'].includes(action)) {
@@ -342,9 +319,9 @@ export async function submitFriend(d: FriendDraft, send: Request, active: () => 
       }
     } else if (action === 'profile') {
       const c = d.card
-      if (!c.nickname.trim() || c.nickname.length > 24 || c.intro.length > 200 || c.interests.length > 32 ||
+      if (c.intro.length > 200 || c.interests.length > 32 ||
         !Number.isSafeInteger(c.revision)) throw new Error('HTTP 400')
-      body = JSON.stringify({ nickname: c.nickname.trim(), avatar: c.avatar, intro: c.intro.trim(), interests: c.interests,
+      body = JSON.stringify({ intro: c.intro.trim(), interests: c.interests,
         showGrade: c.showGrade, showCollege: c.showCollege, showInterests: c.showInterests, paused: c.paused,
         revision: c.revision })
     } else if (action === 'answers') {

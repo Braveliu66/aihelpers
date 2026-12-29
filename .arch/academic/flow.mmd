@@ -1,18 +1,22 @@
 ---
 title: 教务 · 查看已有记录与发起同步
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AcademicPages.kt Android/app/src/main/java/cn/youpu/campus/AcademicStore.kt harmony/entry/src/main/ets/Academic.ets web/src/academic.tsx server/crates/demo/src/school.rs server/crates/school/src/sync.rs
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AcademicPages.kt Android/app/src/main/java/cn/youpu/campus/AcademicStore.kt harmony/entry/src/main/ets/Academic.ets web/src/academic.tsx server/crates/demo/src/school.rs server/crates/school/src/sync.rs harmony/entry/src/main/ets/AcademicData.ets harmony/entry/src/main/ets/RoomBoard.ets harmony/entry/src/main/ets/RoomBoardData.ets harmony/entry/src/main/ets/SchoolCompletion.ets
+%% @test harmony/test/schoolCompletion.test.mjs | after exchange poll only the existing ticket, then force exactly one platform refresh at terminal state | 换票后等待采集完成，再读本人最新副本
+%% @test harmony/test/roomBoard.test.mjs | only a missing, empty, or wrong-term campus batch needs collection; an empty filter does not | 本人点刷新才按需补采
 %% @test Android/app/src/test/java/cn/youpu/campus/AcademicStoreTest.kt | retainedCopyOnlyOpensAfterSameSchoolAccountSignsBackIn | 仅同一教务身份再次登录才能读取保留副本
 %% @test harmony/test/academic.test.mjs | unknown and ambiguous room slots cannot be advertised as available | 鸿蒙空教室不把未知时段当作空闲
 %% @adr docs/decisions/ADR-0004-Rust采集与浏览器控制.md
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 %% @platform Android | 按栏目同步，已有记录按账号隔离
-%% @platform 鸿蒙 | 教务分项同步，空教室读取校区快照
+%% @platform 鸿蒙 | 教务换票后复核原任务，空教室由本人刷新时按需补采
 %% @platform 学生 Web | 课表和考试读取平台已有记录，不发起采集
 %% @topic 教务采集 | docs/01-产品需求.md#用户从哪里开始 | docs/05-测试与验收.md#里程碑 1 · 安卓发起教务登录并查看真实数据 | academic/impl/login.mmd academic/impl/sync.mmd | 普通登录不触发教务采集。教务直登经本人授权与身份核实后按栏目采集，AI 读取另行授权。分项失败保留同一账号的原有效记录，撤权后停止代查并隐藏受限数据。学生 Web 只读平台记录，空教室复用当天首个进入新教务学生端的手机会话，公共库仅存校区快照。
 flowchart TD
     Open["进入课表、考试、成绩或学业进度"] --> View["显示获准的本人记录和核实时间"]
     Open --> Query["向平台核对已有记录"]
+    Verified["鸿蒙门户验证成功后先登录"] --> Poll["原票据限时核对同步进度，失权或切号停止"]
+    Poll -->|终态或到时复核| Query
     Query -->|有更新| View
     Query -->|权限失效| Hide["停止展示受限记录"]
     Choice["在支持同步的端选择栏目"] --> Consent{"本人已授权且会话有效？"}

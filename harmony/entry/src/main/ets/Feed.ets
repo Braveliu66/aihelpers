@@ -108,7 +108,7 @@ export interface VersionList {
 }
 
 export class Seen {
-  term: string = ''
+  term: string = 'rolling'
   versions: Record<string, number> = {}
 }
 
@@ -120,10 +120,10 @@ export function isRead(seen: Seen, id: string, revision: number): boolean {
   return (seen.versions[id] ?? 0) >= revision
 }
 
-export function mergeSeen(raw: string, term: string, entries: Version[]): Seen {
-  const saved = raw ? JSON.parse(raw) as Seen : new Seen()
-  const seen = saved.term === term ? saved : new Seen()
-  seen.term = term
+export function mergeSeen(raw: string, entries: Version[]): Seen {
+  // 文章 ID 跨学期唯一。七个月窗口每天移动，迁移旧标记时保留同账号历史。
+  const seen = raw ? JSON.parse(raw) as Seen : new Seen()
+  seen.term = 'rolling'
   for (const item of entries) {
     const id = checkedId(item.id)
     if (!Number.isInteger(item.revision) || item.revision < 1) throw new Error('Invalid revision')
@@ -211,11 +211,13 @@ export class Article implements Version {
 }
 
 interface PageData {
+  sources?: Sources
   items: RecordData[]
   nextCursor: string | null
 }
 
 interface ArticlePage {
+  sources: SourceInfo
   items: Article[]
   nextCursor: string
 }
@@ -232,7 +234,8 @@ export function readFeed(raw: string, previous: Article[], existing: Article[] =
     const old = prior.get(row.id)
     merged.set(row.id, old && JSON.stringify(old) === JSON.stringify(next) ? old : next)
   })
-  return { items: Array.from(merged.values()), nextCursor: page.nextCursor === null ? '' : checkedId(page.nextCursor) }
+  return { sources: readSources(page.sources), items: Array.from(merged.values()),
+    nextCursor: page.nextCursor === null ? '' : checkedId(page.nextCursor) }
 }
 
 export function readDetail(raw: string, id: string): Article {
@@ -242,37 +245,44 @@ export function readDetail(raw: string, id: string): Article {
 }
 
 export class SourceInfo {
-  term: string = ''
+  checked: Record<string, string> = {}
   states: Record<string, string> = {}
 }
 
 interface Source {
   channel: string
   state: string
+  checkedAt?: string
 }
+
 interface Sources {
-  starts: string
   items: Source[]
 }
 
-export function readSources(raw: string): SourceInfo {
-  const data = JSON.parse(raw) as Sources
+function readSources(data?: Sources): SourceInfo {
   const info = new SourceInfo()
-  info.term = data.starts ?? ''
-  for (const item of data.items) info.states[item.channel] = item.state
+  for (const item of data?.items ?? []) {
+    info.states[item.channel] = item.state
+    const checked = Date.parse(item.checkedAt ?? '')
+    if (Number.isFinite(checked)) {
+      info.checked[item.channel] = new Date(checked + 28800000).toISOString().slice(5, 16).replace('T', ' ')
+    }
+  }
   return info
 }
 
 export function warnings(info: SourceInfo, order: string[], channel: string): string {
   const labels: Record<string, string> = {
-    'disabled': '未启用', 'pending': '待采集', 'refreshing': '更新中', 'failed': '部分更新失败', 'expired': '数据已过期'
+    'disabled': '未启用', 'pending': '待采集', 'refreshing': '更新中', 'failed': '更新失败，显示上次内容',
+    'stale': '超过两天未更新', 'expired': '数据已过期'
   }
   return (channel ? [channel] : order).filter((key: string) => !!key && !!labels[info.states[key]])
-    .map((key: string) => channels[key] + ' · ' + labels[info.states[key]]).join('\n')
+    .map((key: string) => channels[key] + ' · ' + labels[info.states[key]] +
+      (info.checked[key] ? '（上次更新 ' + info.checked[key] + '）' : '')).join('\n')
 }
 
 export function sourceHint(raw: string, jobs: boolean, channel: string): string {
-  return warnings(readSources(raw), tabs(jobs), channel)
+  return warnings(readSources(JSON.parse(raw) as Sources), tabs(jobs), channel)
 }
 
 export function feedMessage(error: string): string {

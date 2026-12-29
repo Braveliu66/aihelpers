@@ -49,25 +49,109 @@ export function credential(info: ModelInfo, value: string, previous?: ModelCrede
   return { info: info, key: key }
 }
 
-interface Message {
+export interface ModelFunction {
+  name: string
+  arguments: string
+}
+
+export interface ModelCall {
+  id: string
+  type: string
+  function: ModelFunction
+  index?: number
+}
+
+export interface ToolParameter {
+  type: string
+  description: string
+  enum?: string[]
+  minimum?: number
+  maximum?: number
+}
+
+interface ToolSchema {
+  type: string
+  additionalProperties: boolean
+  properties: Record<string, ToolParameter>
+}
+
+interface ToolDefinition {
+  name: string
+  description: string
+  parameters: ToolSchema
+}
+
+export interface ModelTool {
+  type: string
+  function: ToolDefinition
+}
+
+interface Picture {
+  url: string
+}
+
+interface Part {
+  type: string
+  text?: string
+  image_url?: Picture
+}
+
+export interface ModelMessage {
   role: string
-  content: string
+  content: string | Part[]
+  tool_calls?: ModelCall[]
+  tool_call_id?: string
+}
+
+export interface ModelExtras {
+  photo?: string
+  tools?: ModelTool[]
+  additions?: ModelMessage[]
+  instruction?: string
 }
 
 interface Completion {
   model: string
-  messages: Message[]
+  messages: ModelMessage[]
+  tools?: ModelTool[]
+  stream?: boolean
+  stream_options?: StreamOptions
 }
 
-export function chatBody(info: ModelInfo, question: string): string {
+interface StreamOptions {
+  include_usage: boolean
+}
+
+export function chatBody(info: ModelInfo, question: string, turns: string[] = [], streaming: boolean = false,
+  context: string = '', extra: ModelExtras = {}): string {
   const content = question.trim()
-  if (!content || content.length > 20000) throw new Error('Question')
-  const request: Completion = { model: info.model, messages: [{ role: 'user', content: content }] }
+  if (!content || content.length > 20000 || turns.length % 2 !== 0) throw new Error('Question')
+  const messages: ModelMessage[] = []
+  if (extra.instruction) messages.push({role:'system', content:extra.instruction})
+  turns.concat([content]).forEach((turn: string, i: number) => {
+    const text = i === 0 && context ? context + '\n\n' + turn : turn
+    if (i === turns.length && extra.photo) {
+      if (extra.photo.length > 699052 || !/^\/9j\/[a-zA-Z0-9+/]*={0,2}$/.test(extra.photo)) throw new Error('Question')
+      const parts: Part[] = [{ type:'text', text:text },
+        { type:'image_url', image_url:{ url:'data:image/jpeg;base64,' + extra.photo } }]
+      messages.push({role:'user',content:parts})
+    } else messages.push({role: i % 2 === 0 ? 'user' : 'assistant', content:text})
+  })
+  if (extra.additions) messages.push(...extra.additions)
+  const request: Completion = { model: info.model, messages: messages }
+  if (extra.tools?.length) request.tools = extra.tools
+  if (streaming) {
+    request.stream = true
+    request.stream_options = { include_usage: true }
+  }
   return JSON.stringify(request)
 }
 
 interface Choice {
-  message: Message
+  index?: number
+  message?: ModelMessage
+  delta?: ModelMessage
+  finish_reason?: string
 }
 
 interface Meter {
@@ -77,6 +161,7 @@ interface Meter {
 }
 
 interface ResponseBody {
+  error?: string
   usage?: Meter
   choices: Choice[]
 }
@@ -86,6 +171,7 @@ export interface ModelAnswer {
   input: number
   output: number
   tokens: number
+  calls?: ModelCall[]
 }
 
 function tokens(value?: number): number {
@@ -94,15 +180,115 @@ function tokens(value?: number): number {
 
 export function parseAnswer(raw: string): ModelAnswer {
   const data = JSON.parse(raw) as ResponseBody
-  const text = data.choices[0]?.message?.content
+  const choice = data.choices[0]
+  if (!data.error && choice?.finish_reason === 'tool_calls') {
+    return toolAnswer(choice.message?.content ?? '', choice.message?.tool_calls ?? [], data.usage)
+  }
+  if (choice?.message?.tool_calls?.length) throw new Error('Response')
+  if (data.error || choice?.finish_reason && choice.finish_reason !== 'stop') throw new Error('Response')
+  return finishAnswer(choice?.message?.content ?? '', data.usage)
+}
+
+function toolAnswer(content: string | Part[], calls: ModelCall[], usage?: Meter): ModelAnswer {
+  if (typeof content !== 'string' || !Array.isArray(calls) || !calls.length || calls.length > 10 ||
+    new Set(calls.map((c:ModelCall) => c.id)).size !== calls.length) throw new Error('Response')
+  const answer = finishAnswer('tool',usage)
+  answer.text = content
+  answer.calls = calls.map((call:ModelCall):ModelCall => {
+    const fn = call.function
+    if (call.type !== 'function' || typeof call.id !== 'string' || !/^[\w.-]{1,128}$/.test(call.id) ||
+      !fn || typeof fn.name !== 'string' || typeof fn.arguments !== 'string' ||
+      fn.arguments.length > 2048) throw new Error('Response')
+    return {id:call.id,type:'function',function:{name:fn.name,arguments:fn.arguments}}
+  })
+  return answer
+}
+
+function finishAnswer(text: string | Part[], usage?: Meter): ModelAnswer {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Response')
-  const input = tokens(data.usage?.prompt_tokens)
-  const output = tokens(data.usage?.completion_tokens)
-  const total = tokens(data.usage?.total_tokens)
-  if (input && output && (data.usage?.total_tokens === undefined || total === input + output)) {
+  const input = tokens(usage?.prompt_tokens)
+  const output = tokens(usage?.completion_tokens)
+  const total = tokens(usage?.total_tokens)
+  if (input && output && (usage?.total_tokens === undefined || total === input + output)) {
     return { text: text.trim(), input: input, output: output, tokens: input + output }
   }
   return { text: text.trim(), input: 0, output: 0, tokens: input && output ? 0 : total }
+}
+
+// Chat Completions may return a normal JSON response even when streaming was requested.
+export class ModelStream {
+  private buffer: string = ''
+  private event: string[] = []
+  private text: string = ''
+  private usage?: Meter
+  private done: boolean = false
+  private lastShown: number = 0
+  private calls: ModelCall[] = []
+  private finishedCalls: boolean = false
+
+  add(chunk: string, key: string, show: (value: string) => void): void {
+    this.buffer += chunk
+    if (this.buffer.trimStart().startsWith('{')) return
+    let end = this.buffer.indexOf('\n')
+    while (end !== -1) {
+      const line = this.buffer.slice(0, end).replace(/\r$/, '')
+      this.buffer = this.buffer.slice(end + 1)
+      if (line.startsWith('data:')) {
+        this.event.push(line.slice(5).trimStart())
+      } else if (!line && this.event.length) {
+        this.accept(this.event.join('\n'))
+        this.event = []
+      }
+      end = this.buffer.indexOf('\n')
+    }
+    if (this.text && Date.now() - this.lastShown >= 48) {
+      if (this.text.includes(key)) throw new Error('Response')
+      this.lastShown = Date.now()
+      // 凭据可能被拆到相邻两段。等下一段消除歧义再展示尾部。
+      let hold = Math.min(key.length - 1, this.text.length)
+      while (hold > 0 && !this.text.endsWith(key.slice(0, hold))) hold--
+      if (hold < this.text.length) show(this.text.slice(0, this.text.length - hold))
+    }
+  }
+
+  private accept(value: string): void {
+    if (this.done) throw new Error('Response')
+    if (value.trim() === '[DONE]') {
+      this.done = true
+      return
+    }
+    const data = JSON.parse(value) as ResponseBody
+    if (data.error) throw new Error('Response')
+    if (data.usage) this.usage = data.usage
+    const choice = data.choices?.[0]
+    if (!choice || choice.index) return
+    if (choice.finish_reason && !['stop','tool_calls'].includes(choice.finish_reason)) throw new Error('Response')
+    if (this.finishedCalls) throw new Error('Response')
+    for (const fragment of choice.delta?.tool_calls ?? []) {
+      const index = fragment.index ?? -1
+      if (!Number.isInteger(index) || index < 0 || index > this.calls.length || index >= 10) throw new Error('Response')
+      if (index === this.calls.length) {
+        this.calls.push({id:'',type:'',function:{name:'',arguments:''}})
+      }
+      const call = this.calls[index]
+      call.id += fragment.id ?? ''
+      call.type += fragment.type ?? ''
+      call.function.name += fragment.function?.name ?? ''
+      call.function.arguments += fragment.function?.arguments ?? ''
+      if (call.function.arguments.length > 2048) throw new Error('Response')
+    }
+    this.finishedCalls = choice.finish_reason === 'tool_calls'
+    const part = choice.delta?.content ?? choice.message?.content
+    if (typeof part === 'string') this.text += part
+  }
+
+  finish(): ModelAnswer {
+    if (this.buffer.trimStart().startsWith('{') && !this.text) return parseAnswer(this.buffer)
+    if (!this.done) throw new Error('Response')
+    if (this.finishedCalls) return toolAnswer(this.text,this.calls,this.usage)
+    if (this.calls.length) throw new Error('Response')
+    return finishAnswer(this.text, this.usage)
+  }
 }
 
 export class ModelUsage {

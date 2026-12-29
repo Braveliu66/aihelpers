@@ -2,6 +2,9 @@ use super::*;
 #[cfg(test)]
 #[path = "event_tests.rs"]
 mod event_tests;
+#[cfg(test)]
+#[path = "feedback_tests.rs"]
+mod feedback_tests;
 #[path = "events.rs"]
 mod events;
 #[path = "friendship.rs"]
@@ -131,6 +134,10 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
  "notices"=>return notices::history(db,offset).await,
  "tasks"=>return notices::tasks(db).await,
  "events"=>return events::read(db,&q,offset).await,
+ "feedback"=>sqlx::query_scalar("SELECT to_jsonb(x) FROM (
+    SELECT id,category,content,version,platform,created FROM management.feedback
+    WHERE ($1='' OR category=$1) ORDER BY created DESC,id DESC LIMIT 20 OFFSET $2)x")
+    .bind(q.kind).bind(offset).fetch_all(db).await?,
  "friendship"=>return friendship::read(db,&q,offset).await,
  "teams"=>sqlx::query_scalar(include_str!("teams.sql")).bind(q.status).bind(offset).fetch_all(db).await?,
  "experiences"=>sqlx::query_scalar(include_str!("experience.sql")).bind(q.status).bind(q.id).bind(offset).fetch_all(db).await?,

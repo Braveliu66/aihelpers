@@ -1,4 +1,6 @@
 import { Session } from './Session'
+import { classTimes, examTime, parseWeeks, schoolDay, SchoolRow, todayIndex } from './Timetable'
+import { canManage } from './EventData'
 import { Activity, Benefit, Block, EventPrefs, draftProblem, detailQuery, EventPage, Mark, Choice, choices, fetchEvents, rangeQuery, beijingMinute, mergeMarks, updateMark, markBody } from './EventData'
 
 interface Saved {
@@ -95,7 +97,8 @@ export async function loadEventCard(s: Session): Promise<void> {
     const page = await refreshEvents(s, rangeQuery(now.slice(0, 10), false), true, false)
     if (owner !== s.account || pending !== s.changes['活动日历']) return
     const prefs = eventPreferences(s)
-    const item = choices(page, saved(s).items, now, prefs, eventBlocks(s, prefs)).find((c: Choice) => c.primary && !c.folded)
+    const agenda = eventAgenda(s, prefs, eventDays(page))
+    const item = choices(page, saved(s).items, now, prefs, agenda.blocks, agenda.uncertain).find((c: Choice) => c.primary && !c.folded)
     if (item) {
       const title = item.event.title.replace(/\|/g, '｜')
       const stamp = item.slot.start.slice(5, 16).replace('T', ' ')
@@ -112,8 +115,70 @@ export function eventPreferences(s: Session): EventPrefs {
   return raw ? JSON.parse(raw) as EventPrefs : new EventPrefs()
 }
 
-export function eventBlocks(s: Session, prefs: EventPrefs): Block[] {
-  const blocks: Block[] = []
+export class EventAgenda {
+  blocks: Block[] = []
+  uncertain: string[] = []
+  warnings: string[] = []
+}
+
+export function eventDays(page: EventPage): string[] {
+  const days = new Set<string>()
+  for (const event of page.items) {
+    for (const slot of event.sessions) days.add(slot.start.slice(0,10))
+  }
+  return Array.from(days)
+}
+
+function schoolAgenda(s: Session, days: string[], data: EventAgenda): void {
+  if (!s.account || !s.signedIn || s.demo || !s.school || !(s.account.expiresAt * 1000 > Date.now())) {
+    data.warnings.push('教务身份待核对，未检查课表和考试')
+    return
+  }
+  try {
+    const weeks = parseWeeks(s.schoolCopy('school/schedule/snapshot'))
+    const times = s.readLocal('class-times')
+    let unknown = false
+    for (const day of days) {
+      const stamp = Date.parse(day + 'T00:00:00+08:00')
+      const week = weeks[todayIndex(weeks, stamp)]
+      if (!week) { unknown = true; continue }
+      for (const lesson of week.lessons) {
+        if (lesson.day !== schoolDay(stamp)) continue
+        const range = classTimes(times, lesson.period)
+        if (!range) {
+          if (!data.uncertain.includes(day)) data.uncertain.push(day)
+          continue
+        }
+        data.blocks.push({label:'课表 · ' + lesson.name, start:day + 'T' + range.slice(0,5), end:day + 'T' + range.slice(-5)})
+      }
+    }
+    if (unknown) data.warnings.push('部分日期没有核实课表')
+    if (data.uncertain.length) data.warnings.push('部分课程未设节次时间，请在课程表中补全')
+  } catch {
+    data.warnings.push('本机课表待核对')
+  }
+  try {
+    const exams = JSON.parse(s.schoolCopy('school/exams')) as SchoolRow[]
+    let pending = false
+    for (const row of exams) {
+      const exam = row.data
+      const raw = String(exam['考试具体时间'] ?? '')
+      if (exam['cancelled'] || raw.includes('取消')) continue
+      const start = examTime(raw, String(exam['start'] ?? '').trim())
+      const end = examTime(raw, String(exam['end'] ?? '').trim())
+      if (exam['pending'] || !(end > start)) { pending = true; continue }
+      data.blocks.push({label:'考试 · ' + String(exam['课程名称'] ?? ''), start:beijingMinute(start), end:beijingMinute(end)})
+    }
+    if (pending) data.warnings.push('部分考试时间待定')
+  } catch {
+    data.warnings.push('本机考试记录待核对')
+  }
+}
+
+export function eventAgenda(s: Session, prefs: EventPrefs, days: string[]): EventAgenda {
+  const agenda = new EventAgenda()
+  const blocks = agenda.blocks
+  if (prefs.school) schoolAgenda(s, days, agenda)
   if (prefs.tasks) {
     for (const task of s.taskDocs) {
       if (task.kind !== 'task' || task.done || task.abandoned || task.paused || task.removed) continue
@@ -125,7 +190,8 @@ export function eventBlocks(s: Session, prefs: EventPrefs): Block[] {
       if (task.deadline.includes('T') && Number.isFinite(due)) blocks.push({ label: '待办截止', start: beijingMinute(due) })
     }
   }
-  return blocks
+  blocks.sort((a: Block, b: Block) => a.start.localeCompare(b.start))
+  return agenda
 }
 
 interface Submitted {
@@ -140,9 +206,9 @@ export async function submitEvent(s: Session, draft: Activity, images: Record<st
   if (draft.id) detailQuery(draft.id, true)
   const body = JSON.stringify({
     op: 'submit', id: draft.id || undefined, version: draft.id ? draft.version : undefined,
-    orgId: draft.orgId ?? '', nickname: draft.nickname.trim(), title: draft.title.trim(), kind: draft.kind,
+    orgId: draft.orgId ?? '', title: draft.title.trim(), kind: draft.kind,
     host: draft.host?.trim() ?? '', summary: draft.summary?.trim() ?? '', link: draft.link?.trim() ?? '',
-    avatar: images['avatar'], poster: images['poster'], qr: images['qr'],
+    poster: images['poster'], qr: images['qr'],
     visible: draft.visible, eligible: draft.eligible, sessions: draft.sessions,
     benefits: draft.benefits.map((b: Benefit): Benefit => ({ type: b.type, amount: b.amount ?? '',
       unit: b.unit ?? '', label: b.label ?? '', condition: b.condition ?? '', scope: b.scope ?? draft.eligible }))
@@ -154,7 +220,7 @@ export async function submitEvent(s: Session, draft: Activity, images: Record<st
 
 export async function eventAction(s: Session, event: Activity, cancel: boolean, note: string): Promise<void> {
   detailQuery(event.id, cancel)
-  if (cancel ? (!event.owned || event.state === 'cancelled') : (event.owned || !note.trim() || note.length > 500)) {
+  if (cancel ? !canManage(event) : (event.owned || !note.trim() || note.length > 500)) {
     throw new Error('Invalid action')
   }
   await guarded(s)(root, JSON.stringify({ op: cancel ? 'cancel' : 'report', id: event.id,

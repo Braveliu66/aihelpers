@@ -1,7 +1,9 @@
 import type { Account } from './Account'
+import type { Byline } from './Publisher'
 import type { Session } from './Session'
 
 export interface MarketPerson {
+  byline?: Byline
   id: string
   name: string
   label: string

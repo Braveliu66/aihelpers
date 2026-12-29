@@ -1,7 +1,8 @@
 ---
 title: 首页 · 本机先显示，按栏目核对
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets harmony/entry/src/main/ets/HomeLayout.ets harmony/entry/src/main/ets/HomeSummary.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/Important.ets harmony/entry/src/main/ets/ExamBoardData.ets harmony/entry/src/main/ets/GoalData.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets harmony/entry/src/main/ets/HomeLayout.ets harmony/entry/src/main/ets/HomeSummary.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/Important.ets harmony/entry/src/main/ets/ExamBoardData.ets harmony/entry/src/main/ets/GoalData.ets harmony/entry/src/main/ets/Favorites.ets
+%% @test harmony/test/session.test.mjs | pinned tools keep empty selections and order by account without changing guest and demo | 常用功能按账号保存，允许清空
 %% @test Android/app/src/test/java/cn/youpu/campus/HomeLayoutTest.kt | editingNeverChangesSavedLayoutUntilSave | 仅保存后更新首页布局
 %% @test harmony/test/academic.test.mjs | a delayed home snapshot cannot overwrite a new account | 鸿蒙首页迟到的快照不能覆盖新账号
 %% @test harmony/test/home.test.mjs | a verified free day uses important then actual advice then even empty tasks, never a bare frog | 鸿蒙全天无课时按优先顺序临时补位

@@ -7,6 +7,9 @@ mod campus;
 mod daily;
 mod events;
 mod experience;
+mod feedback;
+#[cfg(test)]
+mod feedback_tests;
 mod teams;
 mod friendship;
 mod library;
@@ -279,6 +282,7 @@ fn shared_api(
         .route("/api/v1/school/{section}/refresh", post(school::refresh))
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
+        .route("/api/v1/feedback", post(feedback::submit).layer(DefaultBodyLimit::max(16 * 1024)))
         .merge(appearance::routes())
         .merge(tasks::routes())
         .merge(events::routes())

@@ -1,8 +1,10 @@
 import { Account, newDeviceKey, parseAccount, revokeAccount, saveAccount, logoutAccount } from './Account'
 import { Session } from './Session'
 import { probe, request } from './Transport'
+import { trackSchoolCompletion } from './SchoolCompletion'
 
 interface SchoolState {
+  collecting?: string
   state: string
   hint?: string
   reason?: string
@@ -73,6 +75,17 @@ function loginError(message: string, school: boolean): string {
     case 'HTTP 503': return '服务暂未开放，请稍后重试。'
     case 'storage': return '无法安全保存会话，请解锁设备后重试。'
     case 'school': return '未完成校方身份验证，请核对账号后重试。'
+    case 'identity_unavailable': return '暂时无法确认门户登录，请稍后重试。'
+    case 'identity_inactive': return '当前教务身份已停用，无法同步个人资料。'
+    case 'identity_mismatch': return '校方资料中的学号与登录学号不一致，请核对账号。'
+    case 'login_form_unavailable':
+    case 'login_controls_timeout':
+    case 'browser_closed': return '校方登录页异常，请重新登录。'
+    case 'school_tls_error': return '校方网站安全连接异常，已停止登录。'
+    case 'login_page_timeout':
+    case 'school_network_timeout':
+    case 'school_proxy_error':
+    case 'school_dns_error': return '服务器暂时无法连接校方网站，请稍后重试。'
     default: return '连接失败，请检查网络后重试。'
   }
 }
@@ -81,6 +94,7 @@ function loginError(message: string, school: boolean): string {
 export struct SignIn {
   @ObjectLink s: Session
   page: string = ''
+  afterLogin: string = ''
   @State school: boolean = false
   @State register: boolean = false
   @State name: string = ''
@@ -92,6 +106,7 @@ export struct SignIn {
   @State connection: string = '正在检查服务器连接…'
   private stopped: boolean = false
   private ticket: string = ''
+  private collecting: boolean = false
   private dialog?: CustomDialogController
   private resolve?: (body: string) => void
 
@@ -160,11 +175,15 @@ export struct SignIn {
       const status = JSON.parse(await request('school/login', 'GET', '', ticket.token)) as SchoolState
       if (this.stopped) return undefined
       const stage = status.state
-      if (stage === 'failed' || status.reason === 'identity_mismatch') throw new Error('school')
-      if (stage === 'ready' || (status.identityVerified === true && (stage === 'portal' || stage === 'schedule_failed'))) {
+      if (stage === 'failed' || status.reason === 'identity_mismatch' || status.reason === 'identity_inactive') {
+        throw new Error(status.reason || 'school')
+      }
+      if (status.identityVerified === true && ['portal','ready','schedule_failed'].includes(stage)) {
+        this.collecting = stage === 'portal' || (stage === 'ready' && !!status.collecting)
         return parseAccount(await request('auth/school-session', 'POST', '{}', ticket.token), key)
       }
-      if (stage === 'schedule_failed' || (stage === 'selected' && !status.hint?.trim())) throw new Error('school')
+      if (stage === 'schedule_failed' || stage === 'ready') throw new Error('identity_unavailable')
+      if (stage === 'selected' && !status.hint?.trim()) throw new Error('school')
       if (stage === 'password') {
         if (!this.password) throw new Error('school')
         const body = JSON.stringify({ action: 'password', password: this.password })
@@ -219,9 +238,14 @@ export struct SignIn {
         revokeAccount(account).catch(() => {})
         throw new Error('storage')
       }
+      const pending = this.collecting ? this.ticket : ''
       this.ticket = ''
       if (this.stopped) await logoutAccount(account)
-      else this.s.accept(account)
+      else {
+        this.s.accept(account, account.schoolLogin && !pending)
+        if (pending) trackSchoolCompletion(this.s, pending).catch(() => {})
+        if (this.afterLogin === '问题反馈') this.s.open('问题反馈')
+      }
     } catch (e) {
       if (!this.stopped) this.message = loginError((e as Error).message, this.school)
     } finally {
@@ -276,7 +300,7 @@ export struct SignIn {
               .enabled(!this.busy).enableAutoFill(false).onChange((v: string) => { this.confirmation = v })
           }
           if (this.school) {
-            Text('学生自建测试服务，非学校官方应用。学号、密码及验证码通过加密连接交给开发者的个人服务器代为登录。请仅使用本人账号。')
+            Text('学生自建服务，非学校官方应用。学号、密码和验证码通过 HTTPS 发送。Cloudflare 会解密请求，再加密转发给开发者的个人服务器代为登录。请仅使用本人账号。')
               .fontSize(13).lineHeight(18).fontColor($r('app.color.ink'))
             Text('服务器保存校方会话，自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。退出手机不会删除服务器上的资料。AI 读取需另行授权。本机不保存密码和验证码。')
               .fontSize(13).lineHeight(18).fontColor($r('app.color.muted'))

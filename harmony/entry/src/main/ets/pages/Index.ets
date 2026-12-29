@@ -1,9 +1,13 @@
 import { curves } from '@kit.ArkUI'
 import { MintPage, pressCurve } from '../MintMotion'
 import { Inbox } from '../Inbox'
+import { refreshProfile } from '../ProfilePanel'
 import { Campus } from '../Campus'
 import { attachInbox, forgetSchoolInbox, checkLocal } from '../InboxService'
+import { watchInbox } from '../BackgroundInbox'
+import { ForegroundSync } from '../ForegroundSync'
 import { TaskBoard } from '../TaskBoard'
+import { Teams } from '../Teams'
 import { usage } from '../StatsUsage'
 import { Journal } from '../Journal'
 import { sections } from '../AcademicData'
@@ -27,8 +31,20 @@ struct Index {
   @State tab: number = 0
   private tabs: string[] = ['首页', '功能', '我的']
 
+  @StorageProp('appForeground') @Watch('visibilityChanged') foreground: boolean = true
+  private planner?: relationalStore.RdbStore
+  private sync: ForegroundSync = new ForegroundSync(this.s)
   private timer: number = -1
-  aboutToDisappear(): void { clearInterval(this.timer) }
+
+  private visibilityChanged(): void {
+    if (this.foreground) this.sync.tick(Math.floor(Date.now()/1000))
+    else this.sync.reset()
+  }
+
+  aboutToDisappear(): void {
+    clearInterval(this.timer)
+    this.sync.reset()
+  }
 
   aboutToAppear(): void {
     const context = this.getUIContext()
@@ -40,10 +56,22 @@ struct Index {
       this.s.notify('无法读取本机布局')
     }
     this.s.onTaskChange = () => checkLocal(this.s)
+    this.s.onTaskEdit = () => { if (this.foreground) this.sync.edited() }
     this.s.onForgetSchool = () => { if (this.s.account) forgetSchoolInbox(this.s) }
-    this.timer = setInterval(() => checkLocal(this.s),30000)
+    this.timer = setInterval(() => {
+      if (this.foreground) this.sync.tick(Math.floor(Date.now()/1000))
+    },1000)
     this.s.onIdentity = () => {
+      this.sync.reset()
+      this.s.backgroundChecking = false
+      const owner = this.s.account
+      if (this.planner) watchInbox(this.planner,owner).then((ok:boolean) => {
+        if (this.s.account === owner) this.s.backgroundChecking = ok
+      }).catch(() => {
+        if (owner && this.s.account === owner) this.s.notify('系统暂未接受后台消息检查，打开应用后会继续同步。')
+      })
       attachInbox(this.s)
+      refreshProfile(this.s)
       usage.account(!this.s.demo && this.s.account ? this.s.account.username : '')
       loadGoals(this.s)
     }
@@ -53,20 +81,31 @@ struct Index {
       ability.openLink('https://hitwh.space/').catch(() => this.s.notify('无法打开校园知识库'))
     }
     this.s.onLogin = () => { this.tab = 0 }
-    this.s.refreshSchedule = () => {
-      if (this.s.layout.includes('重要事情')) loadImportant(this.s).catch(() => {})
+    this.s.refreshSchedule = (force:boolean = false) => {
+      if (force) {
+        // 同步结束前发出的旧读取不能覆盖新副本，已保存的离线资料继续可用。
+        this.s.cache.schoolEpoch++
+        this.s.schoolUpdate++
+      } else if (this.s.layout.includes('重要事情')) loadImportant(this.s).catch(() => {})
       if (this.s.layout.includes('奶蛙')) loadEventCard(this.s).catch(() => {})
       if (this.s.layout.includes('AI 日报')) loadDailyCard(this.s).catch(() => {})
       const owner = this.s.account
-      loadToday(this.s).then(() => {
-        if (owner && owner === this.s.account && this.s.school && !this.s.offlineSchedule) {
-          this.s.prepareSchool().catch(() => {})
-        }
+      const revision = this.s.schoolRevision
+      const update = this.s.schoolUpdate
+      loadToday(this.s,force).then(async () => {
+        if (!owner || owner !== this.s.account || revision !== this.s.schoolRevision || update !== this.s.schoolUpdate) return
+        if (this.s.school && !this.s.offlineSchedule) await this.s.prepareSchool(force)
+        if (force && owner === this.s.account && revision === this.s.schoolRevision &&
+          this.s.layout.includes('重要事情')) loadImportant(this.s).catch(() => {})
       }).catch(() => this.s.notify('未能读取今日课程'))
     }
     if (host) {
       relationalStore.getRdbStore(host, { name: 'planner.db', encrypt: true, securityLevel: relationalStore.SecurityLevel.S3 })
-        .then((store: relationalStore.RdbStore) => { this.s.attachStore(store); usage.attach(store) })
+        .then((store: relationalStore.RdbStore) => {
+          this.planner = store
+          this.s.attachStore(store)
+          usage.attach(store)
+        })
         .catch(() => this.s.notify('无法打开本机待办'))
         .finally(() => { this.s.restore() })
     } else {
@@ -78,6 +117,8 @@ struct Index {
   destination(name: string, param: string) {
     if (!this.s.demo && ['消息中心','消息通知','通知设置'].includes(name)) {
       Inbox({s:this.s,page:name})
+    } else if (!this.s.demo && name === '临时组队') {
+      Teams({ s:this.s, param:param })
     } else if (!this.s.demo && ['校园资讯','校招信息','资讯正文'].includes(name)) {
       Campus({s:this.s,page:name,param:param})
     } else if (!this.s.demo && (name === '待办清单' || (name === '添加待办' && param === '待办清单') ||
@@ -87,7 +128,7 @@ struct Index {
       Journal({ s: this.s, page: name, param: param })
     } else if ((!this.s.demo && !!sections[name]) || (this.s.demo && !this.s.state && ['考试安排', '空闲教室'].includes(name))) {
       NavDestination() {
-        Academic({ s: this.s, page: name })
+        Academic({ s: this.s, page: name, update: this.s.schoolUpdate })
       }.onShown(() => usage.page(name)).hideTitleBar(true).backgroundColor($r('app.color.canvas'))
     } else {
       NavDestination() {

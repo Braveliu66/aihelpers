@@ -27,6 +27,100 @@ const fixture = (request, refresh) => {
   s.attachStore(store)
   return s
 }
+test('sync cursors commit with data and late or failed writes leave both unchanged',()=>{
+  const s=fixture()
+  s.accept({username:'a'})
+  assert.ok(s.tasksReady())
+  assert.ok(s.saveLocalBatch(new Map([['library.item','a'],['library.cursor','1']])))
+  assert.equal(s.readRequired('library.item'),'a')
+  assert.equal(s.readRequired('library.cursor'),'1')
+  const epoch=s.taskEpoch
+  assert.ok(s.addTask('本机修改'))
+  const item=s.taskDocs[0]
+  assert.equal(s.commitTaskSync([],[],epoch,'late'),false)
+  assert.equal(s.readRequired('task.sync'),'')
+  assert.ok(s.commitTaskSync([item],[],s.taskEpoch,'first'))
+  const execute=s.store.executeSync
+  s.store.executeSync=(sql,values)=>{if (values?.includes('rejected')) throw Error('storage'); return execute(sql,values)}
+  assert.equal(s.commitTaskSync([],[item.id],s.taskEpoch,'rejected'),false)
+  assert.equal(s.readRequired('task.sync'),'first')
+  s.accept({username:'b'})
+  assert.equal(s.readRequired('library.item'),'')
+  assert.equal(s.readRequired('task.sync'),'')
+  s.accept({username:'a'})
+  assert.equal(s.taskDocs[0].id,item.id)
+  s.store=undefined
+  assert.throws(()=>s.readRequired('library.cursor'))
+})
+test('interactive inbox sources are eligible only after success on this account and stop after denial',async()=>{
+  let allowed=false
+  const s=fixture(async()=>{if(!allowed)throw Error('HTTP 403');return '{}'})
+  s.accept({username:'a'})
+  await assert.rejects(s.api('experiences/me'))
+  assert.notEqual(s.readLocal('experience.opened'),'1')
+  allowed=true
+  await s.api('experiences/me')
+  await s.api('friendship/status')
+  assert.equal(s.readLocal('experience.opened'),'1')
+  assert.equal(s.readLocal('friendship.opened'),'1')
+  allowed=false
+  await assert.rejects(s.api('friendship/sync?after=0'))
+  assert.notEqual(s.readLocal('friendship.opened'),'1')
+  s.accept({username:'b'})
+  assert.notEqual(s.readLocal('experience.opened'),'1')
+})
+test('background worker cannot rotate a foreground token or persist past cancellation',async()=>{
+  let refreshes=0, ok=true
+  const s=fixture(async()=>{throw Error('HTTP 401')},async()=>{refreshes++})
+  s.accept({username:'a',token:'first'})
+  s.runAllowed=()=>ok
+  await assert.rejects(s.api('notices'),/HTTP 401/)
+  assert.equal(refreshes,0)
+  ok=false
+  assert.equal(s.saveLocal('messages.notices','stale'),false)
+  await assert.rejects(s.api('notices'),/Session changed/)
+  assert.equal(s.readLocal('messages.notices'),'')
+})
+test('sync consent revoked before renewal cannot replay the old request',async()=>{
+  let enabled=true, calls=0
+  const s=fixture(async()=>{calls++;throw Error('HTTP 401')},async()=>{
+    enabled=false
+    return {token:'second',refreshToken:'new'}
+  })
+  s.accept({username:'a',token:'first'})
+  await assert.rejects(s.api('tasks/mutations','POST','{}',()=>enabled),/Session changed/)
+  assert.equal(s.account.token,'second')
+  assert.equal(calls,1)
+  await assert.rejects(s.api('library/changes','GET','',()=>enabled))
+  assert.equal(calls,1)
+})
+test('model tool approval is invalidated by score hiding, clearing data or switching identity',()=>{
+  const s=fixture()
+  s.accept({username:'a'})
+  const v=s.modelRevision
+  s.setGradesHidden(true)
+  s.clearCache('school')
+  s.accept({username:'b'})
+  assert.ok(s.modelRevision>=v+3)
+})
+test('pinned tools keep empty selections and order by account without changing guest and demo',async()=>{
+  const s=fixture()
+  assert.ok(s.savePins([]))
+  s.accept({username:'a'})
+  assert.deepEqual(s.pins,['课程表'])
+  assert.ok(s.savePins([]))
+  s.accept({username:'b'})
+  assert.deepEqual(s.pins,['课程表'])
+  s.accept({username:'a'})
+  assert.deepEqual(s.pins,[])
+  s.logout()
+  await new Promise(resolve=>setImmediate(resolve))
+  s.enterDemo()
+  assert.ok(s.demo)
+  assert.ok(s.savePins(['课程表']))
+  s.logout()
+  assert.deepEqual(s.pins,[])
+})
 test('real tasks persist by owner, logout, demo and guest cannot mix records',async()=>{
   const s = fixture()
   const task = "物理作业'|今天"
@@ -48,6 +142,18 @@ test('real tasks persist by owner, logout, demo and guest cannot mix records',as
   assert.ok(s.deleteTask(task))
   s.accept({username:'a'})
   assert.deepEqual(s.rows('待办清单'),[])
+})
+test('school completion rechecks same-day data and respects hidden scores and revocation',async()=>{
+  const s=fixture()
+  s.accept({username:'a',schoolLogin:true})
+  const calls=[]
+  s.cache.currentDay=()=>true
+  s.gradesHidden=true
+  s.api=async path=>{calls.push(path); if(path==='school/profile')s.clearCache('school')}
+  await s.prepareSchool()
+  assert.deepEqual(calls,[])
+  await s.prepareSchool(true)
+  assert.deepEqual(calls,['school/exams','school/profile'])
 })
 test('an old response cannot cross logout or restart token renewal', async()=>{
   let release

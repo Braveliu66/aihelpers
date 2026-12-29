@@ -18,6 +18,8 @@ import { Events } from './Events'
 import { Stats } from './Stats'
 import { Daily } from './Daily'
 import { SignIn } from './SignIn'
+import { Feedback } from './Feedback'
+import { OrganizationPanel } from './OrganizationPanel'
 import { Favorites } from './Favorites'
 import { StudyPanel } from './StudyPanel'
 import { CommunityPanel } from './CommunityPanel'
@@ -259,8 +261,7 @@ export struct Detail {
         if (this.ordered.includes('快捷入口') && !this.quick.length) { this.toast('请选择快捷入口'); return }
         if (!this.s.saveHome(this.ordered,this.compact,this.ordered.includes('快捷入口') ? this.quick : [])) return
       } else {
-        this.s.pins = this.ordered
-        this.s.savePreferences()
+        if (!this.s.savePins(this.ordered)) return
       }
       this.back('布局已更新')
     })
@@ -611,11 +612,15 @@ export struct Detail {
         if (this.page === '常用功能') {
           Favorites({ s: this.s })
         } else if (!this.s.demo && this.accounts.includes(this.page)) {
-          SignIn({ s: this.s, page: this.page })
+          SignIn({ s: this.s, page: this.page, afterLogin: this.param })
         } else if (this.s.demo && this.page === '课程表' && !this.s.state) {
           TimetableView({ s: this.s, weeks: sampleWeeks() })
         } else if (!this.s.demo && this.page === '账号资料') {
           ProfilePanel({ s: this.s })
+        } else if (!this.s.demo && this.page === '问题反馈') {
+          Feedback({ s: this.s })
+        } else if (!this.s.demo && this.page === '组织认证') {
+          OrganizationPanel({ s: this.s })
         } else if (!this.s.demo && this.page === '管理关注') {
           FollowPanel({ s: this.s })
         } else if (!this.s.demo && this.page === '数据与同步') {
@@ -640,7 +645,7 @@ export struct Detail {
           Wardrobe({ s: this.s })
         } else if (!this.s.demo && ['奶蛙工作台', '我的 AI 伙伴', '记忆管理', '技能库'].includes(this.page)) {
           AssistantDesk({ s: this.s, page: this.page })
-        } else if (!this.s.demo && ['模型与 API', '模型与费用', '聊一聊'].includes(this.page)) {
+        } else if (!this.s.demo && ['模型与 API', '模型与费用', '聊一聊', '继续追问'].includes(this.page)) {
           ModelPanel({ s: this.s, page: this.page, param: this.param })
         } else if (!this.s.demo && this.page === '隐私与安全') {
           Column({ space: 12 }) {
@@ -658,7 +663,7 @@ export struct Detail {
             this.links(['数据与同步', '管理关注', '模型与 API', '记忆管理'])
           }
         } else if (!this.s.demo && this.page === '设置') {
-          ForEach(['账号资料', '外观与动效', '首页卡片', '常用功能', '通知设置', '数据与同步', '隐私与安全', '模型与 API'], (name: string) => {
+          ForEach(['账号资料', '外观与动效', '首页卡片', '常用功能', '通知设置', '数据与同步', '隐私与安全', '模型与 API', '问题反馈'], (name: string) => {
             Row({ space: 12 }) {
               Image(icon(name)).width(22).height(22)
               Text(name).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -674,7 +679,7 @@ export struct Detail {
         } else if (!this.s.demo && !['首页卡片', '外观与动效'].includes(this.page)) {
           Column({ space: 16 }) {
             Image(icon(this.page)).width(46).height(46)
-            Text(this.page === '临时组队' ? '临时组队暂未开放' : this.page + '正在迁移到鸿蒙').heading()
+            Text(this.page + '正在迁移到鸿蒙').heading()
             if (!this.s.signedIn) {
               Text('可在离线演示中预览，示例内容不会同步到账号。').hint()
               this.primary('进入离线演示', () => { this.s.enterDemo(); this.s.open(this.page, this.param) })

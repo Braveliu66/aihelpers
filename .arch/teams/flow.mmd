@@ -1,7 +1,14 @@
 ---
 title: 临时组队 · 教务身份、署名与队内权限
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/TeamForm.kt Android/app/src/main/java/cn/youpu/campus/TeamHall.kt
+%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/TeamForm.kt Android/app/src/main/java/cn/youpu/campus/TeamHall.kt harmony/entry/src/main/ets/TeamData.ets harmony/entry/src/main/ets/TeamForm.ets harmony/entry/src/main/ets/Teams.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/EntryAbility.ets
+%% @test harmony/test/teams.test.mjs | transient room errors hide sensitive details and throttle read-only retries without losing draft or nonce | 断网隐藏详情，重连只读复核
+%% @test harmony/test/teams.test.mjs | chat retries reuse nonce, quotes are scoped and pages merge in sequence order | 仅手动重试聊天，按序合并
+%% @test harmony/test/teamLive.test.mjs | only successful live topics can wake a room, even when lines are split or combined | 切换会话时断开旧流
+%% @test harmony/test/teams.test.mjs | live team hints catch up chat once across all pages without posting or losing older messages | 增量只读补查
+%% @test harmony/test/teams.test.mjs | background cancels pagination and resume reads the current membership before showing chat | 退后台清除详情，恢复前核对成员权限
+%% @test harmony/test/teams.test.mjs | a changed chat boundary drops prior membership history and quotes even if still joined | 退队重入不沿用上一段群聊
+%% @platform 鸿蒙 | 组队前台按实时提示核对权限与变化，详情每 15 秒再复核
 %% @test Android/app/src/test/java/cn/youpu/campus/TeamsTest.kt | onlyHallPagesCanBeRevalidatedInMemory | 仅大厅页可在内存中复用并复核
 %% @test server/crates/demo/src/team_tests.rs | teams_lifecycle | 有效绑定即可组队，组织撤销后旧招募可读、新发编辑均被拒绝
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
@@ -22,4 +29,8 @@ flowchart TD
     Review -->|否| Out["未成为成员"]
     Review -->|是| Member["建立成员身份和历史起点"]
     Member --> Room["按成员资格查看公告与队内消息"]
+    Hall --> Live["鸿蒙前台收到 ready 或 teams 后合并提示，编辑时暂停"]
+    Live -->|再次验权| Room
+    Room -->|鸿蒙暂时断网| Retry["隐藏队内详情，限频只读复核"]
+    Retry -->|资格仍有效| Room
     Room --> End["退出、移除或到期后收回访问"]

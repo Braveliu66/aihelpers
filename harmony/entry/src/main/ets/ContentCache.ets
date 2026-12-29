@@ -1,6 +1,6 @@
 import { validateRoomBatch } from './RoomBoardData'
 import { relationalStore } from '@kit.ArkData'
-import { parseWeeks, SchoolRow, Batch, cardsFor, Week, Lesson, todayIndex, schoolDay, Card } from './Timetable'
+import { parseWeeks, SchoolRow, cardsFor, Week, Lesson, todayIndex, schoolDay, Card } from './Timetable'
 
 export const cacheLimit = 500 * 1024 * 1024
 const cacheDay = 86400000
@@ -50,9 +50,8 @@ export function schoolResult(path: string, raw: string, previous: string): strin
     if (data.weeks === null && previous && snapshotTag(previous) && data.version === snapshotTag(previous)) return previous
     if (!parseWeeks(raw).length && previous && parseWeeks(previous).length) throw new Error('Incomplete schedule')
   } else if (section === 'rooms') {
-    const batch = JSON.parse(raw) as Batch | null
-    if (!batch && previous) throw new Error('Missing rooms')
-    validateRoomBatch(raw)
+    // 平台无快照时让主动刷新可识别缺口。Session 不会用 null 覆盖本机完整批次。
+    if (!validateRoomBatch(raw)) return 'null'
   } else {
     const rows = JSON.parse(raw) as SchoolRow[]
     if (!Array.isArray(rows)) throw new Error('Invalid section')
