@@ -76,6 +76,14 @@ export struct EventSettings {
       Text('本机授权').fontWeight(FontWeight.Bold)
       Text('默认关闭。只用当前账号已有的本机记录，不上传日程和个人目标。').fontSize(14).fontColor($r('app.color.muted'))
       Row() {
+        Text('叠加课表和考试，检查冲突').layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: !!this.prefs.school }).enabled(this.s.school || !!this.prefs.school)
+          .onChange((v: boolean) => this.prefs.school = v)
+      }.width('100%')
+      if (!this.s.school) {
+        Text('教务登录后可用课表和考试安排。').fontSize(14).fontColor($r('app.color.muted'))
+      }
+      Row() {
         Text('检查已排时间的待办').layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.prefs.tasks }).onChange((v: boolean) => this.prefs.tasks = v)
       }.width('100%')

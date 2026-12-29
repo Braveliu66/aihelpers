@@ -1,7 +1,8 @@
 ---
 title: 经验与求助 · 版本审核与已解决问题的转帖
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/experience.rs server/crates/admin/src/experience.sql Android/app/src/main/java/cn/youpu/campus/ExperienceBoard.kt Android/app/src/main/java/cn/youpu/campus/ExperienceScreen.kt Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/migrations/016_experience.sql server/migrations/035_organization.sql server/migrations/039_appearance.sql server/crates/demo/src/experience_feed.sql server/crates/demo/src/public_cards.rs server/crates/demo/src/appearance.rs
+%% 核对依据（仓库根目录） server/crates/demo/src/experience.rs server/crates/admin/src/experience.sql Android/app/src/main/java/cn/youpu/campus/ExperienceBoard.kt Android/app/src/main/java/cn/youpu/campus/ExperienceScreen.kt Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/migrations/016_experience.sql server/migrations/035_organization.sql server/migrations/039_appearance.sql server/crates/demo/src/experience_feed.sql server/crates/demo/src/public_cards.rs server/crates/demo/src/appearance.rs harmony/entry/src/main/ets/BoardData.ets harmony/entry/src/main/ets/Publisher.ets harmony/entry/src/main/ets/Boards.ets
+%% @test harmony/test/boards.test.mjs | organization credits on both boards survive editing and revoked credits stay read-only | 编辑保留原署名，组织撤销后禁止编辑
 %% @test server/crates/demo/src/experience_tests.rs | temporary_experience_is_account_scoped_and_expires | 临时参与权限受账号和有效期限制
 %% @pattern 版本审核 | 求助转经验需原设备核对讨论快照，讨论变化不直接删除原帖
 %% @test server/crates/demo/src/experience_tests.rs | verified_organization_story_has_a_fixed_publisher | 组织经验与求助核验负责人，撤销后原帖可读，署名不可替换

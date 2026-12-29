@@ -62,6 +62,15 @@ test('a delayed home snapshot cannot overwrite a new account', async () => {
   assert.equal(session.scheduleReady, true)
 })
 
+test('a startup snapshot cannot overwrite a completed collection in the same authorized session',async()=>{
+  const session={schoolCopy:()=>'',readLocal:()=>'',schoolRevision:1,schoolUpdate:0,signedIn:true,
+    account:{schoolLogin:false},lessons:['new lesson'],scheduleReady:true,
+    api:async()=>{session.schoolUpdate++;return '{"weeks":[]}'}}
+  await loadToday(session)
+  assert.deepEqual(session.lessons,['new lesson'])
+  assert.equal(session.schoolRevision,1)
+})
+
 test('a linked ordinary account may read the snapshot, a denial clears stale lessons', async () => {
   const session = { schoolCopy:()=>'', readLocal:()=>'', signedIn: true, account: { schoolLogin: false }, api: async () => '{"weeks":[]}' }
   await loadToday(session)

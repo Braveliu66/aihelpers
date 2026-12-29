@@ -1,7 +1,9 @@
 ---
 title: 校园活动 · 来源、场次与个人标记
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/demo/src/organizations.rs Android/app/src/main/java/cn/youpu/campus/OrganizationScreen.kt server/migrations/035_organization.sql server/crates/demo/src/events_visible.sql server/crates/admin/src/events.rs Android/app/src/main/java/cn/youpu/campus/EventBoard.kt Android/app/src/main/java/cn/youpu/campus/EventSettings.kt Android/app/src/main/java/cn/youpu/campus/EventChoices.kt Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt harmony/entry/src/main/ets/EventService.ets web/src/CampusCalendar.tsx
+%% 核对依据（仓库根目录） server/crates/demo/src/events.rs server/crates/demo/src/organizations.rs Android/app/src/main/java/cn/youpu/campus/OrganizationScreen.kt server/migrations/035_organization.sql server/crates/demo/src/events_visible.sql server/crates/admin/src/events.rs Android/app/src/main/java/cn/youpu/campus/EventBoard.kt Android/app/src/main/java/cn/youpu/campus/EventSettings.kt Android/app/src/main/java/cn/youpu/campus/EventChoices.kt Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt harmony/entry/src/main/ets/EventService.ets web/src/CampusCalendar.tsx harmony/entry/src/main/ets/EventData.ets harmony/entry/src/main/ets/EventEditor.ets harmony/entry/src/main/ets/EventSettings.ets harmony/entry/src/main/ets/Events.ets harmony/entry/src/main/ets/OrganizationPanel.ets
+%% @test harmony/test/events.test.mjs | agenda checks current local school copies only on opt-in and flags unknown periods and cancelled exams | 本人开启后才叠加本机课考记录
+%% @test harmony/test/organization.test.mjs | organization requires direct school sign-in, never sends bad codes or claims before check | 教务直登后才可核验和领取邀请码
 %% @test Android/app/src/test/java/cn/youpu/campus/CampusEventsTest.kt | registrationsUseSessionIdsAndRemoteNeverOverwritesPrivateFields | 按场次同步标记，不覆盖本机私有信息
 %% @test harmony/test/events.test.mjs | opt-in merges independent flags, failed sync never claims success, opt-out stops requests | 鸿蒙仅在授权时同步活动标记
 %% @test server/crates/demo/src/events_tests.rs | organization_invitation_is_single_use_and_controls_avatar | 邀请码只能消费一次并限制头像访问
@@ -10,12 +12,12 @@ title: 校园活动 · 来源、场次与个人标记
 %% @adr docs/decisions/ADR-0013-校园活动日历.md
 %% @pattern 版本审核 | 组织发布与个人投稿分开，活动改版后重新核对认定依据
 %% @platform Android | 按场次查看、发布与本机推荐，可预览后单次授权奶蛙比较
-%% @platform 鸿蒙 | 浏览、发布与管理，首页个性化推荐待接入
+%% @platform 鸿蒙 | 可选本人课考避让、组织认证和发布，模型比较待接入
 %% @platform 学生 Web | 按场次跟踪活动，使用本机规则推荐
 %% @topic 奶蛙推荐 | docs/01-产品需求.md#校园活动日历 · Android 与学生 Web 0.25-dev | docs/05-测试与验收.md#校园活动日历 | assistant/flow.mmd | Android 最多三场，预览内容、目标模型和费用后本人确认「仅本次发送」。只发所选活动和匹配结果，不发课表、学籍、学分缺口或聊天记录。失败不自动重试，真实回复待验证。学生 Web 仅本地排序。
-%% @topic 组织认证 | docs/01-产品需求.md#校园活动日历 · Android 与学生 Web 0.25-dev | docs/05-测试与验收.md#公共采集与组织认证 | events/impl/revision.mmd experience/flow.mmd | Android 教务直登，一次性邀请码过期、撤销或已领取均拒绝。组织资料与个人资料分开。服务端重新核验负责人和认证状态后组织可直发，编辑保持原署名。撤销后保留已发内容，禁止新发和编辑。个人活动、经验、求助和组队公开自填文字须审核，个人好物、美食与闲置直发。
+%% @topic 组织认证 | docs/01-产品需求.md#校园活动日历 · Android 与学生 Web 0.25-dev | docs/05-测试与验收.md#公共采集与组织认证 | events/impl/revision.mmd experience/flow.mmd | Android 和鸿蒙教务直登，一次性邀请码过期、撤销或已领取均拒绝。组织资料与个人资料分开。服务端重新核验负责人和认证状态后组织可直发，编辑保持原署名。撤销后保留已发内容，禁止新发和编辑。个人活动、经验、求助和组队公开自填文字须审核，个人好物、美食与闲置直发。
 flowchart TD
-    Admin["管理员发一次性邀请码"] --> Claim["Android 教务直登，填写组织资料并核验领取"]
+    Admin["管理员发一次性邀请码"] --> Claim["Android 和鸿蒙教务直登，填写组织资料并核验领取"]
     Claim --> Org["认证组织负责人发布"] --> Published["当前公开版本"]
     Submit["个人投稿"] --> Review["管理端审核版本"]
     Review -->|通过| Published

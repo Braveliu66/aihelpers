@@ -283,6 +283,10 @@ export struct RoomBoard {
     Column({ space: 9 }) {
       if (this.calendar.error) {
         Text(this.calendar.error).fontColor(this.ink())
+        if (this.s.account?.schoolLogin && !this.s.demo) {
+          Text('点「刷新」查询平台。缺少本学期快照时，将使用本人的教务会话同步校区空教室。')
+            .fontSize(14).lineHeight(21).fontColor(this.muted())
+        }
       } else {
         this.header()
         if (!this.list.rows.length) {

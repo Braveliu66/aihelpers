@@ -8,10 +8,13 @@ const { PreviewSource, topics, targets, cards, groups, settings, states, move, m
   await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const provider = new PreviewSource()
 
-test('app limits permissions to feedback and HTTPS, demo source stays offline', () => {
+test('app requests only haptics, internet and system reminders and keeps worker private', () => {
   const spec = JSON.parse(read('entry/src/main/module.json5')).module
   assert.equal(spec.mainElement, 'EntryAbility')
-  assert.deepEqual((spec.requestPermissions ?? []).map(p => p.name), ['ohos.permission.VIBRATE', 'ohos.permission.INTERNET'])
+  assert.deepEqual((spec.requestPermissions ?? []).map(p => p.name), ['ohos.permission.VIBRATE', 'ohos.permission.INTERNET','ohos.permission.PUBLISH_AGENT_REMINDER'])
+  const worker = spec.extensionAbilities.find(a=>a.type==='workScheduler')
+  assert.equal(worker.exported,false)
+  assert.equal(worker.name,'MessageWorker')
   assert.doesNotMatch(source, /Transport|NetworkKit|\.api\(/)
 })
 test('Android actions have destinations in the demo catalog', () => {

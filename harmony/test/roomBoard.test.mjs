@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 
 const read = file => readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
 const source = code => 'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(code)).toString('base64')
-const { sampleRooms, RoomCalendar, RoomList, roomGrid, toggleRange, validateRoomBatch, roomDescription } =
+const { sampleRooms, RoomCalendar, RoomList, roomGrid, toggleRange, validateRoomBatch, roomDescription, roomSnapshotNeedsSync } =
   await import(source(read('RoomBoardData').replace('Batch, Room, Week, ', '').replace("'./Timetable'", "'" + source(read('Timetable')) + "'")))
 
 const room = (room, slots = [], week = 18) => ({ week, room, building: '宁学楼', availableMondayToSunday: [slots, []] })
@@ -28,7 +28,7 @@ test('Shanghai week uses matching school dates only, skips elapsed weeks and lab
   assert.equal(calendar(batch, '{').weeks[0].title, '第17周 · 日期待核实')
   assert.equal(calendar({...batch,term:'其他'}).error, '空教室快照属于其他学期，请等待本学期更新。')
   assert.equal(calendar({...batch,last_week:17}).error, '尚未取得本周空教室数据。')
-  assert.match(calendar(null).error, /等待管理员核验/)
+  assert.match(calendar(null).error, /暂无|尚未获取/)
 })
 
 test('incomplete or invalid snapshots cannot overwrite a complete offline copy', () => {
@@ -96,4 +96,24 @@ test('Android savedWeek fallback uses the stored week then the first school week
   assert.deepEqual(calendar(batch,JSON.stringify({weeks,week:19})).weeks.map(w=>w.number),[19])
   assert.deepEqual(calendar(batch,JSON.stringify({weeks,week:21})).weeks.map(w=>w.number),[18,19])
   assert.equal(calendar(batch,JSON.stringify({weeks:[JSON.parse(schedule).weeks[0],row(19)],week:19})).weeks[0].number,18)
+})
+
+test('only a missing, empty, or wrong-term campus batch needs collection; an empty filter does not', () => {
+  const needs = (data, copy=schedule) => roomSnapshotNeedsSync(JSON.stringify(data),copy)
+  assert.equal(needs(null),true)
+  assert.equal(needs({ ...batch, rooms:[] }),true)
+  assert.equal(needs({ ...batch, term:'2026春' }),true)
+  assert.equal(needs(batch),false)
+  assert.equal(needs(batch,''),false)
+  assert.equal(needs(batch,'{'),false)
+  assert.equal(needs(batch,JSON.stringify({ weeks:[] })),false)
+})
+
+test('empty shared batch is a known miss and cannot overwrite a complete device snapshot', async () => {
+  const files = ['Timetable','RoomBoardData','ContentCache'].map(name => read(name).replace(/^import .*$/gm,''))
+  const { schoolResult } = await import(source(files.join('\n')))
+  const previous = JSON.stringify(batch)
+  assert.equal(schoolResult('school/rooms','null',previous),'null')
+  assert.equal(schoolResult('school/rooms',JSON.stringify({ ...batch,rooms:[] }),previous),'null')
+  assert.throws(() => schoolResult('school/rooms',JSON.stringify({ ...batch,rooms:batch.rooms.slice(1) }),previous))
 })

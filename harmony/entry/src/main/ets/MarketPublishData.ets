@@ -16,6 +16,7 @@ export function canDisclose(me: MarketPerson): boolean {
 }
 
 export class ListingDraft {
+  orgId: string = ''
   title: string = ''
   price: string = ''
   category: string = categories[0]
@@ -42,7 +43,7 @@ export class ListingDraft {
 
   body(): string {
     if (this.issue()) throw new Error('Invalid listing')
-    return JSON.stringify({ op: 'publish', title: this.title.trim(), price: cents(this.price), category: this.category,
+    return JSON.stringify({ op: 'publish', orgId: this.orgId || undefined, title: this.title.trim(), price: cents(this.price), category: this.category,
       condition: this.condition, description: this.description.trim(), place: this.place.trim(),
       scope: this.city ? 'city' : 'campus', photo: this.photo || undefined })
   }
@@ -125,14 +126,12 @@ export class SellerSession {
     }, false, true)
   }
 
-  async profile(name: string, show: boolean): Promise<void> {
-    const trimmed = name.trim()
-    if (!trimmed || trimmed.length > 20 || /[\x00-\x1f\x7f-\x9f]/.test(trimmed)) throw new Error('Invalid name')
+  async profile(show: boolean): Promise<void> {
     const before = this.me
     await this.write(() => {
       if (!this.me || !before || this.me.name !== before.name || this.me.showGender !== before.showGender ||
         this.me.gender !== before.gender) throw new Error('HTTP 409')
-      return JSON.stringify({ op: 'profile', name: trimmed, showGender: canDisclose(this.me) && show })
+      return JSON.stringify({ op: 'profile', showGender: canDisclose(this.me) && show })
     }, false)
   }
 

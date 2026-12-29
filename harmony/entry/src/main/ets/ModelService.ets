@@ -4,7 +4,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { util } from '@kit.ArkTS'
 import { http } from '@kit.NetworkKit'
 import { Account } from './Account'
-import { ModelCredential, ModelInfo, ModelAnswer, credential, modelInfo, chatBody, parseAnswer } from './ModelData'
+import { ModelCredential, ModelInfo, ModelAnswer, ModelStream, ModelExtras, ModelCall, ModelTool, ModelMessage, credential, modelInfo, chatBody, parseAnswer } from './ModelData'
 
 async function alias(owner: Account): Promise<asset.AssetMap> {
   const hash = cryptoFramework.createMd('SHA256')
@@ -55,17 +55,65 @@ export async function removeModel(owner: Account): Promise<void> {
 
 export class ModelRequest {
   private client: http.HttpRequest | undefined = undefined
+  private abort?: () => void
   started: boolean = false
 
   cancel(): void {
+    this.abort?.()
+    this.abort = undefined
     this.client?.destroy()
     this.client = undefined
   }
 
-  async send(saved: ModelCredential, question: string): Promise<ModelAnswer> {
+  private check(status: number): void {
+    if (status >= 300 && status < 400) throw new Error('Redirect')
+    if (status === 401 || status === 403) throw new Error('Access')
+    if (status === 402 || status === 429) throw new Error('Limit')
+    if (status < 200 || status >= 300) throw new Error('Network')
+  }
+
+  private async stream(client: http.HttpRequest, saved: ModelCredential, options: http.HttpRequestOptions,
+    show: (value: string) => void): Promise<ModelAnswer> {
+    const decoder = util.TextDecoder.create()
+    const stream = new ModelStream()
+    let received = 0
+    // Both events and response code are needed. A closed connection alone is not a complete answer.
+    const end = new Promise<void>((resolve, reject) => {
+      this.abort = () => reject(new Error('Cancelled'))
+      client.on('dataReceive', (bytes: ArrayBuffer) => {
+        if (!this.client) return
+        try {
+          received += bytes.byteLength
+          if (received > 2 * 1024 * 1024) throw new Error('Response')
+          stream.add(decoder.decodeToString(new Uint8Array(bytes), {stream:true}), saved.key, show)
+        } catch {
+          reject(new Error('Response'))
+        }
+      })
+      client.on('dataEnd', () => resolve())
+    })
+    try {
+      const status = client.requestInStream(saved.info.endpoint, options).then((code: number) => this.check(code))
+      await Promise.all([end, status])
+    } catch (e) {
+      if ((e as BusinessError).code === 2300047) throw new Error('Redirect')
+      throw new Error((e as Error).message)
+    }
+    try {
+      stream.add(decoder.decodeToString(new Uint8Array(0)) + '\n\n', saved.key, show)
+      return stream.finish()
+    } catch {
+      throw new Error('Response')
+    }
+  }
+
+  async send(saved: ModelCredential, question: string, turns: string[] = [], show?: (value: string) => void,
+    context: string = '', extra: ModelExtras = {}): Promise<ModelAnswer> {
     const info = saved.info
-    const body = chatBody(info, question)
-    if (this.started || body.includes(saved.key)) throw new Error('Question')
+    const body = chatBody(info, question, turns, !!show, context, extra)
+    if (this.started || body.includes(saved.key) || extra.additions?.some((m: ModelMessage) =>
+      typeof m.content === 'string' && m.content.includes(saved.key)) || turns.concat([context, question]).some((v: string) =>
+      v.includes(saved.key))) throw new Error('Question')
     const options: http.HttpRequestOptions = {
       method: http.RequestMethod.POST, maxRedirects: 0, usingCache: false, connectTimeout: 15000,
       readTimeout: 90000, expectDataType: http.HttpDataType.STRING, maxLimit: 2 * 1024 * 1024,
@@ -74,25 +122,25 @@ export class ModelRequest {
     const client = http.createHttp()
     this.client = client
     this.started = true
-    let response: http.HttpResponse
     try {
-      response = await client.request(info.endpoint, options)
+      let result: ModelAnswer
+      if (show) {
+        result = await this.stream(client, saved, options, show)
+      } else {
+        const response = await client.request(info.endpoint, options)
+        this.check(response.responseCode)
+        result = parseAnswer(response.result as string)
+      }
+      if (result.text.includes(saved.key) || result.calls?.some((call:ModelCall) =>
+        call.id.includes(saved.key) || call.function.arguments.includes(saved.key) ||
+        !extra.tools?.some((tool:ModelTool) => tool.function.name === call.function.name))) throw new Error('Response')
+      return result
     } catch (e) {
+      if (['Access', 'Limit', 'Response', 'Redirect'].includes((e as Error).message)) throw new Error((e as Error).message)
       throw new Error((e as BusinessError).code === 2300047 ? 'Redirect' : 'Network')
     } finally {
+      this.abort = undefined
       this.cancel()
-    }
-    const status = response.responseCode
-    if (status >= 300 && status < 400) throw new Error('Redirect')
-    if (status === 401 || status === 403) throw new Error('Access')
-    if (status === 402 || status === 429) throw new Error('Limit')
-    if (status < 200 || status >= 300) throw new Error('Network')
-    try {
-      const result = parseAnswer(response.result as string)
-      if (result.text.includes(saved.key)) throw new Error('Response')
-      return result
-    } catch {
-      throw new Error('Response')
     }
   }
 }

@@ -3,7 +3,7 @@ import { SchoolTrends } from './SchoolTrends'
 import { ScoreDetails } from './ScoreDetails'
 import { TimetableView } from './TimetableView'
 import { RoomBoard } from './RoomBoard'
-import { sampleRooms } from './RoomBoardData'
+import { sampleRooms, roomSnapshotNeedsSync } from './RoomBoardData'
 import { ExamBoard } from './ExamBoard'
 import { sampleExams } from './ExamBoardData'
 import { StudyProgress } from './StudyProgress'
@@ -41,10 +41,12 @@ function setToday(s: Session, weeks: Week[]): void {
   s.scheduleReady = !!week
 }
 
-export async function loadToday(s: Session): Promise<void> {
+export async function loadToday(s: Session, completed:boolean = false): Promise<void> {
   const owner = s.account
   if (!owner || !s.signedIn) return
   const epoch = s.schoolRevision
+  const update = s.schoolUpdate
+  const current = ():boolean => s.account === owner && s.signedIn && epoch === s.schoolRevision && update === s.schoolUpdate
   const copy = s.schoolCopy('school/schedule/snapshot')
   if (copy) {
     try {
@@ -52,18 +54,18 @@ export async function loadToday(s: Session): Promise<void> {
       s.offlineSchedule = true
     } catch { /* Try the platform snapshot. */ }
   }
-  for (const delay of [0, 3000, 8000]) {
+  for (const delay of (completed ? [0] : [0, 3000, 8000])) {
     if (delay) await new Promise<void>((resolve) => setTimeout(() => resolve(), delay))
-    if (s.account !== owner || !s.signedIn || epoch !== s.schoolRevision) return
+    if (!current()) return
     try {
       const raw = await s.api('school/schedule/snapshot')
-      if (s.account !== owner || !s.signedIn || epoch !== s.schoolRevision) return
+      if (!current()) return
       const weeks = parseWeeks(raw)
       setToday(s, weeks)
       s.offlineSchedule = false
       if (s.scheduleReady || !owner.schoolLogin) return
     } catch (e) {
-      if (s.account !== owner || epoch !== s.schoolRevision) return
+      if (!current()) return
       if (['HTTP 401', 'HTTP 403'].includes((e as Error).message)) {
         s.school = false
         s.lessons = []
@@ -82,6 +84,7 @@ function schoolCaption() {
 @Component
 export struct Academic {
   @ObjectLink s: Session
+  @Prop @Watch('collectionFinished') update: number = 0
   page: string = ''
   @State busy: boolean = false
   @State syncing: boolean = false
@@ -113,6 +116,11 @@ export struct Academic {
       return
     }
     this.readData()
+  }
+
+  private collectionFinished(): void {
+    if (this.section && !this.syncing && this.s.account && this.s.schoolRevision === this.revision &&
+      this.username === this.s.account.username) this.readData(true)
   }
 
   aboutToDisappear(): void {
@@ -203,7 +211,7 @@ export struct Academic {
     }
   }
 
-  private async readData(force: boolean = false): Promise<void> {
+  private async readData(force: boolean = false, refreshRooms: boolean = false): Promise<void> {
     const owner = this.s.account
     if (!owner || !this.s.signedIn || this.s.demo) return
     const id = ++this.requestId
@@ -223,6 +231,7 @@ export struct Academic {
     this.error = ''
     this.notice = ''
     const section = this.section
+    let collect = false
     const paths = ['rooms','jobs','schedule/snapshot'].includes(section) ? [section] :
       section === 'scores' ? [section, 'gpa', 'jobs'] : [section, 'jobs']
     try {
@@ -237,6 +246,14 @@ export struct Academic {
         if (!force && this.raw && section !== 'jobs' && path !== 'schedule/snapshot' && this.s.cache.currentDay(endpoint)) continue
         const raw = await this.s.api(endpoint)
         if (!current()) return
+        if (path === 'rooms') {
+          collect = refreshRooms && owner.schoolLogin && this.s.school &&
+            roomSnapshotNeedsSync(raw, this.s.schoolCopy('school/schedule/snapshot'))
+          if (raw === 'null' && this.raw && this.raw !== 'null') {
+            this.error = '暂未取得新的空教室数据，显示上次保存的批次。'
+            continue
+          }
+        }
         this.display(path, raw, false)
       }
     } catch (e) {
@@ -244,6 +261,7 @@ export struct Academic {
     } finally {
       if (id === this.requestId) this.busy = false
     }
+    if (collect && current()) await this.sync('rooms')
   }
 
   @Builder
@@ -299,7 +317,7 @@ export struct Academic {
               .accessibilityText(this.s.gradesHidden ? '显示成绩与排名' : '隐藏成绩与排名')
               .onClick(() => this.s.setGradesHidden(!this.s.gradesHidden))
           } else if (this.section === 'rooms') {
-            this.action('更新缓存', () => this.readData(true))
+            this.action('刷新', () => this.readData(true, true))
           } else if (this.section !== 'jobs' && this.s.school) {
             this.action('同步教务', () => this.sync(this.section.split('/')[0]))
           }

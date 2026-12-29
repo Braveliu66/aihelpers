@@ -1,3 +1,5 @@
+import type { Byline } from './Publisher'
+
 const goods = ['宿舍神器', '数码电子', '学习用品', '服饰穿搭', '生活日用', '运动户外', '其他']
 const food = ['校内食堂', '校园周边', '外卖推荐', '奶茶甜品', '零食饮料', '聚餐探店', '其他']
 const topics = ['选课学习', '考试考证', '竞赛科研', '升学', '实习就业', '校园办事', '校园生活', '其他']
@@ -97,6 +99,8 @@ interface Reply {
 }
 
 interface Payload {
+  byline?: Byline
+  orgId?: string
   tab: string
   conversion?: Object
   id: string
@@ -180,10 +184,11 @@ export class BoardPost {
   constructor(p: Payload, exp: boolean) {
     this.row = p
     this.exp = exp
-    this.editable = p.owned && (!exp || (!p.conversion && (p.state === 'published' || p.state === 'returned')))
+    this.editable = p.owned && !(p.byline?.orgId && !p.byline.orgVerified) &&
+      (!exp || (!p.conversion && (p.state === 'published' || p.state === 'returned')))
     this.id = checkedId(p.id)
     this.title = p.title
-    this.author = p.author
+    this.author = p.byline?.nickname || p.author
     this.body = p.body
     this.date = stamp(exp ? p.created : p.createdAt)
     this.photos = (p.photos ?? []).map((id: string) => (exp ? 'experiences' : 'shares') + '/photos/' + checkedId(id))
@@ -300,6 +305,7 @@ export function detailPost(raw: string, exp: boolean, param: string): BoardPost 
 }
 
 interface Submission {
+  orgId?: string
   title: string
   body: string
   photos: string[]
@@ -324,6 +330,7 @@ interface Share extends Submission {
 }
 
 export class BoardDraft {
+  orgId: string = ''
   tab: string
   id: string = ''
   title: string = ''
@@ -343,6 +350,7 @@ export class BoardDraft {
     if (!post.editable) throw new Error('当前帖子不可编辑')
     const p = post.row
     this.id = post.id
+    this.orgId = p.byline?.orgId || p.orgId || ''
     this.title = post.title
     this.body = post.body
     this.photos = p.photos.slice()
@@ -373,7 +381,7 @@ export class BoardDraft {
     if (this.photos.length > 9 || (!exp && !this.photos.length)) throw new Error('请添加 1～9 张图片')
     if (exp) {
       if (!body || body.length > 20000) throw new Error('请检查正文')
-      const story: Story = { op: 'submit', id: this.id || undefined, kind: this.tab === '求助' ? 'help' : 'story',
+      const story: Story = { op: 'submit', id: this.id || undefined, orgId:this.orgId || undefined, kind: this.tab === '求助' ? 'help' : 'story',
         title: title, body: body, categories: this.categories, colleges: this.colleges, photos: this.photos }
       return new BoardCall('experiences', 'POST', JSON.stringify(story))
     }
@@ -386,7 +394,7 @@ export class BoardDraft {
     }
     if (this.tried && !body) throw new Error('亲测分享请填写实际体验')
     if (body.length > 2000 || place.length > 160) throw new Error('推荐理由或位置过长')
-    const share: Share = { tab: meal ? 'food' : 'goods', category: this.categories[0], title: title,
+    const share: Share = { tab: meal ? 'food' : 'goods', orgId:this.orgId || undefined, category: this.categories[0], title: title,
       priceType: meal && this.person ? 'person' : 'item', cents: priceCents(this.price), tried: this.tried,
       place: place, body: body, link: link, photos: this.photos }
     return new BoardCall(this.id ? 'shares/' + this.id : 'shares', this.id ? 'PUT' : 'POST', JSON.stringify(share))

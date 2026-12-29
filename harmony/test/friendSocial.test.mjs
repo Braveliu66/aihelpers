@@ -9,7 +9,7 @@ const id = '00000000-0000-4000-8000-000000000001'
 const mid = id.slice(0,-1) + '2'
 const cid = id.slice(0,-1) + '3'
 const round = '2027-01-01'
-const peer = { id: cid, publicId: cid, nickname: '晨光', gender: 'female', verifiedStudent: true,
+const peer = { id: cid, publicId: cid, nickname: '晨光', gender: 'female', authenticated: true, avatarVersion: mid,
   college: 'hidden', showCollege: false, phone: 'secret', notes: { run: '晨跑', other: 'secret' } }
 const card = { matchId: id, state: 'ready', decision: 'pending', decisionUntil: 5000, resultMode: 'partner',
   commonActivities: [{ id: 'run', name: '跑步', time: '周日' }], peer }
@@ -17,8 +17,7 @@ const receipt = { id: mid, thread: id, clientId: cid, at: 1400 }
 const path = 'friendship/conversations/' + id + '/messages'
 function setup() {
   const data = {
-    'school/profile/verification': { verified: true, authorized: true, bound: true },
-    'friendship/status': { eligible: true, paused: false, serverTime: 1000 },
+    'friendship/status': { authenticated: true, gender: 'male', eligible: true, paused: false, serverTime: 1000 },
     ['friendship/rounds/' + round + '/candidates']: { items: [card] },
     'friendship/conversations': { items: [{ id, peer, friendship: 'received', partner: 'sent', unread: 1 }] },
     'friendship/messages/pending': { messages: [{ ...receipt, text: '好' }], expired: [] },
@@ -42,6 +41,9 @@ test('candidates show only public fields and common notes, reject expired and lo
   const { repo, data, calls } = setup()
   const cards = await repo.cards(round)
   assert.match(JSON.stringify(cards), /晨跑/)
+  assert.equal(cards[0].avatarVersion, mid)
+  assert.match(cards[0].name, /教务已认证/)
+  assert.equal((await repo.threads())[0].avatarVersion, mid)
   assert.doesNotMatch(JSON.stringify(cards), /secret|hidden/)
   await repo.choose(round, id, 'accept')
   assert.deepEqual(calls.at(-1), ['friendship/matches/' + id + '/decision', 'PUT', { decision: 'accept' }])
@@ -53,11 +55,17 @@ test('candidates show only public fields and common notes, reject expired and lo
   assert.equal(calls.filter(c => c[1] === 'PUT').length, 1)
 })
 
+test('old enrollment badges cannot grant current academic access to a profile', async () => {
+  const { repo, data } = setup()
+  data['friendship/conversations'].items[0].peer = { ...peer, authenticated:false, verifiedStudent:true }
+  await assert.rejects(repo.threads(),/403/)
+})
+
 test('pause, invalid verification, closed conversations and account changes prevent sends', async () => {
   for (const key of ['paused','verified','closed','changed']) {
     const { s, data, repo, calls } = setup()
     if (key === 'paused') data['friendship/status'].paused = true
-    if (key === 'verified') data['school/profile/verification'].verified = false
+    if (key === 'verified') data['friendship/status'].authenticated = false
     if (key === 'closed') data['friendship/conversations'].items = []
     if (key === 'changed') s.stop = 'friendship/conversations'
     await assert.rejects(repo.send(id, '你好', cid))

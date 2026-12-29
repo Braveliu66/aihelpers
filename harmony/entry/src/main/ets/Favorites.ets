@@ -57,9 +57,7 @@ export struct Favorites {
           .onClick(() => this.s.nav.pop())
         Button('保存').layoutWeight(1).height(42).backgroundColor($r('app.color.teal')).fontColor($r('app.color.paper'))
           .onClick(() => {
-            this.s.pins = this.selected.slice()
-            this.s.savePreferences()
-            this.s.nav.pop()
+            if (this.s.savePins(this.selected)) this.s.nav.pop()
           })
       }.padding({ top: 10, bottom: 24 }).width('100%')
     }.width('100%').padding({ left: 4, right: 4 })

@@ -20,15 +20,16 @@ const http = {
 }
 const source = readFileSync(new URL('../entry/src/main/ets/Transport.ets', import.meta.url),'utf8')
 const util = {Base64Helper: class { decodeSync(s){return Uint8Array.from(Buffer.from(s,'base64'))} }}
-const { request, probe, getPhoto } = Function('http','endpoint','ca','util',stripTypeScriptTypes(source.replace(/^import .*$/gm,'').replaceAll('export ','')) + '\nreturn {request, probe, getPhoto}')(http,'example.org:8443','example-ca',util)
+const gateway = readFileSync(new URL('../entry/src/main/ets/Gateway.ets', import.meta.url),'utf8')
+const { request, probe, getPhoto, libraryFile } = Function('http','util',stripTypeScriptTypes((gateway + '\n' + source).replace(/^import .*$/gm,'').replaceAll('export ','')) + '\nreturn {request, probe, getPhoto,libraryFile}')(http,util)
 
 test('probe accepts only expected unauthorized challenge and carries no user data', async () => {
   assert.ok(await probe())
   const call = calls.at(-1)
-  assert.equal(call.url,'https://example.org:8443/student/api/v1/me')
+  assert.equal(call.url,'https://appa.braveniu.top/api/v1/me')
   assert.equal(call.header.Authorization, undefined)
   assert.equal(call.maxRedirects,0)
-  assert.equal(call.caData,'example-ca')
+  assert.equal(call.caData,undefined)
   assert.equal(call.usingCache,false)
   status = 200
   assert.equal(await probe(),false)
@@ -41,6 +42,32 @@ test('request stays under gateway and never returns server or network errors wit
   status = 0
   await assert.rejects(request('campus/articles?limit=5'),{message:'Network unavailable'})
   assert.equal(closed,calls.length)
+})
+test('library originals stay binary and bounded, and upload keeps version and JSON receipt',async()=>{
+  status=200
+  const id='11111111-1111-4111-a111-111111111111'
+  const data=Uint8Array.from([0,255,0]).buffer
+  payload=data
+  assert.deepEqual(await libraryFile(id,'test'),data)
+  const read=calls.at(-1)
+  assert.equal(read.method,'GET')
+  assert.equal(read.header.Authorization,'Bearer test')
+  assert.equal(read.expectDataType,2)
+  assert.equal(read.maxRedirects,0)
+  assert.equal(read.maxLimit,32*1024*1024)
+  assert.ok(read.url.endsWith('/library/items/'+id+'/file'))
+  payload='{"version":2}'
+  assert.equal(await libraryFile(id,'test',1,data),payload)
+  const put=calls.at(-1)
+  assert.equal(put.method,'PUT')
+  assert.ok(put.url.endsWith('/file?base=1'))
+  assert.equal(put.header['Content-Type'],'application/octet-stream')
+  assert.deepEqual(put.extraData,data)
+  const n=calls.length
+  await assert.rejects(libraryFile('../me','test'))
+  await assert.rejects(libraryFile(id,'test',NaN,data))
+  await assert.rejects(libraryFile(id,'test',1,new ArrayBuffer(0)))
+  assert.equal(calls.length,n)
 })
 test('daily updates keep method and JSON body, empty delete sends no body', async () => {
   status=204

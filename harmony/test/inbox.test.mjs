@@ -58,7 +58,7 @@ test('list and detail reloads are read-only, and account change interrupts queue
   }
   const snapshot = await syncInbox([], send, () => true, hash)
   assert.equal(snapshot.rows.length, 2)
-  assert.deepEqual(calls, ['GET notices', 'GET message-states'])
+  assert.deepEqual(calls, ['GET notices', 'GET message-states', 'GET teams?view=alerts'])
   calls.length = 0
   await assert.rejects(syncInbox(changes(rows, 'delete'), send, () => calls.length === 0, hash))
   assert.deepEqual(calls, ['POST notices/state'])
@@ -96,4 +96,30 @@ test('untrusted target is not a navigation path; categories, expiry and local ma
  assert.equal(showMessages([{...local,favorite:true}],old).length,1)
  assert.equal(showMessages([{...local,important:true}],old).length,1)
  assert.equal(showMessages([local,local],2).length,1)
+})
+
+test('team alerts use Android keys, retain only safe event summaries and route valid room ids', async () => {
+  const room = 'c8df8a71-20ec-457a-89af-a4e62e08595d'
+  const events = [
+    { id: 18, label: '群聊有新消息', room, body: 'private chat' },
+    { id: 17, label: '用户填写的 private chat', room },
+    { id: 16, label: '已转候补', room: 'https://untrusted' },
+    { id: 15, label: '队长更新了公告', room },
+    { id: 18, label: '群聊有新消息', room, body: 'duplicate' }
+  ]
+  const key = hash('teams/teams:18')
+  const states = [{key,read:true,favorite:true}, {key:hash('teams/teams:15'),deleted:true}]
+  const send = async path => JSON.stringify(path === 'notices' ? {items:[],activities:[]} :
+    {items:path==='message-states' ? states : events})
+  const {rows} = await syncInbox([],send,()=>true,hash)
+  assert.equal(rows.length,2)
+  assert.equal(rows[0].key,key)
+  assert.equal(rows[0].read,true)
+  assert.equal(rows[0].favorite,true)
+  assert.equal(rows[0].title,'群聊有新消息')
+  assert.deepEqual(noticeTarget(rows[0]),{page:'临时组队',param:room})
+  assert.deepEqual(noticeTarget({...rows[0],target:'https://untrusted'}),{page:'',param:''})
+  assert.deepEqual(changes([rows[0]],'read'),[{path:'message-states',body:{keys:[key],action:'read'}}])
+  assert.doesNotMatch(JSON.stringify(rows),/private|duplicate|untrusted/)
+  assert.equal(filtered(rows,'互动',true).length,1)
 })

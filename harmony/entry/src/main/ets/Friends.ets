@@ -70,7 +70,7 @@ export struct Friends {
     }
   }
 
-  private async save(student: string, draft: FriendDraft): Promise<void> {
+  private async save(draft: FriendDraft): Promise<void> {
     if (!this.active() || !this.draft || this.saving || !this.owner) return
     if (draft.action !== this.draft.action) return
     const generation = ++this.generation
@@ -78,14 +78,12 @@ export struct Friends {
     this.saving = true
     this.error = ''
     try {
-      await submitFriend(draft, (path: string, method: string, body?: string) => this.s.api(path, method, body),
-        active, student, this.owner.schoolLogin ? this.owner.deviceKey : '')
+      await submitFriend(draft, (path: string, method: string, body?: string) => this.s.api(path, method, body), active)
       if (!active()) return
-      this.s.notify(draft.action === 'exit' ? '已退出同频交友' : draft.action === 'authorize' ?
-        '已提交授权，请查看核验状态' : draft.action === 'revoke' ? '已撤销核验授权' :
+      this.s.notify(draft.action === 'exit' ? '已退出同频交友' :
         draft.action === 'cancel' ? '已取消报名' : draft.action === 'register' ? '本期报名已保存' : '已保存，请在截止前更新已有报名')
       this.clearView()
-      if (!['exit', 'revoke'].includes(draft.action)) this.check()
+      if (draft.action !== 'exit') this.check()
     } catch (e) {
       if (!active()) return
       const message = (e as Error).message
@@ -124,12 +122,12 @@ export struct Friends {
   welcome() {
     Column({ space: 12 }) {
       this.heading('本校同学，每周认识新朋友', icon('同频交友'))
-      Text('同频交友仅对已核验的本校在读同学开放。报名后，匹配卡会展示教务核验的性别和在读认证。')
+      Text('教务直登或有效绑定后可自愿报名。每周最多推荐 3 人，彼此选中就能开聊。匹配卡将展示教务性别和认证标识。')
         .friendCaption()
     }.width('100%').padding(18).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.foam')).borderRadius(20)
     Column({ space: 14 }) {
       this.heading('查看本人记录', icon('隐私与安全'))
-      Text('确认后将从平台读取已有的学籍核验状态、交友资格、本期报名及匹配历史。不会发起校方核验、报名或收取聊天消息。')
+      Text('确认后将从平台读取已有的教务身份、交友资格、本期报名及匹配历史。不会发起校方核验、报名或收取聊天消息。')
         .friendCaption()
       if (!this.s.account) {
         Button('登录后查看').width('100%').backgroundColor('#005E70').onClick(() => this.s.open('账号登录'))
@@ -150,7 +148,7 @@ export struct Friends {
   @Builder
   roundPanel() {
     Column({ space: 14 }) {
-      this.heading('本校在读已核验', icon('学校身份'))
+      this.heading('教务已认证', icon('学校身份'))
       Row({ space: 10 }) {
         Text(this.result.round + ' 期').fontSize(19).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink')).layoutWeight(1)
@@ -209,8 +207,8 @@ export struct Friends {
       if (this.active() && this.social) {
         FriendSocial({ s: this.s, initial: this.social, back: () => this.check() })
       } else if (this.active() && this.draft) {
-        FriendsEditor({ draft: this.draft, direct: this.s.school,
-          send: (student: string, d: FriendDraft) => this.save(student, d), cancel: () => { this.draft = undefined; this.error = '' } })
+        FriendsEditor({ draft: this.draft,
+          send: (d: FriendDraft) => this.save(d), cancel: () => { this.draft = undefined; this.error = '' } })
           .enabled(!this.saving)
         if (this.saving) {
           LoadingProgress().height(30).width(30)
@@ -251,11 +249,10 @@ export struct Friends {
         if (this.result.paused) {
           Button('编辑交友卡并恢复匹配').onClick(() => this.edit('profile'))
         }
-        if (this.result.bound && !this.result.pending && !this.result.round && !this.result.paused) {
-          Button('查看学籍核验授权').onClick(() => this.edit('authorize'))
-        }
-        if (this.result.authorized) {
-          Button('撤销核验授权').onClick(() => this.edit('revoke'))
+        if (!this.result.bound) {
+          Button('教务处登录').onClick(() => this.s.open('教务处登录'))
+        } else if (this.result.missingGender) {
+          Button('查看教务个人数据').onClick(() => this.s.open('教务个人数据'))
         }
         Button('退出同频交友').fontColor($r('app.color.amber')).backgroundColor(Color.Transparent)
           .onClick(() => this.edit('exit'))

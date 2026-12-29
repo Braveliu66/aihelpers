@@ -11,9 +11,10 @@ const form = read('SignIn').replace(/@CustomDialog[\s\S]*?function loginError/, 
 const source = stripTypeScriptTypes((read('Account') + form).replace(/^import .*$/gm, '').replace(/^export /gm, ''))
 const ticket = 'f'.repeat(64)
 const session = { username: 'test', token: 'a'.repeat(64), refreshToken: 'b'.repeat(64),
-  expiresAt: Math.floor(Date.now() / 1000) + 1000, schoolLogin: true }
+  expiresAt: Math.floor(Date.now() / 1000) + 1000, schoolLogin: true, authenticated: true, profileVersion: 0 }
 
 function setup(stages = []) {
+  const completions = []
   let saved
   const calls = []
   const asset = {
@@ -33,6 +34,7 @@ function setup(stages = []) {
   }
   const api = runInNewContext(source + '\n;({SignIn, restoreAccount, logoutAccount, refreshAccount})', {
     request, asset, endpoint: 'example.org:8443', canIUse: () => true, setTimeout: resolve => resolve(),
+    trackSchoolCompletion:async(s,t)=>completions.push([s.account?.username,t]),
     util: { TextEncoder: { create: () => ({ encodeInto: s => Buffer.from(s) }) },
       TextDecoder: { create: () => ({ decodeToString: bytes => bytes.toString() }) } },
     cryptoFramework: { createRandom: () => ({ generateRandomSync: n => ({ data: new Uint8Array(n) }) }) }
@@ -43,7 +45,7 @@ function setup(stages = []) {
   login.password = 'fake-test'
   login.school = true
   login.consent = true
-  return { ...api, login, calls, next, asset, saved: () => saved }
+  return { ...api, login, calls, next, asset, completions, saved: () => saved }
 }
 
 test('consent and matching registration passwords are required before sending credentials', async () => {
@@ -60,6 +62,18 @@ test('consent and matching registration passwords are required before sending cr
   assert.equal(calls[0].path, 'auth/register')
   assert.deepEqual(calls[0].data, { username: login.name, password: 'fake-test' })
   assert.equal(login.s.account.deviceKey, '')
+})
+
+test('successful feedback sign-in returns to feedback without accepting arbitrary destinations',async()=>{
+  for (const target of ['问题反馈','账号注册','']) {
+    const {login}=setup()
+    login.school=false
+    const destinations=[]
+    login.afterLogin=target
+    login.s.open=page=>destinations.push(page)
+    await login.submit()
+    assert.deepEqual(destinations,target==='问题反馈'?['问题反馈']:[])
+  }
 })
 
 test('school sends password once, respects the verification sequence and exchanges a verified ticket', async () => {
@@ -95,8 +109,41 @@ test('cancelled starts, duplicate password requests and unverified failures clos
   }
 })
 
+test('exchange follows the original ticket only while school data is still being collected',async()=>{
+  for(const state of [{state:'portal'},{state:'ready',collecting:'exams'},{state:'ready'},{state:'schedule_failed'}]) {
+    const {login,completions}=setup([{...state,identityVerified:true}])
+    await login.submit()
+    assert.deepEqual(completions,state.state==='portal'||state.collecting?[[session.username,ticket]]:[])
+    assert.equal(login.ticket,'')
+  }
+})
+
+test('unverified ready and inactive identities cannot exchange a ticket', async () => {
+  for (const stage of [{state:'ready'}, {state:'ready',identityVerified:false},
+    {state:'portal',identityVerified:true,reason:'identity_inactive'}]) {
+    const {login,calls} = setup([stage])
+    await login.submit()
+    assert.equal(login.s.account,undefined)
+    assert.equal(calls.some(c=>c.path==='auth/school-session'),false)
+    assert.equal(calls.at(-1).path,'auth/logout')
+    assert.match(login.message,/身份|门户/)
+  }
+})
+
+test('profile version zero survives login and a revoked binding is cleared on refresh', async () => {
+  const {login,next,restoreAccount,refreshAccount} = setup([{state:'ready',identityVerified:true}])
+  await login.submit()
+  const owner = await restoreAccount()
+  assert.equal(owner.authenticated,true)
+  assert.equal(owner.profileVersion,0)
+  Object.assign(next,{authenticated:false,profileVersion:null})
+  await refreshAccount(owner)
+  assert.equal((await restoreAccount()).authenticated,false)
+  assert.equal((await restoreAccount()).profileVersion,undefined)
+})
+
 test('secure storage failure revokes the new session without signing in', async () => {
-  const { login, asset, calls } = setup([{ state: 'ready' }])
+  const { login, asset, calls } = setup([{ state: 'ready', identityVerified: true }])
   asset.add = async () => { throw Error() }
   await login.submit()
   assert.ok(calls.some(c => c.path === 'auth/logout' && c.token === session.refreshToken))
@@ -120,7 +167,7 @@ test('concurrent rotation is single-use and logout revokes the new device sessio
 
 test('rotation must preserve the user, school status and original deadline', async () => {
   for (const change of [{ username: 'other' }, { schoolLogin: false }, { expiresAt: session.expiresAt + 1 }]) {
-    const { login, next, restoreAccount, refreshAccount } = setup([{ state: 'ready' }])
+    const { login, next, restoreAccount, refreshAccount } = setup([{ state: 'ready', identityVerified: true }])
     await login.submit()
     Object.assign(next, change)
     await assert.rejects(refreshAccount(login.s.account))
@@ -129,7 +176,7 @@ test('rotation must preserve the user, school status and original deadline', asy
 })
 
 test('failed secure writes after rotation or removal still attempt remote revocation', async () => {
-  const { login, asset, calls, next, refreshAccount, logoutAccount } = setup([{ state: 'ready' }])
+  const { login, asset, calls, next, refreshAccount, logoutAccount } = setup([{ state: 'ready', identityVerified: true }])
   await login.submit()
   asset.add = async () => { throw Error() }
   await assert.rejects(refreshAccount(login.s.account))

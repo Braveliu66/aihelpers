@@ -1,8 +1,14 @@
 import { Session } from './Session'
 import { RemotePhoto } from './RemotePhoto'
+import { ProfileAvatar } from './ProfileAvatar'
+import { Publisher, PublisherChoice } from './Publisher'
 import { Account } from './Account'
 import { pickJpeg } from './BoardPhoto'
 import { BoardCall, BoardDraft, BoardFilter, BoardPost, Comment, boardPage, detailPost, postPath } from './BoardData'
+
+interface Published {
+  state: string
+}
 
 interface BoardCollege {
   id: string
@@ -11,6 +17,7 @@ interface BoardCollege {
 
 interface BoardProfile {
   colleges: BoardCollege[]
+  orgs: Publisher[]
 }
 
 @Extend(Text)
@@ -36,6 +43,7 @@ export struct Boards {
   @State expanded: boolean = false
   @State draft: BoardDraft = new BoardDraft('好物')
   @State colleges: BoardCollege[] = []
+  @State orgs: Publisher[] = []
   @State writing: boolean = false
   @State mode: string = ''
   @State target: string = ''
@@ -123,11 +131,16 @@ export struct Boards {
 
   async loadColleges(): Promise<void> {
     const seq = this.generation
+    this.orgs = []
+    this.colleges = []
     try {
       const data = JSON.parse(await this.s.api('experiences/me')) as BoardProfile
-      if (this.current() && seq === this.generation) this.colleges = data.colleges ?? []
+      if (this.current() && seq === this.generation) {
+        this.colleges = data.colleges ?? []
+        this.orgs = data.orgs ?? []
+      }
     } catch {
-      if (this.current() && seq === this.generation) this.s.notify('学院列表暂不可用，新帖仅可选择全校')
+      if (this.current() && seq === this.generation) this.s.notify('未能读取学院和组织，当前仅可用个人身份投全校稿件')
     }
   }
 
@@ -160,8 +173,10 @@ export struct Boards {
     this.writing = true
     const seq = this.generation
     try {
-      await this.s.api(call.path, call.method, call.body)
+      const reply = await this.s.api(call.path, call.method, call.body)
       if (!this.current() || seq !== this.generation) return
+      const direct = publish && this.experience && this.draft.orgId &&
+        (JSON.parse(reply) as Published).state === 'published'
       this.mode = ''
       this.note = ''
       this.draft = new BoardDraft(this.form.tab)
@@ -172,7 +187,7 @@ export struct Boards {
         return
       }
       if (publish) {
-        this.s.notify(this.experience ? '已送审，可在我的发帖与审核查看' : '分享已保存')
+        this.s.notify(direct ? '已用组织身份发布' : this.experience ? '已送审，可在我的发帖与审核查看' : '分享已保存')
         if (!this.detail) this.form.mine = this.experience ? '我的发帖与审核' : '我的分享'
       } else if (mode === 'report') {
         this.s.notify('已提交举报')
@@ -182,6 +197,10 @@ export struct Boards {
     } catch (e) {
       if (!this.current() || seq !== this.generation) return
       const error = (e as Error).message
+      if (error === 'HTTP 403' && publish && this.draft.orgId && mode === 'new') {
+        this.s.notify('组织发布权限已变化，请重新选择身份后再提交')
+        return
+      }
       if (error === 'HTTP 401' || error === 'HTTP 403' || error === 'HTTP 404') {
         this.issue = error
         this.items = []
@@ -306,9 +325,11 @@ export struct Boards {
   @Builder
   author(post: BoardPost) {
     Row({ space: 6 }) {
-      Text(post.author.charAt(0)).boardHint().fontColor($r('app.color.teal')).width(24).height(24)
-        .textAlign(TextAlign.Center).backgroundColor($r('app.color.foam')).borderRadius(12)
+      ProfileAvatar({s:this.s,version:post.row.byline?.avatarVersion ?? '',name:post.author,side:24})
       Text(post.author).boardHint().layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (post.row.byline?.orgId) {
+        Text(post.row.byline?.orgVerified ? '认证组织' : '发布时已认证').boardHint()
+      }
       if (this.detail || this.experience) {
         Text(post.date).boardHint().fontSize(12)
       }
@@ -339,6 +360,12 @@ export struct Boards {
   editor() {
     Column({ space: 10 }) {
       Text((this.mode === 'edit' ? '编辑' : '发布') + (this.draft.tab === '看经验' ? '经验' : this.draft.tab)).boardTitle()
+      if (this.mode === 'new') {
+        PublisherChoice({s:this.s, selected:this.draft.orgId, provided:this.experience ? this.orgs : undefined,
+          change:(id:string) => this.draft.orgId = id})
+      } else if (this.draft.orgId) {
+        Text('保留原组织署名 · ' + this.items[0].author).boardHint()
+      }
       TextInput({ text: this.draft.title, placeholder: this.experience ? '标题' : '名称' })
         .maxLength(this.experience ? 120 : 80).onChange((v: string) => this.draft.title = v)
       Text(this.experience ? '分类 · 可多选' : '分类').boardHint()
@@ -399,7 +426,7 @@ export struct Boards {
         Button('添加配图 · ' + this.draft.photos.length + '/9').onClick(() => this.addPhoto())
           .backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
       }
-      this.confirm(this.experience ? '提交审核' : this.mode === 'edit' ? '保存修改' : '发布分享')
+      this.confirm(this.experience ? (this.draft.orgId ? '直接发布' : '提交审核') : this.mode === 'edit' ? '保存修改' : '发布分享')
     }.panel().alignItems(HorizontalAlign.Start).enabled(!this.writing)
   }
 

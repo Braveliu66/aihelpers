@@ -317,7 +317,11 @@ export struct Home {
     if (!note || this.s.homeEditing) return
     this.getUIContext().showAlertDialog({
       title:note.title,message:note.reason+'\n'+note.detail,
-      primaryButton:{value:'返回',action:() => {}},
+      primaryButton:{value:'继续追问',action:() => {
+        if (this.identity !== this.s.identityRevision) return
+        this.resume()
+        if (this.note?.key === note.key) this.open('继续追问',note.key)
+      }},
       secondaryButton:{value:'查看'+note.page,action:() => {
         if (this.identity !== this.s.identityRevision) return
         this.resume()
@@ -333,9 +337,9 @@ export struct Home {
         HomeFrog({value:this.s.frog,moving:this.s.motion && !this.focused && !this.s.homeEditing})
           .accessibilityText('奶蛙工作台').onClick(() => this.open('奶蛙工作台'))
         Text('奶蛙建议').homeTitle().layoutWeight(1)
-if (this.wide('奶蛙')) {
+        if (this.wide('奶蛙')) {
           Button('AI 对话').fontSize(14).backgroundColor($r('app.color.teal')).onClick(() => this.open('聊一聊'))
-}
+        }
       }.width('100%')
       Text(this.note?.title ?? '').homeTitle().fontSize(17).fontColor($r('app.color.teal')).maxLines(2)
       Text(this.note?.reason ?? '').homeHint().maxLines(3)
@@ -350,6 +354,8 @@ if (this.wide('奶蛙')) {
           Button('忽略此条').fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.teal'))
             .onClick(() => this.ignoreAdvice())
         }.width('100%')
+      } else {
+        Button('AI 对话').fontSize(14).backgroundColor($r('app.color.teal')).onClick(() => this.open('聊一聊'))
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(this.wide('奶蛙') ? 16 : 12)
       .linearGradient({angle:90,colors:this.featured('奶蛙') ? this.coast(this.wide('奶蛙')) :

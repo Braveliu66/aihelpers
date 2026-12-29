@@ -1,9 +1,11 @@
 ---
 title: 待办合并与附件授权
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts server/crates/demo/src/tasks.rs
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts server/crates/demo/src/tasks.rs harmony/entry/src/main/ets/TaskMerge.ets harmony/entry/src/main/ets/TaskSync.ets harmony/entry/src/main/ets/TaskFiles.ets harmony/entry/src/main/ets/Session.ets
 %% @test Android/app/src/test/java/cn/youpu/campus/TaskSyncTest.kt | mergePreservesEditsAndConflictsAcrossPages | 跨页合并保留修改和冲突
-%% @topic 跨端待办 | docs/decisions/ADR-0009-个人待办与账号同步.md#已确认的边界 | docs/05-测试与验收.md#水漾蓝与个人待办 | tasks/flow.mmd | Android 与学生 Web 按稳定 ID 合并，同名不同 ID 分开。不同字段合并，同字段冲突由本人选择。重新授权先分页核对再补传，原件单独授权，每份上限 32 MiB，每账号上限 256 MiB，暂不计费。鸿蒙仅本机，跨端待接入。
+%% @test harmony/test/taskSync.test.mjs | a lost first upload and a local purge conflict with another device editing that id | 首次回执丢失后仍保留删除意图
+%% @test harmony/test/taskSync.test.mjs | a failed first read during file-only revocation cancels the next chunk before retry | 撤权时即使存储失败也停止继续发送
+%% @topic 跨端待办 | docs/decisions/ADR-0009-个人待办与账号同步.md#已确认的边界 | docs/05-测试与验收.md#水漾蓝与个人待办 | tasks/flow.mmd | Android、鸿蒙与学生 Web 按稳定 ID 合并，同名不同 ID 分开。不同字段合并，同字段冲突由本人选择。重新授权先分页核对再补传，原件单独授权，每份上限 32 MiB，每账号上限 256 MiB，暂不计费。鸿蒙默认仅本机，每台设备预览后确认开启。
 flowchart TD
     A["本设备预览并确认同步"] --> B["按账号和版本分页核对变化"]
     B --> C{"稳定标识相同？"}

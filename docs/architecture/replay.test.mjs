@@ -39,7 +39,7 @@ const scenarios = [
     name:'跨端待办', graphs:['tasks/impl/merge.mmd','tasks/flow.mmd'],
     decision:[sync,'按稳定 ID 合并','保留同名不同 ID','冲突时用户选择','原件授权不随待办授权打开','每份 32 MiB','共 256 MiB'],
     code:['TaskSync.kt','conflicts.put(id, remote)'], check:'mergePreservesEditsAndConflictsAcrossPages',
-    limits:[/稳定\s*ID/i,/同名不同.*分开/,/冲突.*本人选择/,/分页.*补传/,/原件单独授权/,/32 MiB.*256 MiB/,/不计费/,/鸿蒙仅本机/]
+    limits:[/稳定\s*ID/i,/同名不同.*分开/,/冲突.*本人选择/,/分页.*补传/,/原件单独授权/,/32 MiB.*256 MiB/,/不计费/,/鸿蒙默认仅本机.*每台设备预览后确认开启/]
   },
   {
     name:'模型授权', graphs:['assistant/impl/consent.mmd','assistant/flow.mmd','assistant/impl/tools.mmd'],

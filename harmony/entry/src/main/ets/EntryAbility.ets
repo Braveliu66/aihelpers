@@ -1,4 +1,5 @@
 import { setInboxForeground, tapNotice } from './InboxService'
+import { appVisible } from './BackgroundInbox'
 import { usage } from './StatsUsage'
 import { UIAbility, ConfigurationConstant, Want } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
@@ -14,12 +15,21 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want:Want):void {
-    if (want.action === 'wenxiaodong.INBOX') tapNotice()
+    if (want.action === 'wenxiaodong.INBOX' || want.uri === 'wenxiaodong://inbox') tapNotice()
   }
 
-  onForeground(): void { setInboxForeground(true) }
+  onForeground(): void {
+    appVisible(true)
+    AppStorage.setOrCreate('appForeground', true)
+    setInboxForeground(true)
+  }
 
-  onBackground(): void { setInboxForeground(false); usage.background() }
+  onBackground(): void {
+    appVisible(false)
+    AppStorage.setOrCreate('appForeground', false)
+    setInboxForeground(false)
+    usage.background()
+  }
 
   onWindowStageDestroy(): void { usage.background() }
 

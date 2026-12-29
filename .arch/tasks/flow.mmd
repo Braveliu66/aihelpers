@@ -1,23 +1,26 @@
 ---
 title: 待办 · 本机编辑与可选同步
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskDatabase.kt Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts harmony/entry/src/main/ets/TaskData.ets harmony/entry/src/main/ets/FriendSocialData.ets server/crates/demo/src/tasks.rs
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskDatabase.kt Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts harmony/entry/src/main/ets/TaskData.ets harmony/entry/src/main/ets/TaskEditor.ets harmony/entry/src/main/ets/TaskSyncPanel.ets harmony/entry/src/main/ets/TaskSync.ets harmony/entry/src/main/ets/TaskMerge.ets harmony/entry/src/main/ets/TaskFiles.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/FriendSocialData.ets server/crates/demo/src/tasks.rs
 %% @test Android/app/src/test/java/cn/youpu/campus/TaskSyncTest.kt | reenableReconcilesEveryPageBeforeUploadingMissingItems | 恢复同步时先核对所有分页再上传
 %% @test harmony/test/friendSocial.test.mjs | edited invitation sends revision and time without changing the activity or tasks | 改约不自动改写本机待办
+%% @test harmony/test/taskSync.test.mjs | re-enable reconciles every page including purged rows before uploading missing tasks | 鸿蒙重新开通先取齐分页和删除标记
+%% @test harmony/test/taskSync.test.mjs | offline stop cancels an in-flight page, persists revocation and never sends another document | 鸿蒙断网关闭后停止读写，重连补交撤权
+%% @test harmony/test/taskSync.test.mjs | revocation aborts a chunked upload before another part can be sent | 鸿蒙撤销原件后不再发送下一块
 %% @test server/crates/demo/src/tasks.rs | two_devices_and_another_owner | 核对双设备合并、换号隔离、附件独立授权和关闭后的访问拒绝
 %% @adr docs/decisions/ADR-0009-个人待办与账号同步.md
 %% @pattern 增量同步 | 每台设备单独开启，按稳定标识和字段变化合并，原件另行授权
 %% @platform Android | 本机优先，待办与原件分开授权同步
-%% @platform 鸿蒙 | 本机清单、日历与关系图，跨端同步和附件待接入
+%% @platform 鸿蒙 | 保留本机清单、日历与关系图，按设备预览开启待办同步。原件单独授权，按需下载
 %% @platform 学生 Web | 普通账号可按设备开启待办和原件同步
-%% @topic 账号同步 | docs/decisions/ADR-0009-个人待办与账号同步.md#已确认的边界 | docs/05-测试与验收.md#水漾蓝与个人待办 | access/flow.mmd tasks/impl/merge.mmd | Android 和学生 Web 使用普通账号，按账号隔离。每台设备默认关闭，预览后确认待办同步，附件原件单独授权。关闭后停止传输并保留两端副本。服务端处理时可读取，不扩展至复盘、教务或奶蛙授权。
+%% @topic 账号同步 | docs/decisions/ADR-0009-个人待办与账号同步.md#已确认的边界 | docs/05-测试与验收.md#水漾蓝与个人待办 | access/flow.mmd tasks/impl/merge.mmd | Android、鸿蒙和学生 Web 使用普通账号，按账号隔离。每台设备默认关闭，预览后确认待办同步，附件原件单独授权。关闭后停止传输并保留两端副本。服务端处理时可读取，不扩展至复盘、教务或奶蛙授权。
 flowchart TD
     Input["手动创建、复盘或确认的计划"] --> Edit["编辑事项、日期、分组与重复规则"]
     Import["鸿蒙邀约经本人确认并核对来源后导入"] --> Local
     Edit --> Local["写入当前身份的本机记录"]
     Local --> List["离线查看、完成、回收或恢复"]
     List --> Edit
-    Local --> Choice{"Android 或学生 Web 已开启待办同步？"}
+    Local --> Choice{"当前账号已在本设备预览并确认待办同步？"}
     Choice -->|否| Device["保留在本机"]
     Choice -->|是| Merge["按稳定标识合并变化并处理冲突"]
     Merge --> Files{"本设备单独授权原件？"}

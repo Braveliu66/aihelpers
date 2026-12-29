@@ -80,3 +80,66 @@ export function parseVerification(raw: string): Verification {
     typeof status.pending !== 'boolean' || typeof status.verified !== 'boolean') throw new Error('Verification')
   return status
 }
+
+const versionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+interface PublicImage {
+  jpeg: string
+}
+
+export async function publicAvatar(version: string, get: (path: string) => Promise<string>): Promise<string> {
+  if (!versionId.test(version)) return ''
+  try {
+    const photo = JSON.parse(await get('avatars/' + version)) as PublicImage
+    return checkedAppearance('', 'data:image/jpeg;base64,' + photo.jpeg).avatar
+  } catch {
+    return ''
+  }
+}
+
+interface ProfileDraft extends LocalAppearance {
+  version: string
+  state: string
+  reason?: string
+}
+
+interface ProfileResponse extends LocalAppearance {
+  version: string | null
+  draft: ProfileDraft | null
+}
+
+export interface PublicProfile {
+  approved: LocalAppearance
+  editor: LocalAppearance
+  version: string | null
+  review: string
+}
+
+interface Submission {
+  nickname: string
+  version: string | null
+  avatar?: string
+}
+
+export function publicProfile(raw: string, local: Appearance): PublicProfile {
+  const data = JSON.parse(raw) as ProfileResponse
+  const approved = checkedAppearance(data.nickname, data.avatar)
+  const draft = data.draft
+  if (!local.valid || (data.version !== null && !versionId.test(data.version)) ||
+    (draft !== null && (!versionId.test(draft.version) || !['pending', 'rejected'].includes(draft.state)))) {
+    throw new Error('Profile')
+  }
+  const version = draft?.version ?? data.version
+  const editor = draft ? checkedAppearance(draft.nickname, draft.avatar) : version ? approved : local
+  const review = draft ? draft.state === 'pending' ? '资料审核中，当前署名仍为「' + approved.nickname + '」' :
+    '资料已退回，' + (draft.reason || '请修改后重新提交') : version ? '头像和昵称已通过审核' :
+    local.nickname || local.avatar ? '本机资料尚未公开，点此确认同步' : '点此设置校园头像和昵称'
+  return { approved: approved, editor: editor, version: version, review: review }
+}
+
+export function profileSubmission(profile: PublicProfile, name: string, avatar: string): string {
+  const draft = checkedAppearance(name, avatar)
+  const body: Submission = { nickname: draft.nickname, version: profile.version }
+  if (draft.avatar !== profile.approved.avatar) body.avatar = draft.avatar
+  return JSON.stringify(body)
+}

@@ -2,8 +2,9 @@ import { notificationManager } from '@kit.NotificationKit'
 import { wantAgent } from '@kit.AbilityKit'
 import { Session } from './Session'
 import { Account } from './Account'
-import { InboxBook, InboxPrefs, Alarm, taskAlarms, checkAlarms, isMuted, reminder, visibleLocal, ArticleVersion, articleSignals, actLocal } from './InboxRules'
-import { InboxRow, Change, showMessages, syncInbox, delivery, messageCategory } from './InboxModel'
+import { InboxBook, InboxPrefs, Alarm, taskAlarms, checkAlarms, alarmTimes, isMuted, reminder, visibleLocal, ArticleVersion, articleSignals, actLocal } from './InboxRules'
+import { scheduleLocal, scheduledTimes, cancelLocalReminders } from './LocalReminder'
+import { InboxRow, InboxSnapshot, InboxSources, Change, showMessages, syncInbox, delivery, messageCategory } from './InboxModel'
 import { messageKey } from './ContentKey'
 import { parseWeeks, todayIndex, classTimes } from './Timetable'
 import { examEntries } from './ExamBoardData'
@@ -16,7 +17,6 @@ const settingsKey = 'messages.options'
 const notificationId = 706
 
 interface Articles { items: ArticleVersion[] }
-interface RemoteList { rows: InboxRow[]; targeting:boolean }
 
 function schoolAlarms(s:Session,p:InboxPrefs,now:number):Alarm[] {
   if (!s.school) return []
@@ -28,23 +28,30 @@ function schoolAlarms(s:Session,p:InboxPrefs,now:number):Alarm[] {
     const index = todayIndex(weeks,now)
     if (index >= 0) {
       const monday = now+28800000-((new Date(now+28800000).getUTCDay()+6)%7)*86400000
-      for (const week of weeks.slice(index,index+2)) {
+      const keys = new Map<string,string>()
+      for (const week of weeks.slice(Math.max(0,index-1))) {
+        const start = monday+(week.number-weeks[index].number)*7*86400000
+        if (week.dates.length !== 7) continue
+        const days = week.dates.map((v:string,i:number) => new Date(start+i*86400000).toISOString().slice(0,10))
+        if (!days.every((d:string,i:number) => d.slice(5).replace('-','/') === week.dates[i])) continue
         for (const l of week.lessons) {
           const range = classTimes(times,l.period)
           if (!range) continue
-          const day = new Date(monday+((week.number-weeks[index].number)*7+l.day)*86400000).toISOString().slice(0,10)
-          if (day.slice(5).replace('-','/') !== week.dates[l.day]) continue
+          const day = days[l.day]
           const at = Date.parse(day+'T'+range.slice(0,5)+':00+08:00')
           const end = Date.parse(day+'T'+range.slice(-5)+':00+08:00')
-          items.push({type:'course',key:'course:'+at+':'+messageKey(l.name+l.place),at:at,end:end,title:l.name,leads:p.course})
+          const name = l.name+l.place
+          const key = keys.get(name) ?? messageKey(name)
+          keys.set(name,key)
+          items.push({type:'course',key:'course:'+at+':'+key,at:at,end:end,title:l.name,leads:p.course})
         }
       }
     }
   }
   const exams = s.schoolCopy('school/exams')
   if (exams) {
-    for (const e of examEntries(exams)) {
-      if (!e.pending && Number.isFinite(e.start) && !e.time.includes('取消')) {
+    for (const e of examEntries(exams,true)) {
+      if (!e.pending && Number.isFinite(e.start)) {
         items.push({type:'exam',key:'exam:'+e.start+':'+messageKey(e.title),at:e.start,end:e.end,title:e.title,leads:p.exam})
       }
     }
@@ -92,7 +99,34 @@ function personal(row:InboxRow):boolean {
   return messageCategory(row.type) === '教务' || row.id.startsWith('article:') || row.id.startsWith('conflict:')
 }
 
-export function forgetSchoolInbox(s:Session):void {
+let teamEpoch = 0
+
+export function forgetTeamAlerts(s:Session, room:string = ''):void {
+  teamEpoch++
+  if (!valid(s,s.account)) return
+  try {
+    const saved = remote(s)
+    const keep = saved.rows.filter((m:InboxRow) => m.type !== 'teams' || !!room && m.target !== room)
+    if (keep.length === saved.rows.length) return
+    saved.rows = keep
+    if (!s.saveLocal(remoteKey,JSON.stringify(saved))) confirmedOwner = undefined
+    recount(s)
+  } catch {
+    confirmedOwner = undefined
+    s.inboxEpoch++
+    s.inboxUnread = 0
+  }
+}
+
+export function forgetSchoolInbox(s:Session):Promise<void> {
+  const cleared = cancelLocalReminders()
+  teamEpoch++
+  try {
+    const data = remote(s)
+    data.rows = data.rows.filter((m:InboxRow) => m.admin)
+    data.pendingMarket = []
+    if (!s.saveLocal(remoteKey,JSON.stringify(data))) confirmedOwner = undefined
+  } catch { confirmedOwner = undefined }
   try {
     const book = readBook(s)
     book.rows = book.rows.filter((m:InboxRow) => !personal(m))
@@ -104,11 +138,21 @@ export function forgetSchoolInbox(s:Session):void {
     book.versions = {}
     if (!s.saveLocal(localKey,JSON.stringify(book))) s.notify('未能清理本机教务消息')
   } catch { s.saveLocal(localKey,'') }
-  s.inboxEpoch++
+  try { recount(s) } catch { s.inboxUnread = 0; s.inboxEpoch++ }
+  // 缓存正在撤销，重排时不能再读取课表或考试。
+  if (valid(s,s.account)) {
+    try {
+      const p = readOptions(s)
+      const now = Date.now()
+      return schedule(s,taskAlarms(s.taskDocs,p),p,now,focusEnd(s,now),true)
+    } catch { return cleared }
+  }
+  return cleared
 }
 
 function valid(s:Session,owner:Account | undefined):boolean {
-  return !!owner && owner === s.account && s.signedIn && !s.demo && owner.expiresAt*1000 > Date.now()
+  return !!owner && owner === s.account && s.signedIn && !s.demo && owner.expiresAt*1000 > Date.now() &&
+    (!s.runAllowed || s.runAllowed())
 }
 
 let foreground = true
@@ -133,13 +177,19 @@ export function setInboxForeground(active:boolean):void {
   foreground = active
   if (active) {
     openPending()
-    if (session) checkLocal(session)
+    if (session) checkLocal(session,true)
   }
 }
 
-async function publish(s:Session,owner:Account | undefined,rows:InboxRow[]):Promise<void> {
-  const epoch = notificationEpoch
+let notificationsDone:Promise<void> = Promise.resolve()
+
+function publish(s:Session,owner:Account | undefined,rows:InboxRow[]):void {
   if (!rows.length || !valid(s,owner)) return
+  notificationsDone = Promise.all([notificationsDone,postNotice(s,owner,rows)]).then(() => {})
+}
+
+async function postNotice(s:Session,owner:Account | undefined,rows:InboxRow[]):Promise<void> {
+  const epoch = notificationEpoch
   try {
     if (!await notificationManager.isNotificationEnabled()) return
     const token = await wantAgent.getWantAgent({
@@ -155,6 +205,7 @@ async function publish(s:Session,owner:Account | undefined,rows:InboxRow[]):Prom
 }
 
 export function attachInbox(s:Session):void {
+  if (session || !valid(s,s.account)) cancelLocalReminders()
   session = s
   confirmedOwner = undefined
   notificationEpoch++
@@ -162,22 +213,21 @@ export function attachInbox(s:Session):void {
   s.inboxUnread = 0
   s.inboxEpoch++
   if (valid(s,s.account)) {
-    checkLocal(s)
+    checkLocal(s,true)
     openPending()
-    refreshInbox(s).catch(() => {})
   } else pendingOpen = false
 }
 
-function focusRunning(s:Session,now:number):boolean {
+function focusEnd(s:Session,now:number):number {
   const raw = s.readLocal('focusTimer')
-  if (!raw) return false
+  if (!raw) return 0
   const clock = JSON.parse(raw) as Clock
-  return clock.status === 'run' && clock.phase === 0 && remaining(clock,now) > 0
+  return clock.status === 'run' && clock.phase === 0 ? now+remaining(clock,now) : 0
 }
 
-function remote(s:Session):RemoteList {
+function remote(s:Session):InboxSnapshot {
   const raw = s.readLocal(remoteKey)
-  if (raw) return JSON.parse(raw) as RemoteList
+  if (raw) return JSON.parse(raw) as InboxSnapshot
   return {rows:[],targeting:false}
 }
 
@@ -193,16 +243,16 @@ function recount(s:Session):void {
   s.inboxEpoch++
 }
 
-function record(s:Session,book:InboxBook,p:InboxPrefs,previous:InboxRow[],occupied:boolean,now:number,before:string):void {
+function record(s:Session,book:InboxBook,p:InboxPrefs,previous:InboxRow[],occupied:boolean,now:number,before:string,
+  focusUntil:number=focusEnd(s,now),delegated:Set<string> = new Set<string>()):void {
   book.rows = showMessages(book.rows,now)
   const prior = new Set(previous.map((r:InboxRow) => r.key))
   const fresh:InboxRow[] = []
-  const focused = focusRunning(s,now)
   for (const row of visibleLocal(book,s.school,s.gradesHidden,now)) {
     if (prior.has(row.key) && !row.deferred) continue
     row.deferred = false
-    if (row.read || !p.enabled.includes(row.type)) continue
-    if (isMuted(p,now,occupied,focused,!!row.important)) row.deferred = true
+    if (row.read || !p.enabled.includes(row.type) || delegated.has(row.id)) continue
+    if (isMuted(p,now,occupied,focusUntil>now,!!row.important)) row.deferred = true
     else fresh.push(row)
   }
   const updated = JSON.stringify(book)
@@ -212,28 +262,51 @@ function record(s:Session,book:InboxBook,p:InboxPrefs,previous:InboxRow[],occupi
   publish(s,s.account,fresh)
 }
 
-export function checkLocal(s:Session):void {
-  if (!foreground || !valid(s,s.account)) return
+function schedule(s:Session,alarms:Alarm[],p:InboxPrefs,now:number,focused:number,force:boolean):Promise<void> {
+  const owner = s.account
+  if (!owner || !s.remindersAvailable) return Promise.resolve()
+  const times = alarmTimes(alarms,p,now,owner.expiresAt*1000,focused)
+  return scheduleLocal(s,times,() => valid(s,owner),force)
+}
+
+export async function checkLocal(s:Session,force:boolean=false):Promise<void> {
+  if ((!foreground && !force) || !valid(s,s.account)) return
+  let planned:Promise<void> = Promise.resolve()
   try {
     const now = Date.now()
     const opts = readOptions(s)
+    const school = schoolAlarms(s,opts,now)
+    const focusUntil = focusEnd(s,now)
+    if (!s.remindersAvailable) return
+    const alarms = school.concat(taskAlarms(s.taskDocs,opts))
+    // 即使消息簿暂时不可写，仍应撤掉已完成待办的系统提醒。
+    planned = schedule(s,alarms,opts,now,focusUntil,force)
     const book = readBook(s)
     const before = JSON.stringify(book)
     const prior = book.rows.slice()
-    const school = schoolAlarms(s,opts,now)
     const occupied = school.some((a:Alarm) => now >= a.at && now < a.end)
     changedRecords(s,book,now)
-    const alarms = school.concat(taskAlarms(s.taskDocs,opts))
-    if (alarms.length || book.known.length || book.posted.length) checkAlarms(book,alarms,now,messageKey)
-    record(s,book,opts,prior,occupied,now,before)
-    if (confirmedOwner !== s.account) return
-    const saved = remote(s)
-    const recent = saved.rows.filter((m:InboxRow) => !!m.deferred && !m.read && opts.enabled.includes(m.type))
-    if (recent.length && !isMuted(opts,now,occupied,focusRunning(s,now),false)) {
-      recent.forEach((m:InboxRow) => m.deferred = false)
-      if (s.saveLocal(remoteKey,JSON.stringify(saved))) publish(s,s.account,recent)
+    const delegated = alarms.length || book.known.length || book.posted.length ?
+      checkAlarms(book,alarms,now,messageKey,scheduledTimes(s)) : new Set<string>()
+    record(s,book,opts,prior,occupied,now,before,focusUntil,delegated)
+    if (confirmedOwner === s.account) {
+      const saved = remote(s)
+      const recent = saved.rows.filter((m:InboxRow) => !!m.deferred && !m.read && opts.enabled.includes(m.type))
+      if (recent.length && !isMuted(opts,now,occupied,focusUntil>now,false)) {
+        recent.forEach((m:InboxRow) => m.deferred = false)
+        if (s.saveLocal(remoteKey,JSON.stringify(saved))) publish(s,s.account,recent)
+      }
     }
-  } catch { /* A failed read must never replace existing reminders. */ }
+  } catch { /* A failed read must never replace existing inbox rows. */ }
+  finally { await Promise.all([planned,notificationsDone]) }
+}
+
+export async function checkBackgroundInbox(s:Session):Promise<void> {
+  const owner = s.account
+  if (!valid(s,owner)) return
+  const planned = checkLocal(s,true)
+  try { await refreshInbox(s,[],true) }
+  finally { await Promise.all([planned,notificationsDone]) }
 }
 
 export function localAction(s:Session,rows:InboxRow[],action:string):boolean {
@@ -284,17 +357,28 @@ export function refreshInbox(s:Session,requests:Change[]=[],full:boolean=false):
   const send = (path:string,method:string,body:string):Promise<string> => s.api(path,method,body)
   const next = queue.then(async ():Promise<boolean> => {
     if (!owner || !current()) throw new Error('Session changed')
-    const state = await syncInbox(requests,send,current,messageKey)
+    const revision = teamEpoch
+    const school = s.schoolRevision
+    const old = remote(s)
+    const sources:InboxSources = {
+      experience:s.readLocal('experience.opened') === '1',market:s.readLocal('market.opened') === '1',
+      friendship:s.readLocal('friendship.opened') === '1',pendingMarket:old.pendingMarket ?? [],friendCursor:old.friendCursor ?? 0
+    }
+    const state = await syncInbox(requests,send,current,messageKey,old.rows,sources)
+    if (school !== s.schoolRevision) {
+      state.rows = state.rows.filter((m:InboxRow) => m.admin)
+      state.pendingMarket = []
+    }
+    if (revision !== teamEpoch) state.rows = state.rows.filter((m:InboxRow) => m.type !== 'teams')
     if (!current()) throw new Error('Session changed')
     const now = Date.now()
     const opts = readOptions(s)
-    const old = remote(s)
     const known = new Map<string,InboxRow>()
     old.rows.forEach((m:InboxRow) => known.set(m.key,m))
     state.rows = showMessages(state.rows,now)
     const fresh:InboxRow[] = []
     const occupied = schoolAlarms(s,opts,now).some((a:Alarm) => now >= a.at && now < a.end)
-    const silent = isMuted(opts,now,occupied,focusRunning(s,now),false)
+    const silent = isMuted(opts,now,occupied,focusEnd(s,now)>now,false)
     for (const m of state.rows) {
       const prior = known.get(m.key)
       if (m.read || !opts.enabled.includes(m.type) || (prior && !prior.deferred)) continue
@@ -314,11 +398,11 @@ export function refreshInbox(s:Session,requests:Change[]=[],full:boolean=false):
     return state.targeting
   })
   queue = next.then(() => {}).catch((err:Error) => {
-    if (!owner || owner !== s.account || !['HTTP 401','HTTP 403'].includes(err.message)) return
+    if (!owner || owner !== s.account || !['HTTP 401','HTTP 403','Local write'].includes(err.message)) return
     confirmedOwner = undefined
     notificationEpoch++
     notificationManager.cancel(notificationId).catch(() => {})
-    s.saveLocal(remoteKey,'')
+    if (err.message !== 'Local write') s.saveLocal(remoteKey,'')
     recount(s)
   })
   return next

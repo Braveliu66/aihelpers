@@ -120,6 +120,7 @@ async fn deployed_admin_includes_team_and_event_moderation() {
         .unwrap();
     let script = std::str::from_utf8(&body).unwrap();
     assert!(script.contains("临时组队") && script.contains("校园活动"));
+    assert!(script.contains("问题反馈"));
     assert!(script.contains("./events.js"));
     assert!(asset(Path("events.js".to_owned())).await.is_ok());
 }

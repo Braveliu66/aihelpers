@@ -85,14 +85,17 @@ test('refresh reuses identical cards, drops withdrawn ones and replaces changes 
   assert.equal(feed.readFeed(page([{ ...article, title: '改' }]), rows).items[0], rows[0])
 })
 
-test('local read versions are account scoped, term scoped, monotone and exclude content', () => {
-  const first = feed.mergeSeen('', '2026-09-01', [{ ...article, revision: 2 }])
+test('read markers migrate old term keys and remain account scoped through rolling windows', () => {
+  const first = feed.mergeSeen('', [{ ...article, revision: 2 }])
   assert.equal(feed.isRead(first, id, 2), true)
   assert.equal(feed.isRead(first, id, 3), false)
   assert.equal(feed.isRead(first, second, 1), false)
   assert.doesNotMatch(JSON.stringify(first), /讲座|https/)
-  assert.equal(feed.mergeSeen(JSON.stringify(first), '2026-09-01', [article]).versions[id], 2)
-  assert.deepEqual(feed.mergeSeen(JSON.stringify(first), '2027-03-01', []).versions, {})
+  assert.equal(feed.mergeSeen(JSON.stringify(first), [article]).versions[id], 2)
+  const old = JSON.stringify({ ...first, term:'2026-09-01' })
+  const migrated = feed.mergeSeen(old, [])
+  assert.equal(migrated.term, 'rolling')
+  assert.deepEqual(migrated.versions, {[id]:2})
   assert.notEqual(feed.seenKey(true), feed.seenKey(false))
   assert.throws(() => feed.mergeSeen('', '2026-09-01', [{ ...article, id: '../bad' }]))
 })
@@ -114,7 +117,6 @@ function screen(pageName, api, preview = () => '') {
 test('only a fresh matching article marks read, and failure removes cached details', async () => {
   const ui = screen('资讯正文', async () => { throw new Error('HTTP 404') }, () => JSON.stringify(article))
   ui.param = id
-  ui.term = '2026-09-01'
   const pending = ui.load()
   assert.equal(ui.items[0].title, article.title)
   assert.equal(ui.loading, true)
@@ -154,7 +156,6 @@ test('out of order requests cannot restore an old channel or mark versions on an
   finish(page([]))
   await old
   assert.equal(ui.items.length, 1)
-  ui.term = '2026-09-01'
   ui.s.api = () => new Promise(resolve => { finish = resolve })
   const marking = ui.markAll()
   ui.s.account = { schoolLogin: true }
@@ -164,14 +165,19 @@ test('out of order requests cannot restore an old channel or mark versions on an
 })
 
 test('source warnings remain visible beside results, and only current employment is shown', async () => {
-  const states = JSON.stringify({ starts: '2026-09-01', items: [{ channel: 'job', state: 'failed' }] })
-  const ui = screen('校招信息', async path => path.endsWith('sources') ? states :
-    page([{ ...article, channel: 'job', activeUntil: article.publishedAt }, { ...article, id: second, channel: 'job' }]))
+  const calls = []
+  const sources = { starts:'2026-09-01', items:[{ channel:'job', state:'failed',checkedAt:'2026-12-23T16:30:00Z' }] }
+  const ui = screen('校招信息', async path => {
+    calls.push(path)
+    return JSON.stringify({ nextCursor:null, sources, items:[
+      { ...article, channel:'job', activeUntil:article.publishedAt }, { ...article, id:second, channel:'job' }] })
+  })
   ui.order = feed.tabs(true)
   ui.now = Date.parse(article.publishedAt)
-  await Promise.all([ui.load(), ui.status()])
-  assert.equal(ui.term, '2026-09-01')
-  assert.equal(ui.warning(), '就业信息 · 部分更新失败')
+  await ui.load()
+  assert.equal(calls.length,1)
+  assert.match(calls[0],/^campus\/articles\?/)
+  assert.equal(ui.warning(), '就业信息 · 更新失败，显示上次内容（上次更新 12-24 00:30）')
   assert.deepEqual(ui.visible().map(a => a.id), [second])
   ui.active = false
   assert.equal(ui.visible().length, 2)
@@ -184,7 +190,6 @@ test('search debounce cancels stale queries and bulk read uses all matching vers
     return path.includes('article-versions?') ? page([article, { ...article, id: second }]) :
       JSON.stringify({ items: [article], nextCursor: second })
   })
-  ui.term = '2026-09-01'
   ui.filter.degree = '本科'
   ui.query = '过时'
   const stale = ui.load()
@@ -195,4 +200,62 @@ test('search debounce cancels stale queries and bulk read uses all matching vers
   assert.equal(calls[1], calls[0].replace('articles?', 'article-versions?'))
   assert.equal(new URLSearchParams(calls[1].split('?')[1]).get('q'), '新词')
   assert.deepEqual(ui.seen.versions, { [id]: 1, [second]: 1 })
+})
+
+test('rolling feed retains article revisions across days and keeps the latest source status on further pages', async () => {
+  const calls = []
+  const sources = { starts:'2026-05-25', items:[{ channel:'lecture', state:'stale', checkedAt:'2026-12-21T16:30:00Z' }] }
+  const ui = screen('校园资讯', async path => {
+    calls.push(path)
+    if (path.includes('cursor=')) return page([{ ...article, id:second }])
+    return JSON.stringify({ items:[article], nextCursor:second, sources })
+  })
+  ui.s.saveLocal(feed.seenKey(false), JSON.stringify({ term:'2026-05-24', versions:{ [id]:1 } }))
+  ui.aboutToAppear()
+  await Promise.resolve()
+  assert.equal(calls.length,1)
+  assert.equal(ui.seen.versions[id],1)
+  assert.match(ui.warning(),/超过两天未更新（上次更新 12-22 00:30）/)
+  await ui.load(true)
+  assert.equal(ui.items.length,2)
+  assert.match(ui.warning(),/超过两天未更新/)
+  assert.equal(calls.length,2)
+  ui.s.api = async () => { throw new Error('HTTP 403') }
+  await ui.load()
+  assert.deepEqual(ui.items,[])
+  assert.equal(ui.warning(),'')
+})
+
+test('a permitted first page preview survives network failure but not a denial or a filter change', async () => {
+  const ui = screen('校园资讯',async () => { throw new Error('Network unavailable') }, () => page([article]))
+  await ui.load()
+  assert.equal(ui.items.length,1)
+  assert.ok(ui.issue)
+  ui.s.cache.preview = () => ''
+  ui.changeFilter()
+  await Promise.resolve()
+  assert.equal(ui.items.length,0)
+  for (const code of [401,403,404]) {
+    ui.s.cache.preview = () => page([article])
+    ui.s.api = async () => { throw new Error('HTTP '+code) }
+    await ui.load()
+    assert.equal(ui.items.length,0)
+  }
+})
+
+test('revocation on mark-all immediately clears the visible list and cannot reveal a late page', async () => {
+  let finish
+  const ui = screen('校园资讯', async () => page([article]))
+  await ui.load()
+  ui.s.api = path => path.includes('article-versions?') ? Promise.reject(Error('HTTP 403')) :
+    new Promise(resolve => { finish=resolve })
+  const marking = ui.markAll()
+  const refresh = ui.load()
+  await marking
+  finish(page([article]))
+  await refresh
+  assert.equal(ui.issue,'HTTP 403')
+  assert.equal(ui.loading,false)
+  assert.deepEqual(ui.items,[])
+  assert.deepEqual(ui.seen.versions,{})
 })

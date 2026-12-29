@@ -1,3 +1,4 @@
+import { ProfileAvatar } from './ProfileAvatar'
 import { util } from '@kit.ArkTS'
 import { Session } from './Session'
 import { Account } from './Account'
@@ -160,6 +161,14 @@ export struct FriendSocial {
   }
 
   @Builder
+  person(label: string, version: string) {
+    Row({ space: 10 }) {
+      ProfileAvatar({ s: this.s, version: version, name: label })
+      Text(label).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+    }.width('100%')
+  }
+
+  @Builder
   title(label: string) {
     Text(label).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
   }
@@ -222,7 +231,7 @@ export struct FriendSocial {
     }
     Column({ space: 10 }) {
       Text(this.initial + ' 期').socialHint()
-      this.title(card.name)
+      this.person(card.name, card.avatarVersion)
       ForEach(card.lines, (line: string, i: number) => {
         Text(line).fontSize(16).lineHeight(24).fontColor($r('app.color.ink'))
       }, (line: string, i: number) => i + line)
@@ -254,7 +263,7 @@ export struct FriendSocial {
     } else {
       ForEach(this.threads, (row: FriendThread) => {
         Divider().color($r('app.color.rule'))
-        this.title(row.name)
+        this.person(row.name, row.avatarVersion)
         if (row.friendship === 'accepted' || row.partner === 'accepted') {
           Text((row.friendship === 'accepted' ? '好友  ' : '') + (row.partner === 'accepted' ? '长期搭子' : '')).socialHint()
         }
@@ -328,7 +337,7 @@ export struct FriendSocial {
 
   @Builder
   conversation(row: FriendThread) {
-    this.title(row.name)
+    this.person(row.name, row.avatarVersion)
     ForEach(row.lines, (line: string) => {
       Text(line).socialHint()
     })

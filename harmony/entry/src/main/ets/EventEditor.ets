@@ -1,7 +1,7 @@
 import { util } from '@kit.ArkTS'
 import { Session } from './Session'
 import { Account } from './Account'
-import { Activity, EventPage, Slot, Scope, Benefit, Organization, kinds, benefits, scopeLabel, draftProblem } from './EventData'
+import { Activity, EventPage, Slot, Scope, Benefit, Organization, kinds, benefits, scopeLabel, draftProblem, canManage } from './EventData'
 import { submitEvent, loadEventCard } from './EventService'
 import { pickJpeg } from './BoardPhoto'
 import { RemotePhoto } from './RemotePhoto'
@@ -50,6 +50,11 @@ export struct EventEditor {
 
   async submit(): Promise<void> {
     if (this.busy || !this.confirm || !this.owner || this.owner !== this.s.account) return
+    if (this.draft.id && !canManage(this.draft, this.page.me) ||
+      this.draft.orgId && !this.page.me.orgs?.some((org: Organization) => org.id === this.draft.orgId)) {
+      this.denied('HTTP 403')
+      return
+    }
     this.busy = true
     this.confirm = false
     try {
@@ -59,6 +64,7 @@ export struct EventEditor {
       loadEventCard(this.s)
       this.s.nav.replacePath({ name: '我的活动', param: '发布' })
     } catch (error) {
+      if (!this.owner || this.owner !== this.s.account) return
       const reason = (error as Error).message
       if (['HTTP 401', 'HTTP 403', 'HTTP 404', 'HTTP 409'].includes(reason)) this.denied(reason)
       else this.errorText = reason === 'HTTP 413' ? '图片过大，请更换图片' : '未能确认提交结果，请先核对我的发布'
@@ -70,7 +76,7 @@ export struct EventEditor {
   async pick(key: string): Promise<void> {
     this.busy = true
     try {
-      const data = key === 'avatar' ? await pickJpeg(128 * 1024, 400) : await pickJpeg(1024 * 1024)
+      const data = await pickJpeg(1024 * 1024)
       if (data && this.owner && this.owner === this.s.account) this.images[key] = data
     } catch {
       this.s.notify('无法读取图片，请选择其他图片')
@@ -153,33 +159,24 @@ export struct EventEditor {
   identity() {
     Column({ space: 8 }) {
       Text('发布身份').fontWeight(FontWeight.Bold)
-      if (this.draft.id) {
-        Text(this.draft.orgId ? this.draft.nickname : '个人').editLabel()
-      } else if (this.page.me.orgs?.length) {
+      if (!this.draft.id && this.page.me.orgs?.length) {
         Flex({ wrap: FlexWrap.Wrap }) {
-          this.chip('个人', !this.draft.orgId, () => this.asAuthor('', ''))
+          this.chip('个人', !this.draft.orgId, () => this.draft.orgId = '')
           ForEach(this.page.me.orgs, (org: Organization) => {
-            this.chip(org.name, this.draft.orgId === org.id, () => this.asAuthor(org.id, org.name))
+            this.chip(org.name, this.draft.orgId === org.id, () => this.draft.orgId = org.id)
           })
         }
+      } else {
+        Text(this.authorName()).editLabel()
       }
-      if (!this.draft.orgId) {
-        this.field('公开昵称', this.draft.nickname, 30, (v: string) => this.draft.nickname = v)
-        if (this.s.name || this.s.profileAvatar) {
-          this.chip('带入本机昵称和头像', false, () => {
-            if (this.s.name) this.draft.nickname = this.s.name.slice(0, 30)
-            if (this.s.profileAvatar.startsWith('data:image/jpeg;base64,')) this.images['avatar'] = this.s.profileAvatar.split(',')[1]
-          })
-        }
-      }
-      Text(this.draft.orgId ? '以认证组织身份直接发布。' : '个人投稿审核后发布。修改待审期间保留原发布版本。').editLabel()
+      Text(this.draft.orgId ? '使用认证组织名称和头像直接发布。' :
+        '使用已生效的个人资料署名。投稿审核通过后发布，修改待审期间保留原发布版本。').editLabel()
     }.panel().alignItems(HorizontalAlign.Start)
   }
 
-  asAuthor(id: string, name: string): void {
-    this.draft.orgId = id
-    this.draft.nickname = name
-    this.images['avatar'] = ''
+  authorName(): string {
+    if (!this.draft.orgId) return '个人身份'
+    return this.page.me.orgs?.find((org: Organization) => org.id === this.draft.orgId)?.name ?? '组织身份待核对'
   }
 
   @Builder
@@ -217,7 +214,6 @@ export struct EventEditor {
     Column({ space: 6 }) {
       Text('活动图片').fontWeight(FontWeight.Bold)
       Text('只上传所选图片的压缩副本，不保留原图定位信息。').editLabel()
-      this.photo('avatar', '头像', this.draft.avatar ?? '')
       this.photo('poster', '海报', this.draft.poster ?? '')
       this.photo('qr', '报名二维码', this.draft.qr ?? '')
     }.panel().alignItems(HorizontalAlign.Start)
@@ -313,7 +309,7 @@ export struct EventEditor {
         Text(this.errorText).editLabel().fontColor($r('app.color.amber'))
       }
       if (this.confirm) {
-        Text('以「' + this.draft.nickname + '」发布《' + this.draft.title + '》共 ' + this.draft.sessions.length +
+        Text('以「' + this.authorName() + '」发布《' + this.draft.title + '》共 ' + this.draft.sessions.length +
           ' 个场次。可见范围 · ' + scopeLabel(this.draft.visible) + '。请确认公开内容和图片可分享。').editLabel()
         Row() {
           this.chip('继续编辑', false, () => this.confirm = false)

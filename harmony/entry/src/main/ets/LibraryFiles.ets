@@ -175,7 +175,21 @@ export async function importFile(context: common.UIAbilityContext, s: Session, a
   const hash = await digest(bytes)
   checkActive(active)
   if (existing.includes(hash)) throw new LibraryProblem('资料已在知识库里，可直接搜索打开')
-  const name = source.name
+  return await storeFile(context, s, source.name, bytes, hash, active)
+}
+
+export async function receiveFile(context: common.UIAbilityContext, s: Session, file: LibraryFile,
+  data: ArrayBuffer, active: () => boolean): Promise<LibraryFile> {
+  const bytes = new Uint8Array(data)
+  if (bytes.length !== file.size || await digest(bytes) !== file.hash) {
+    throw new LibraryProblem('下载的原件大小或摘要不符，未保存')
+  }
+  checkActive(active)
+  return await storeFile(context, s, file.name, bytes, file.hash, active)
+}
+
+async function storeFile(context: common.UIAbilityContext, s: Session, name: string, bytes: Uint8Array,
+  hash: string, active: () => boolean): Promise<LibraryFile> {
   const file: LibraryFile = { name: name, size: bytes.length, hash: hash, text: '', pages: 0 }
   try {
     if (/\.pdf$/i.test(name)) {
@@ -208,7 +222,7 @@ export async function importFile(context: common.UIAbilityContext, s: Session, a
   return file
 }
 
-async function original(s: Session, file: LibraryFile, active: () => boolean): Promise<Uint8Array> {
+export async function original(s: Session, file: LibraryFile, active: () => boolean): Promise<Uint8Array> {
   const bytes = new Uint8Array(file.size)
   const codec = new util.Base64Helper()
   for (let offset = 0; offset < file.size; offset += chunk) {

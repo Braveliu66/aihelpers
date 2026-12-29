@@ -12,6 +12,8 @@ export class Account {
   refreshToken: string = ''
   expiresAt: number = 0
   schoolLogin: boolean = false
+  authenticated: boolean = false
+  profileVersion?: number
   deviceKey: string = ''
 }
 
@@ -38,6 +40,9 @@ export function parseAccount(raw: string, key?: string): Account {
   account.refreshToken = data.refreshToken
   account.expiresAt = data.expiresAt
   account.schoolLogin = data.schoolLogin
+  account.authenticated = data.authenticated === true
+  if (account.authenticated && data.profileVersion !== undefined && Number.isSafeInteger(data.profileVersion) &&
+    data.profileVersion >= 0) account.profileVersion = data.profileVersion
   account.deviceKey = key ?? data.deviceKey
   const secret = /^[0-9a-f]{64}$/
   if (typeof account.username !== 'string' || !account.username ||
@@ -78,7 +83,7 @@ async function forgetAccount(): Promise<void> {
   }
 }
 
-export async function restoreAccount(): Promise<Account | undefined> {
+export async function restoreAccount(clearExpired: boolean = true): Promise<Account | undefined> {
   const query = alias()
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL)
   try {
@@ -87,10 +92,11 @@ export async function restoreAccount(): Promise<Account | undefined> {
     const bytes = items[0].get(asset.Tag.SECRET) as Uint8Array
     const account = parseAccount(util.TextDecoder.create().decodeToString(bytes))
     if (account.expiresAt > Date.now() / 1000) return account
-    await forgetAccount()
+    if (clearExpired) await forgetAccount()
     return undefined
   } catch (e) {
     if ((e as BusinessError).code === asset.ErrorCode.NOT_FOUND) return undefined
+    if ((e as Error).message === 'Gateway changed') throw new Error('Gateway changed')
     throw new Error('Session unavailable')
   }
 }

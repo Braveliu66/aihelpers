@@ -1,5 +1,7 @@
 import { Session } from './Session'
 import { CacheRow, cacheLimit } from './ContentCache'
+import { TaskSyncPanel } from './TaskSyncPanel'
+import { libraryStatus, pendingLibraryStop } from './LibrarySync'
 
 const labels: Record<string,string> = {
   'market': '闲置集市', 'shares': '好物与美食', 'experiences': '经验与求助',
@@ -54,6 +56,18 @@ export struct CacheSettings {
     this.refresh()
   }
 
+  librarySummary(revision: number): string {
+    try {
+      if (pendingLibraryStop(this.s)) return '已暂停同步，请打开知识库重试保存设置。'
+      const state = libraryStatus((key:string) => this.s.readRequired(key))
+      if (!state.enabled) return '仅在本机保存。开启目录同步后，可与登录同一账号的设备共享资料。'
+      return (state.originals ? '目录与原件' : '仅目录') + ' · ' + state.pending + ' 条待同步 · ' +
+        state.conflicts + ' 条冲突\n已用 ' + amount(state.usedBytes) + (state.limitBytes ? ' / ' + amount(state.limitBytes) : '')
+    } catch {
+      return '无法读取本机目录，请打开知识库检查。'
+    }
+  }
+
   @Builder
   heading(name: string, size: string) {
     Row() {
@@ -65,12 +79,19 @@ export struct CacheSettings {
   build() {
     Column({ space: 14 }) {
       if (!this.s.account) {
-        Text('登录后管理本账号的浏览缓存和教务离线副本。').cacheCaption()
+        Text('登录后可分别开启待办和知识库同步，管理浏览缓存和教务离线副本。').cacheCaption()
         Button('登录').onClick(() => this.s.open('账号登录'))
       } else if (this.issue) {
         Text('暂时无法计算用量').cacheCaption()
         Button('重试').onClick(() => this.refresh())
       } else {
+        TaskSyncPanel({ s: this.s })
+        Column({space:10}) {
+          this.heading('个人知识库','')
+          Text(this.librarySummary(this.s.libraryRevision)).cacheCaption()
+          Button('同步与电脑配对').width('100%').backgroundColor($r('app.color.foam')).fontColor($r('app.color.teal'))
+            .onClick(() => this.s.open('个人知识库','同步与电脑配对'))
+        }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor($r('app.color.paper')).borderRadius(20)
         Column({ space: 10 }) {
           this.heading('浏览缓存', amount(this.images + this.pages) + ' / 500 MB')
           Progress({ value: this.images + this.pages, total: cacheLimit, type: ProgressType.Linear })
@@ -103,7 +124,7 @@ export struct CacheSettings {
               .fontColor($r('app.color.teal')).enabled(this.school > 0).onClick(() => this.confirming = true)
           }
         }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor($r('app.color.paper')).borderRadius(20)
-        Text('其他设备的记录不受影响。待办和知识库目前只保存在本机。').cacheCaption()
+        Text('清除本机缓存不会删除待办、知识库或其他设备的记录。').cacheCaption()
       }
     }.width('100%')
   }

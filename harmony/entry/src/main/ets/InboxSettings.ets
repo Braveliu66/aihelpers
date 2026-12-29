@@ -6,6 +6,7 @@ import { dailySync, DailyReader, updateDailyCard } from './DailyData'
 import { inboxTypes, messageCategory } from './InboxModel'
 import { InboxPrefs, parseLeads } from './InboxRules'
 import { readOptions, saveOptions, checkLocal } from './InboxService'
+import { reminderStatus } from './LocalReminder'
 import { classRange, periods } from './Timetable'
 
 @Extend(Text)
@@ -21,6 +22,7 @@ export struct InboxSettings {
   target: () => void = () => {}
   @State private prefs: InboxPrefs = new InboxPrefs()
   @State private permitted: boolean = false
+  @State private scheduled: string = ''
   @State private editing: string = ''
   @State private leads: string = ''
   @State private times: string[] = []
@@ -30,9 +32,11 @@ export struct InboxSettings {
   @State private problem: string = ''
   @State private damaged: boolean = false
   private owner?: Account
+  private checked: number = 0
 
   aboutToAppear():void {
     this.owner = this.s.account
+    this.checked = Number(this.s.readLocal('messages.workerLast'))
     try { this.prefs = readOptions(this.s) } catch { this.damaged = true }
     const saved = this.s.readLocal('class-times').split('|')
     this.times = periods.map((p:string,i:number) => saved[i] ?? '')
@@ -54,6 +58,14 @@ export struct InboxSettings {
       if (this.active()) this.s.notify('请在系统设置中核对通知权限')
     }
     try { this.permitted = await notificationManager.isNotificationEnabled() } catch { this.permitted = false }
+    this.recheck()
+  }
+
+  private recheck():void {
+    if (!this.active()) return
+    checkLocal(this.s,true).then(() => {
+      if (this.active()) this.scheduled = reminderStatus()
+    })
   }
 
   private async daily(value?:boolean):Promise<void> {
@@ -77,7 +89,7 @@ export struct InboxSettings {
     change(p)
     if (!saveOptions(this.s,p)) return
     this.prefs = p
-    checkLocal(this.s)
+    this.recheck()
   }
 
   private timesFor(type:string):number[] {
@@ -138,7 +150,7 @@ export struct InboxSettings {
     Text(name).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
     Column() {
       ForEach(Object.keys(inboxTypes).filter((key:string) => messageCategory(key) === name &&
-        !['ai','market','sync','event'].includes(key)),(type:string) => {
+        !['ai','sync','event'].includes(key)),(type:string) => {
         if (type === 'daily') {
           this.control('订阅 AI 日报',this.subscribed,this.dailyReady && !this.waiting,(on:boolean) => this.daily(on))
           if (this.subscribed) {
@@ -182,7 +194,7 @@ export struct InboxSettings {
               } else if (this.active() && this.s.saveLocal('class-times',times.join('|'))) {
                 this.times = times
                 this.editing = ''
-                checkLocal(this.s)
+                this.recheck()
                 this.s.notify('已保存上课时间')
               }
             })
@@ -199,7 +211,15 @@ export struct InboxSettings {
           Text(this.permitted ? '系统通知已开启' : '系统通知未开启').fontSize(18).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.ink'))
           Text('开关只控制本机系统通知。关闭后仍可在消息中心查看，锁屏不显示敏感正文。').optionHint()
-          Text('当前在应用运行时检查提醒，退出应用后不能保证准时送达。').optionHint()
+          Text('开启通知后，课程、考试和待办可由系统定时提醒。').optionHint()
+          Text(this.s.backgroundChecking ? '后台消息检查已登记，实际送达时间由系统安排。' :
+            '后台消息检查未登记，打开应用后会补查。').optionHint()
+          if (this.checked > 0) {
+            Text('最近一次后台检查 · ' + new Date(this.checked).toLocaleString()).optionHint()
+          }
+          if (this.permitted && this.scheduled) {
+            Text(this.scheduled).optionHint()
+          }
           if (!this.permitted) {
             Button('允许系统通知').backgroundColor('#005E70').onClick(() => this.permission('request'))
           }

@@ -5,13 +5,11 @@ import { readFileSync } from 'node:fs'
 const source = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/FriendsData.ets', import.meta.url), 'utf8'))
 const { readFriends, friendError, FriendDraft, loadEditor, submitFriend, preferredGender } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 
-const check = 'school/profile/verification'
 const current = 'friendship/status'
 const mine = 'friendship/rounds/2027-01-01/registration'
 const history = 'friendship/history'
 const replies = {
-  [check]: { bound: true, authorized: true, verified: true },
-  [current]: { eligible: true, paused: false, registered: true, roundId: '2027-01-01', resultState: 'matched',
+  [current]: { authenticated: true, eligible: true, paused: false, registered: true, roundId: '2027-01-01', resultState: 'matched',
     serverTime: Date.parse('2026-12-31T16:00Z'), cutoffAt: Date.parse('2027-01-01T11:00Z'),
     revealAt: Date.parse('2027-01-01T12:00Z'), gender: 'female', college: 'unused', unread: 42 },
   [mine]: { mode: 'combined', targetGender: 'any', weeklyAnswer: '散步', allowLowerScore: true,
@@ -27,14 +25,25 @@ function fetcher(calls, data = replies) {
   }
 }
 
-test('only existing authorization and verified enrollment may request weekly status', async () => {
-  for (const state of [{ bound: false }, { bound: true, authorized: false },
-    { bound: true, authorized: true, pending: true }, { bound: true, authorized: true, verified: false }]) {
+test('school sign-in or binding replaces separate verification, gender is required for matching', async () => {
+  for (const [state, hint] of [[{ authenticated:false }, /登录/], [{ authenticated:undefined }, /登录/],
+    [{ gender:null }, /同步/], [{ gender:'unknown' }, /同步/]]) {
     const calls = []
-    const data = await readFriends(fetcher(calls, { [check]: state }), () => true)
-    assert.ok(data.reason)
-    assert.deepEqual(calls, [check])
+    const data = await readFriends(fetcher(calls, { [current]: { ...replies[current], ...state } }), () => true)
+    assert.match(data.reason, hint)
+    assert.deepEqual(calls, [current])
   }
+})
+
+test('current status reuses its own registration without an extra read', async () => {
+  const calls = []
+  const status = { ...replies[current], registration:replies[mine], resultState:'none' }
+  const data = await readFriends(fetcher(calls, { [current]: status }), () => true)
+  assert.match(data.registration, /散步/)
+  assert.deepEqual(calls,[current])
+  const form = editor({ [current]:status })
+  await loadEditor('register', status.roundId, form.send, active)
+  assert.ok(form.calls.every(([path]) => path !== mine))
 })
 
 test('paused or ineligible accounts cannot fetch registration or history', async () => {
@@ -42,14 +51,14 @@ test('paused or ineligible accounts cannot fetch registration or history', async
     const calls = []
     const data = await readFriends(fetcher(calls, { ...replies, [current]: { ...replies[current], ...block } }), () => true)
     assert.ok(data.reason)
-    assert.deepEqual(calls, [check, current])
+    assert.deepEqual(calls, [current])
   }
 })
 
 test('own registration and history preserve Beijing times and discard unrelated fields', async () => {
   const calls = []
   const data = await readFriends(fetcher(calls), () => true)
-  assert.deepEqual(calls, [check, current, mine, history])
+  assert.deepEqual(calls, [current, mine, history])
   assert.equal(data.cutoff, '01-01 19:00')
   assert.equal(data.reveal, '01-01 20:00')
   assert.match(data.registration, /综合/)
@@ -58,12 +67,12 @@ test('own registration and history preserve Beijing times and discard unrelated 
   assert.doesNotMatch(JSON.stringify(data), /unused|female|unread/)
 })
 
-test('not registered with no history performs only the two status reads', async () => {
+test('not registered with no history performs only the status read', async () => {
   const calls = []
   const status = { ...replies[current], registered: false, resultState: 'none' }
   const data = await readFriends(fetcher(calls, { ...replies, [current]: status }), () => true)
   assert.equal(data.registered, false)
-  assert.deepEqual(calls, [check, current])
+  assert.deepEqual(calls, [current])
 })
 
 test('malformed round, cancelled registration, or permission failure yields no partial result', async () => {
@@ -79,7 +88,7 @@ test('malformed round, cancelled registration, or permission failure yields no p
 })
 
 test('account changes stop every subsequent call and discard even a late final response', async () => {
-  for (let step = 0; step <= 4; step++) {
+  for (let step = 0; step <= 3; step++) {
     const calls = []
     await assert.rejects(readFriends(fetcher(calls), () => calls.length < step), /Session changed/)
     assert.equal(calls.length, step)
@@ -98,7 +107,7 @@ function editor(changes = {}) {
     'friendship/activities': { activities: [activity] }, ...changes }
   const send = async (path, method, body) => {
     calls.push([path, method, body ? JSON.parse(body) : null])
-    return JSON.stringify(method === 'GET' ? data[path] : path === check ? JSON.parse(body) : { ok: true })
+    return JSON.stringify(method === 'GET' ? data[path] : { ok: true })
   }
   return { send, calls, data }
 }
@@ -123,7 +132,7 @@ test('registration requires current display consent and sends only confirmed ver
 })
 
 test('stale date, pause, lost eligibility, missing activity or account change stop before writes', async () => {
-  for (const patch of [{ roundId: '2027-01-08' }, { paused: true }, { eligible: false }, { cutoffAt: 1 }]) {
+  for (const patch of [{ roundId: '2027-01-08' }, { paused: true }, { eligible: false }, { authenticated: false }, { gender: null }, { cutoffAt: 1 }]) {
     const { data, send, calls } = editor()
     const draft = await loadEditor('register', round, send, active)
     draft.display = true
@@ -145,15 +154,14 @@ test('profile update retains revision and excludes moderation and other server f
   draft.card.nickname = '  测试  '
   draft.card.paused = true
   await submitFriend(draft, send, active)
-  const { review, ...allowed } = profile
+  const { review, nickname, avatar, ...allowed } = profile
   assert.deepEqual(calls.at(-1), ['friendship/profile', 'PUT', { ...allowed, paused: true }])
   assert.ok(calls.every(c => !/portrait|answers|activities/.test(c[0])))
 })
 
-test('exit, revoke, authorize and cancel are independent explicit writes', async () => {
+test('exit and cancel are independent explicit writes', async () => {
   for (const [action, path, method, body] of [['exit', 'friendship/profile', 'DELETE', null],
-    ['cancel', mine, 'DELETE', null], ['authorize', check, 'PUT', { authorized: true }],
-    ['revoke', check, 'PUT', { authorized: false }]]) {
+    ['cancel', mine, 'DELETE', null]]) {
     const { send, calls } = editor()
     const draft = new FriendDraft(action, round)
     await assert.rejects(submitFriend(draft, send, active))
@@ -176,19 +184,16 @@ test('answers and activity preferences are separate from registration and requir
   assert.equal(calls.filter(c => c[1] === 'PUT').length, 2)
 })
 
-test('direct verification needs a valid student number, revocation omits credentials, failed responses never succeed', async () => {
+test('friendship never collects school credentials or changes separate student verification', async () => {
   const { send, calls } = editor()
-  const d = new FriendDraft('authorize', '')
-  d.confirmed = true
-  const key = 'a'.repeat(64)
-  await assert.rejects(submitFriend(d, send, active, '', key))
+  for (const action of ['authorize','revoke']) {
+    const d = new FriendDraft(action, '')
+    d.confirmed = true
+    await assert.rejects(submitFriend(d, send, active))
+  }
   assert.equal(calls.length, 0)
-  await submitFriend(d, send, active, '12345', key)
-  assert.deepEqual(calls.at(-1), [check, 'PUT', { authorized: true, student: '12345', deviceKey: key }])
-  d.action = 'revoke'
-  await submitFriend(d, send, active, '12345', key)
-  assert.deepEqual(calls.at(-1), [check, 'PUT', { authorized: false }])
-  d.action = 'exit'
+  const d = new FriendDraft('exit', '')
+  d.confirmed = true
   await assert.rejects(submitFriend(d, async () => '{"ok":false}', active))
 })
 

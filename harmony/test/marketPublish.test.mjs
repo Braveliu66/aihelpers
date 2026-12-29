@@ -150,15 +150,14 @@ test('network uncertainty and invalid acknowledgements never replay a publish or
   }
 })
 
-test('the profile editor accepts names and only permits verified, non-temporary gender disclosure', async () => {
+test('the market profile never resubmits names and only permits verified, non-temporary gender disclosure', async () => {
   for (const patch of [{}, { temporary: true }, { student: false }, { gender: '' }]) {
     const s = session()
     s.me = { ...me, ...patch }
     const desk = new SellerSession(s)
     await desk.load()
-    for (const name of ['   ', 'xx\nzz', 'x'.repeat(21)]) await assert.rejects(desk.profile(name, true))
-    await desk.profile(' 小明 ', true)
-    assert.deepEqual(s.posts, [{ op: 'profile', name: '小明', showGender: !Object.keys(patch).length }])
+    await desk.profile(true)
+    assert.deepEqual(s.posts, [{ op: 'profile', showGender: !Object.keys(patch).length }])
   }
 })
 
@@ -173,13 +172,13 @@ function panel(s, pickJpeg = async () => '') {
   return view
 }
 
-test('clearing nickname leaves the editor open and cancellation keeps the selected photo', async () => {
+test('changed profile prevents disclosure and cancellation keeps the selected photo', async () => {
   const s = session()
   const view = panel(s)
   await view.open('编辑资料')
-  view.name = ''
+  s.me = { ...me, name:'变更后的昵称' }
   await view.save('profile')
-  assert.equal(view.ready, true)
+  assert.ok(view.error)
   assert.equal(s.posts.length, 0)
   view.dismiss()
   await view.open('发布闲置')

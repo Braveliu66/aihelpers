@@ -6,6 +6,7 @@ export interface LibraryFile {
   hash: string
   text: string
   pages: number
+  local?: boolean
 }
 
 export function checkSource(name: string, size: number): void {
@@ -20,7 +21,7 @@ function checkFile(item: LibraryItem): void {
   if (item.kind !== 'file' && !file) return
   if (item.kind !== 'file' || !file || !/^[a-f0-9]{64}$/.test(file.hash) ||
     typeof file.text !== 'string' || file.text.length > textLimit || !Number.isInteger(file.pages) ||
-    file.pages < 0) throw new Error('文件信息无效')
+    file.pages < 0 || (file.local === false && (file.text || file.pages))) throw new Error('文件信息无效')
   checkSource(file.name, file.size)
 }
 
@@ -34,20 +35,33 @@ export interface LibraryItem {
   favorite: boolean
   deleted: boolean
   file?: LibraryFile
+  sync?: LibraryVersion
 }
 
-const indexKey = 'library.index.v1'
-const prefix = 'library.item.'
-type Reader = (key: string) => string
+export interface LibraryVersion {
+  revision: number
+  dirty: boolean
+  conflict: boolean
+  hasFile: boolean
+}
+
+export const indexKey = 'library.index.v1'
+export const prefix = 'library.item.'
+export type Reader = (key: string) => string
 type Writer = (key: string, value: string, secondKey: string, secondValue: string) => boolean
+
+// The service counts Unicode code points. Never cut a surrogate pair in a generated title.
+export function libraryText(value: string, max: number): string {
+  return value.length <= max ? value : Array.from(value).slice(0,max).join('')
+}
 
 export function normalise(source: LibraryItem, host: (address: string) => string): LibraryItem {
   const address = source.kind === 'link' ? source.url.trim() : ''
-  let fallback = source.note.trimStart().split(/\r\n?|\n/)[0].slice(0, 60)
+  let fallback = libraryText(source.note.trimStart().split(/\r\n?|\n/)[0],60)
   if (source.kind === 'link') {
     const invalid = '请使用完整的 HTTP 或 HTTPS 链接，网址不能包含账号或密码'
     const authority = /^https?:\/\/([^/?#]+)/i.exec(address)?.[1]
-    if (!authority || authority.includes('@') || /[\s\\]/.test(address) || address.length > 2048) throw new Error(invalid)
+    if (!authority || authority.includes('@') || /[\s\\]/.test(address) || Array.from(address).length > 2048) throw new Error(invalid)
     try {
       fallback = host(address)
     } catch {
@@ -56,10 +70,10 @@ export function normalise(source: LibraryItem, host: (address: string) => string
     if (!fallback) throw new Error(invalid)
   }
   checkFile(source)
-  if (source.file) fallback = source.file.name.slice(0, 200)
+  if (source.file) fallback = libraryText(source.file.name,200)
   const title = source.title.trim() || fallback
   if (!title) throw new Error('请填写标题或笔记正文')
-  if (title.length > 200 || source.tags.length > 300 || source.note.length > 32000) {
+  if (Array.from(title).length > 200 || Array.from(source.tags).length > 300 || Array.from(source.note).length > 32000) {
     throw new Error('标题、标签和正文最多分别为 200、300 和 32000 字')
   }
   if ([title, address, source.tags, source.note].some((v: string) => v.includes('\u0000'))) throw new Error('请移除无效字符')
@@ -80,7 +94,7 @@ export function modifyItem(item: LibraryItem, action: string): LibraryItem {
 export function searchLibrary(items: LibraryItem[], query: string, tab: string): LibraryItem[] {
   const terms = query.trim().toLowerCase().split(/\s+/)
   return items.filter((item: LibraryItem) => {
-    if (item.deleted !== (tab === '回收站') || (tab === '收藏' && !item.favorite) ||
+    if (item.deleted !== (tab === '回收站') || (tab === '收藏' && !item.favorite) || (tab === '待确认' && !item.sync?.conflict) ||
       (tab === '文件' && !item.file) || (tab === '笔记' && item.kind !== 'note') || (tab === '链接' && item.kind !== 'link')) return false
     if (!terms[0]) return true
     const text = [item.title, item.tags, item.url, item.note, item.file?.name || '', item.file?.text || ''].join('\n').toLowerCase()
@@ -100,31 +114,49 @@ export function snippet(item: LibraryItem, query: string): string {
   return text.slice(Math.max(0, at - 32), at + 84).replace(/[\r\n]+/g, ' ').trim()
 }
 
-export function loadLibrary(read: Reader): LibraryItem[] {
+export function libraryIds(read: Reader): string[] {
   const ids = JSON.parse(read(indexKey) || '[]') as string[]
   if (!Array.isArray(ids) || ids.length !== new Set(ids).size) throw new Error('Invalid index')
-  return ids.map((id: string) => {
-    if (!/^[\da-f-]{36}$/i.test(id)) throw new Error('Invalid ID')
-    const item = JSON.parse(read(prefix + id)) as LibraryItem
-    if (item.id !== id || !['note', 'link', 'file'].includes(item.kind) || typeof item.deleted !== 'boolean' ||
-      typeof item.favorite !== 'boolean' || [item.title, item.tags, item.note, item.url].some((v: string) =>
-        typeof v !== 'string')) throw new Error('Invalid item')
-    checkFile(item)
-    return item
-  })
+  return ids
+}
+
+export function readItem(read: Reader, id: string): LibraryItem {
+  if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) throw new Error('Invalid ID')
+  const item = JSON.parse(read(prefix + id)) as LibraryItem
+  if (item.id !== id || !['note', 'link', 'file'].includes(item.kind) || typeof item.deleted !== 'boolean' ||
+    typeof item.favorite !== 'boolean' || [item.title, item.tags, item.note, item.url].some((v: string) =>
+      typeof v !== 'string')) throw new Error('Invalid item')
+  const v = item.sync
+  if (v !== undefined && (!v || !Number.isSafeInteger(v.revision) || v.revision < 0 ||
+    typeof v.hasFile !== 'boolean' || typeof v.dirty !== 'boolean' || typeof v.conflict !== 'boolean')) {
+    throw new Error('Invalid version')
+  }
+  checkFile(item)
+  return item
+}
+
+export function loadLibrary(read: Reader): LibraryItem[] {
+  return libraryIds(read).map((id: string) => readItem(read, id))
 }
 
 // One local database statement updates the newest-first index and the changed record.
-export function saveItem(items: LibraryItem[], item: LibraryItem, read: Reader, write: Writer): LibraryItem[] {
+export function saveItem(items: LibraryItem[], item: LibraryItem, read: Reader, write: Writer, acceptCopy: boolean = false): LibraryItem[] {
   checkFile(item)
-  if (!item.deleted && items.some((other: LibraryItem) => !other.deleted && other.id !== item.id &&
+  const previous = items.find((v: LibraryItem) => v.id === item.id)
+  const version = previous?.sync
+  if (!item.deleted && !item.sync?.conflict && !version?.conflict &&
+    (!previous || previous.url !== item.url || previous.file?.hash !== item.file?.hash) &&
+    items.some((other: LibraryItem) => !other.deleted && other.id !== item.id &&
     ((item.file && other.file?.hash === item.file.hash) || (item.kind === 'link' && item.url === other.url)))) {
     throw new Error('资料已在知识库里，可直接搜索打开')
   }
-  const previous = items.find((v: LibraryItem) => v.id === item.id)
   const key = prefix + item.id
   if ((read(indexKey) || '[]') !== JSON.stringify(items.map((v: LibraryItem) => v.id)) ||
     read(key) !== (previous ? JSON.stringify(previous) : '')) throw new Error('资料已经更新，请重新打开后编辑')
+  if (version) {
+    const conflict = version.conflict && !acceptCopy
+    item.sync = { revision: version.revision, dirty: !conflict, conflict: conflict, hasFile: version.hasFile }
+  }
   const next = [item].concat(items.filter((v: LibraryItem) => v.id !== item.id))
   if (!write(indexKey, JSON.stringify(next.map((v: LibraryItem) => v.id)), key, JSON.stringify(item))) {
     throw new Error('本机保存失败，请重试')
