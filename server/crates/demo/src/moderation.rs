@@ -1,4 +1,6 @@
 //! 仅挂在显式开启的 HTTPS 入口。绝不接受学生令牌、后台 cookie 或管理员密码。
+#[cfg(test)]
+mod errand_tests;
 mod posts;
 mod reports;
 #[cfg(test)]
@@ -134,6 +136,11 @@ fn credential(h: &HeaderMap) -> Result<Vec<u8>, Code> {
     )
 }
 
+// 0.3 及更早的审核端按固定映射显示类别，混合列表不能直接加入陌生类型。
+fn supports_errands(h: &HeaderMap) -> bool {
+    h.get("x-youpu-review-kinds").is_some_and(|v| v == "errand")
+}
+
 struct Device {
     id: Uuid,
     actor: String,
@@ -187,11 +194,13 @@ struct Snapshot {
     reports: Option<Value>,
 }
 
-async fn snapshot(db: &PgPool, token: &[u8]) -> Result<Snapshot, Code> {
+async fn snapshot(db: &PgPool, token: &[u8], errands: bool) -> Result<Snapshot, Code> {
     let (mut tx, device) = authorize(db, token).await?;
     let items: Vec<(i64, String, Uuid, String)> = sqlx::query_as(
-        "SELECT extract(epoch FROM created)::bigint,kind,id,version FROM management.review_queue",
+        "SELECT extract(epoch FROM created)::bigint,kind,id,version
+         FROM management.mobile_review_queue WHERE $1 OR kind<>'errand'",
     )
+    .bind(errands)
     .fetch_all(&mut *tx)
     .await
     .map_err(unavailable)?;
@@ -210,7 +219,7 @@ async fn snapshot(db: &PgPool, token: &[u8]) -> Result<Snapshot, Code> {
         None
     };
     let reports = if device.role == "super_admin" {
-        Some(reports::summary(&mut tx).await?)
+        Some(reports::summary(&mut tx, errands).await?)
     } else {
         None
     };
@@ -254,7 +263,7 @@ fn update(current: &Snapshot, previous: Option<&Snapshot>) -> Value {
 
 async fn queue(State(s): State<Service>, h: HeaderMap) -> Reply {
     Ok(Json(update(
-        &snapshot(&s.db, &credential(&h)?).await?,
+        &snapshot(&s.db, &credential(&h)?, supports_errands(&h)).await?,
         None,
     )))
 }
@@ -283,10 +292,11 @@ async fn listen(db: PgPool, tx: watch::Sender<()>) {
 async fn live(State(mut s): State<Service>, h: HeaderMap) -> Result<impl IntoResponse, Code> {
     let token = credential(&h)?;
     s.changes.borrow_and_update();
-    let first = snapshot(&s.db, &token).await?;
+    let errands = supports_errands(&h);
+    let first = snapshot(&s.db, &token, errands).await?;
     let stream = stream::unfold(
         (s, token, first, true),
-        |(mut s, token, mut items, first)| async move {
+        move |(mut s, token, mut items, first)| async move {
             let packet = if first {
                 update(&items, None)
             } else {
@@ -298,7 +308,7 @@ async fn live(State(mut s): State<Service>, h: HeaderMap) -> Result<impl IntoRes
                     ) {
                         return None;
                     }
-                    let next = snapshot(&s.db, &token).await.ok()?;
+                    let next = snapshot(&s.db, &token, errands).await.ok()?;
                     if next != items {
                         let diff = update(&next, Some(&items));
                         items = next;
@@ -397,6 +407,9 @@ async fn detail(State(s): State<Service>, h: HeaderMap, Json(key): Json<Key>) ->
             FROM campus.event_revision r WHERE r.event=q.id AND r.version::text=q.version)
         WHEN 'team' THEN (SELECT jsonb_build_object('data',t.draft||jsonb_build_object('colleges',t.colleges))
             FROM teams.room t WHERE t.id=q.id)
+        WHEN 'errand' THEN (SELECT jsonb_build_object('data',jsonb_build_object(
+            'category',category,'title',title,'body',body,'area',area,'reward',reward,
+            'budget',budget,'instant',instant,'deadline',deadline)) FROM errands.job WHERE id=q.id)
         WHEN 'friendship' THEN (SELECT jsonb_build_object('data',r.content-'avatar','photos',
             CASE WHEN r.content->>'avatar' LIKE 'data:image/jpeg;base64,%'
             THEN jsonb_build_array(r.content->>'avatar') ELSE '[]'::jsonb END)
@@ -408,7 +421,7 @@ async fn detail(State(s): State<Service>, h: HeaderMap, Json(key): Json<Key>) ->
             'categories',ARRAY(SELECT category FROM experience.post_category WHERE version=v.id)),
             'photos',ARRAY(SELECT encode(jpeg,'base64') FROM experience.photo WHERE version=v.id ORDER BY position))
             FROM experience.post_version v WHERE v.id::text=q.version)
-        END FROM management.review_queue q WHERE kind=$1 AND id=$2 AND version=$3")
+        END FROM management.mobile_review_queue q WHERE kind=$1 AND id=$2 AND version=$3")
         .bind(key.kind).bind(key.id).bind(key.version).fetch_optional(&mut *tx).await.map_err(unavailable)?;
     tx.commit().await.map_err(unavailable)?;
     Ok(Json(v.ok_or(STALE)?))
@@ -420,6 +433,18 @@ struct Decision {
     key: Key,
     action: String,
     reason: String,
+}
+
+// 与学生端共用任务行锁。等待申请或撤回提交后，下一条语句再按当前时刻核验截止时间。
+async fn lock_errand(tx: &mut Tx, id: Uuid, version: &str) -> Result<(), Code> {
+    sqlx::query("SELECT FROM errands.job WHERE id=$1 AND version::text=$2 FOR UPDATE")
+        .bind(id)
+        .bind(version)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(unavailable)?
+        .ok_or(STALE)?;
+    Ok(())
 }
 
 async fn decide(State(s): State<Service>, h: HeaderMap, Json(v): Json<Decision>) -> Reply {
@@ -441,7 +466,7 @@ async fn decide(State(s): State<Service>, h: HeaderMap, Json(v): Json<Decision>)
     }
     let Key { kind, id, version } = v.key;
     let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM management.review_queue
+        "SELECT EXISTS(SELECT FROM management.mobile_review_queue
         WHERE kind=$1 AND id=$2 AND version=$3)",
     )
     .bind(&kind)
@@ -482,6 +507,22 @@ async fn decide(State(s): State<Service>, h: HeaderMap, Json(v): Json<Decision>)
                 .fetch_one(&mut *tx)
                 .await
         }
+        "errand" => {
+            lock_errand(&mut tx, id, &version).await?;
+            sqlx::query(
+                "UPDATE errands.job j SET state=CASE WHEN $2 THEN 'open' ELSE 'rejected' END,
+                    reason=CASE WHEN $2 THEN '' ELSE $3 END
+                 WHERE j.id=$1 AND j.state='pending' AND j.deadline>extract(epoch FROM statement_timestamp())
+                   AND EXISTS(SELECT FROM academic.verification_subject v
+                              WHERE v.account=j.owner AND v.subject=j.subject)",
+            )
+            .bind(id)
+            .bind(approve)
+            .bind(reason)
+            .execute(&mut *tx)
+            .await
+            .map(|result| result.rows_affected() == 1)
+        }
         "profile" => {
             sqlx::query_scalar("SELECT campus.review_profile($1,$2,$3,$4)")
                 .bind(id)
@@ -514,9 +555,10 @@ async fn results(State(s): State<Service>, h: HeaderMap) -> Reply {
         'version',r.version,'action',split_part(a.action,'/',2),'reason',a.reason,
         'at',extract(epoch FROM a.at)::bigint)
         FROM management.review_result r JOIN management.audit a ON a.id=r.audit
-        WHERE r.device=$1 ORDER BY r.audit DESC LIMIT 50",
+        WHERE r.device=$1 AND ($2 OR r.kind<>'errand') ORDER BY r.audit DESC LIMIT 50",
     )
     .bind(device.id)
+    .bind(supports_errands(&h))
     .fetch_all(&mut *tx)
     .await
     .map_err(unavailable)?;

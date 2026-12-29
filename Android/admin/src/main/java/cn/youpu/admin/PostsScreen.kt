@@ -160,6 +160,7 @@ internal fun ConfirmRemoval(post: PublishedPost, busy: Boolean, cancel: () -> Un
         text={
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Text("「${post.title}」将被下架，不再公开展示。")
+                if (post.item.kind == "errand") Text("待处理的接单申请将一并拒绝。下架原因仅供内部审核。")
                 OutlinedTextField(reason, { reason=it }, Modifier.fillMaxWidth(), enabled=!busy,
                     minLines=2, maxLines=4, label={ Text("删除原因（必填）") },
                     isError=text.isNotEmpty() && !valid,

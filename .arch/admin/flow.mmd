@@ -64,7 +64,7 @@ flowchart TD
     Decision -->|是| Record["同一事务通过或退回并记录审计"]
     Record -->|回执丢失| Result["先查处理结果，不自动重发审批"]
     Record --> Evidence
-    Active -->|两种角色| Filter["默认跨六类搜索，可按类型和时间筛选，只匹配可见标题和摘要"]
+    Active -->|两种角色| Filter["按设备支持的类别搜索，新版包含任务委托，只匹配可见标题和摘要"]
     Filter --> Posts["服务端筛选后分页展示已发布帖子摘要"]
     Reports -->|另行下架关联帖子| Reason
     Posts --> Reason["点击删除，填写 1 至 150 字原因，二次确认"]

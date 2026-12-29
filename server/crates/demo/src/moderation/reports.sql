@@ -1,6 +1,6 @@
 WITH filtered AS (
-    SELECT * FROM management.report_queue
-    WHERE ($1='' OR kind=$1) AND ($2::uuid IS NULL OR id=$2)
+    SELECT * FROM management.mobile_report_queue
+    WHERE ($1='' OR kind=$1) AND ($2::uuid IS NULL OR id=$2) AND ($4 OR kind<>'errand')
 ), page AS (
     SELECT * FROM filtered ORDER BY created DESC NULLS LAST,id DESC,kind LIMIT 20 OFFSET $3
 )

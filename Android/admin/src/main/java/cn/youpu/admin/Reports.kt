@@ -5,7 +5,8 @@ import java.util.UUID
 
 internal val reportKinds = linkedMapOf(
     "event" to "校园活动", "team" to "组队", "experience" to "经验与求助",
-    "friendship" to "交友", "share" to "好物分享", "market" to "闲置集市"
+    "friendship" to "交友", "share" to "好物分享", "market" to "闲置集市",
+    "errand" to "任务委托"
 )
 
 internal data class ReportSummary(val total: Int, val version: String) {

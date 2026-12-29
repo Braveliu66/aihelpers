@@ -368,6 +368,8 @@ mod daily_tests;
 mod experience_tests;
 #[path = "team_tests.rs"]
 mod team_tests;
+#[path = "errand_tests.rs"]
+mod errand_tests;
 #[path = "share_tests.rs"]
 mod share_tests;
 

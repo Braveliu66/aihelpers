@@ -189,6 +189,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             "好物分享" -> if (reader == null) dialog = "好物分享" else site = "shares"
             "经验分享" -> if (reader == null || model.preview) dialog = name else site = "experiences"
             "临时组队" -> if (reader == null || model.preview) dialog = "本校学生专享" else site = "teams"
+            "任务委托" -> if (reader == null || model.preview) dialog = "本校学生专享" else site = "errands"
             "同频交友" -> site = "friendship"
             "活动日历" -> site = "events"
             "每日复盘" -> site = "review"
@@ -333,6 +334,10 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
         }
         if (site == "teams" && reader != null && !model.preview) {
             key(reader) { TeamsScreen(model.getApplication(), reader, live, journal, initialArticle) { initialArticle = null; site = "" } }
+            return@Box
+        }
+        if (site == "errands" && reader != null && !model.preview) {
+            key(reader) { ErrandsScreen(model.getApplication(), reader) { site = "" } }
             return@Box
         }
         if (site == "friendship") {

@@ -21,6 +21,7 @@ const tiles: Record<string, Resource[]> = {
   '活动日历': [$r('app.media.mint_jade_calendar_days'), $r('app.media.mint_pin_jade_calendar_days')],
   '闲置集市': [$r('app.media.mint_orange_shopping_bag'), $r('app.media.mint_pin_orange_shopping_bag')],
   '临时组队': [$r('app.media.mint_blue_users_round'), $r('app.media.mint_pin_blue_users_round')],
+  '任务委托': [$r('app.media.mint_blue_list_checks'), $r('app.media.mint_pin_blue_list_checks')],
   '同频交友': [$r('app.media.mint_violet_users_round'), $r('app.media.mint_pin_violet_users_round')],
   '好物分享': [$r('app.media.mint_coral_gift'), $r('app.media.mint_pin_coral_gift')],
   '经验分享': [$r('app.media.mint_jade_messages_square'), $r('app.media.mint_pin_jade_messages_square')]
@@ -77,7 +78,7 @@ export struct Features {
       ForEach(names(), (name: string, index: number) => {
         Column({ space: 5 }) {
           Image(tiles[name][featured ? 1 : 0]).width(featured ? 46 : 43).height(featured ? 46 : 43)
-          Text(name).fontSize(13).lineHeight(17).fontColor($r('app.color.ink')).textAlign(TextAlign.Center)
+          Text(name === '任务委托' ? '任务委托（仅安卓）' : name).fontSize(13).lineHeight(17).fontColor($r('app.color.ink')).textAlign(TextAlign.Center)
         }.width((100 / this.columns).toString() + '%').padding({ top: index < this.columns ? 0 : 12 })
           .onClick(() => this.launch(name))
       }, (name: string, index: number) => name + index.toString())

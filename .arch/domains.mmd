@@ -22,6 +22,7 @@ flowchart TB
     subgraph life["校园生活"]
         Events["活动日历"]
         Teams["临时组队"]
+        Errands["任务委托"]
         Shares["好物与美食"]
         Experience["经验与求助"]
         Market["闲置集市"]
@@ -48,11 +49,13 @@ flowchart TB
     Friendship -->|核验资格| Access
     Friendship -->|本人确认导入邀约| Tasks
     Teams --> Access
+    Errands -->|核对账号与教务主体| Access
     Campus --> Browse
     Admin -->|采集验证通知| Messages
     Admin -->|审核、下架与举报| Events
     Admin -->|审核、下架与举报| Experience
     Admin -->|审核、下架与举报| Teams
+    Admin -->|审核、下架与举报| Errands
     Admin -->|下架与举报| Shares
     Admin -->|下架与举报| Market
     Admin -->|资料审核、举报与申诉| Friendship

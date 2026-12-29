@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 问小懂管理与本机管理服务
-  version: 1.7.0
+  version: 1.8.0
   description: 本机管理采用独立管理会话，写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。仅在 HTTPS 入口显式开启 YOUPU_MOBILE_MODERATION=1 时提供独立手机接口，学生令牌和管理会话均无效。手机自 0.2 起优先经 FRP 透传 TLS，固定 appa 公开叶证书并校验有效期。建连失败后 30 秒内使用 Cloudflare。所有响应禁止缓存。
 servers:
   - url: https://127.0.0.1:18766
@@ -119,8 +119,10 @@ paths:
   /api/v1/moderation/queue:
     servers: *mobileServers
     get:
-      summary: 后台检查所有待审版本，不含稿件和图片
+      summary: 后台检查当前客户端支持的待审版本，不含稿件和图片
       security: [{reviewDevice: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ReviewKinds'}
       responses:
         '200':
           description: 待审编号、版本和分类计数
@@ -134,6 +136,8 @@ paths:
       summary: 前台首次读取待审队列及实时增量
       description: 首个 data 事件为完整 ReviewUpdate，重连重新对照记录编号和版本。后续事件含队列增删、计数、当前角色和授权范围内的反馈、举报摘要，不含正文。撤销后断开。
       security: [{reviewDevice: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ReviewKinds'}
       responses:
         '200':
           description: SSE 流
@@ -160,14 +164,18 @@ paths:
                 type: object
                 required: [data]
                 properties:
-                  data: {type: object}
+                  data:
+                    description: kind 为 errand 时只返回 ErrandReview 的公开字段，不含身份、申请、聊天及图片。
+                    anyOf:
+                      - {$ref: '#/components/schemas/ErrandReview'}
+                      - {type: object, description: 其他类别的待审稿件}
                   photos: {type: array, items: {type: string, description: Base64 或 JPEG 数据 URI}}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/decision:
     servers: *mobileServers
     post:
       summary: 审核一个待审版本并在同一事务记录审计
-      description: 退回时 reason 必填。重复或失效版本返回 409。提交中断时先查处理结果，禁止自动重放。
+      description: 退回时 reason 必填。任务委托必须在接单截止前且委托人教务身份仍匹配才能处理。通过后开放接单，退回后委托人可见原因。重复或失效版本返回 409。提交中断时先查处理结果，禁止自动重放。
       security: [{reviewDevice: []}]
       requestBody:
         required: true
@@ -189,6 +197,8 @@ paths:
     get:
       summary: 查看本机最近 50 次成功审批的处理结果
       security: [{reviewDevice: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ReviewKinds'}
       responses:
         '200': {description: items 逐条返回 kind、id、version、action、reason 及 Unix 秒数 at。不含投稿。}
         default: {$ref: '#/components/responses/MobileError'}
@@ -250,7 +260,8 @@ paths:
       description: 每页最多 20 条。交友详情按 kind=friendship 和 id 单独读取，只有详情包含主动提交的证据、申诉及原回复。列表不返回账号、私聊或组队证据。
       security: [{reviewDevice: []}]
       parameters:
-        - {in: query, name: kind, description: 省略时查询所有来源, schema: {$ref: '#/components/schemas/ReportKind'}}
+        - {$ref: '#/components/parameters/ReviewKinds'}
+        - {in: query, name: kind, description: 省略时查询当前客户端支持的来源, schema: {$ref: '#/components/schemas/ReportKind'}}
         - {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
         - {in: query, name: id, description: 交友举报编号, schema: {type: string, format: uuid}}
       responses:
@@ -309,10 +320,11 @@ paths:
     servers: *mobileServers
     get:
       summary: 两种管理员按类型、关键词和时间搜索已发布帖子
-      description: 传入 all 搜索全部六类，或指定一个类型。筛选后按时间倒序分页。关键词对可展示的标题或摘要作字面匹配，忽略英文大小写和首尾空白。
+      description: 传入 all 搜索当前客户端支持的所有类别，或指定一个类型。任务委托只展示已通过审核、开放接单且尚未截止的帖子。筛选后按时间倒序分页。关键词对可展示的标题或摘要作字面匹配，忽略英文大小写和首尾空白。
       security: [{reviewDevice: []}]
       parameters:
-        - {in: query, name: kind, required: true, schema: {type: string, enum: [all, story, help, team, event, share, market]}}
+        - {$ref: '#/components/parameters/ReviewKinds'}
+        - {in: query, name: kind, required: true, schema: {type: string, enum: [all, story, help, team, event, share, market, errand]}}
         - {in: query, name: q, description: 关键词，不含控制字符, schema: {type: string, maxLength: 80}}
         - {in: query, name: days, description: 从服务器当前时间向前的天数，省略时不限, schema: {type: integer, enum: [7, 30]}}
         - {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
@@ -335,7 +347,7 @@ paths:
     servers: *mobileServers
     post:
       summary: 两种管理员按版本下架已发布帖子并记录原因
-      description: 二次确认后提交。帖子变化或已下架返回 409，连接中断只复核列表，不重放提交。
+      description: 二次确认后提交。任务委托仅在开放接单且尚未截止时可下架，同步拒绝待处理的申请，下架原因仅供内部审计。帖子变化或已下架返回 409，连接中断只复核列表，不重放提交。
       security: [{reviewDevice: []}]
       requestBody:
         required: true
@@ -840,13 +852,20 @@ paths:
         '200': {$ref: '#/components/responses/Result'}
         default: {$ref: '#/components/responses/Error'}
 components:
+  parameters:
+    ReviewKinds:
+      in: header
+      name: X-Youpu-Review-Kinds
+      required: false
+      description: 问小懂管理 0.4 起传入 errand，待审队列、实时流、处理记录、全部帖子、全部举报及举报摘要才包含任务委托。直接指定 kind 为 errand 时无须此请求头。此声明不改变管理员权限。
+      schema: {type: string, enum: [errand]}
   securitySchemes:
     admin: {type: apiKey, in: cookie, name: __Host-youpu-admin}
     reviewDevice: {type: http, scheme: bearer}
   schemas:
     ReportKind:
       type: string
-      enum: [experience, team, event, share, market, friendship]
+      enum: [experience, team, event, share, market, friendship, errand]
     PublishedPost:
       type: object
       required: [kind, id, version, title, summary, created]
@@ -859,12 +878,25 @@ components:
         created: {type: integer, format: int64, description: Unix 秒数}
     PostKind:
       type: string
-      enum: [story, help, team, event, share, market]
+      enum: [story, help, team, event, share, market, errand]
+    ErrandReview:
+      type: object
+      additionalProperties: false
+      required: [category, title, body, area, reward, budget, instant, deadline]
+      properties:
+        category: {type: string, enum: [跑腿, 搬运, 代购, 辅导, 其他]}
+        title: {type: string, minLength: 1, maxLength: 40}
+        body: {type: string, minLength: 1, maxLength: 500}
+        area: {type: string, minLength: 1, maxLength: 40, description: 大致区域}
+        reward: {type: integer, minimum: 0, maximum: 100000, description: 报酬，单位为分，0 表示无偿}
+        budget: {type: integer, minimum: 0, maximum: 100000, description: 代购商品款上限，单位为分，非代购为 0}
+        instant: {type: boolean, description: 是否直接接单，只有跑腿和代购可选}
+        deadline: {type: integer, format: int64, description: 接单截止时间的 Unix 秒数}
     ReviewKey:
       type: object
       required: [kind, id, version]
       properties:
-        kind: {type: string, enum: [event, story, help, team, friendship, profile]}
+        kind: {type: string, enum: [event, story, help, team, friendship, profile, errand]}
         id: {type: string, format: uuid}
         version: {type: string, description: 按原值回传的版本号或版本 UUID}
     ReviewItem:

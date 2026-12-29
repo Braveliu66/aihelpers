@@ -39,9 +39,13 @@ class ReportsTest {
 
     @Test fun reportsKeepPostRemovalSeparateFromResolution() {
         assertEquals("reports?page=1", reportsPath("", 1))
-        for (kind in listOf("event","team","experience","share","market","friendship")) {
+        for (kind in listOf("event","team","experience","share","market","friendship","errand")) {
             assertEquals("reports?page=2&kind=$kind", reportsPath(kind, 2))
         }
+        val errand = Report(row("errand").put("post", row("errand").put("summary", "代购")))
+        assertEquals("任务委托", reportKinds[errand.item.kind])
+        assertEquals("任务委托", postKinds[errand.post?.item?.kind])
+        assertFalse(errand.resolution("已处理", "").has("reply"))
         assertThrows(IllegalArgumentException::class.java) { reportsPath("profile", 2) }
         val post = row("story").put("id", UUID.randomUUID().toString()).put("summary","经验分享")
         val report = Report(row("experience").put("post",post))

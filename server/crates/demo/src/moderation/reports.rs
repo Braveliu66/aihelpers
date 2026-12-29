@@ -1,12 +1,13 @@
 use super::*;
 
-pub(super) async fn summary(tx: &mut Tx) -> Result<Value, Code> {
+pub(super) async fn summary(tx: &mut Tx, errands: bool) -> Result<Value, Code> {
     // 数量相同的重报与申诉也要唤醒手机。摘要不包含举报编号或内容。
     sqlx::query_scalar(
         "SELECT jsonb_build_object('total',count(*),'version',
          coalesce(bit_xor(hashtextextended(kind||id::text||version,0)),0)::text)
-         FROM management.report_queue",
+         FROM management.mobile_report_queue WHERE $1 OR kind<>'errand'",
     )
+    .bind(errands)
     .fetch_one(&mut **tx)
     .await
     .map_err(unavailable)
@@ -31,17 +32,19 @@ pub(super) async fn list(
     let offset = i64::from(page.unwrap_or(1).checked_sub(1).ok_or(BAD)?) * 20;
     if !matches!(
         kind.as_str(),
-        "" | "event" | "experience" | "team" | "friendship" | "share" | "market"
+        "" | "event" | "experience" | "team" | "friendship" | "share" | "market" | "errand"
     ) || (id.is_some() && kind != "friendship")
     {
         return Err(BAD);
     }
-    let visible = posts::all_posts()?;
+    let errands = kind == "errand" || supports_errands(&h);
+    let visible = posts::all_posts(errands)?;
     let sql = include_str!("reports.sql").replace("__VISIBLE_POSTS__", &visible);
     let page = sqlx::query_scalar(&sql)
         .bind(kind)
         .bind(id)
         .bind(offset)
+        .bind(errands)
         .fetch_one(&mut *tx)
         .await
         .map_err(unavailable)?;
@@ -106,6 +109,9 @@ pub(super) async fn resolve(
         }
         "market" => {
             "UPDATE market.report SET done=true WHERE id=$1 AND xmin::text=$2 AND NOT done RETURNING true"
+        }
+        "errand" => {
+            "UPDATE errands.report SET done=true WHERE id=$1 AND xmin::text=$2 AND NOT done RETURNING true"
         }
         _ => return Err(BAD),
     };

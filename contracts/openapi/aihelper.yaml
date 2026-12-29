@@ -980,6 +980,64 @@ paths:
       responses:
         '200': {description: "提交匹配体验",content: {"application/json":{schema: {$ref: "#/components/schemas/FriendOk"}}}}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/errands:
+    description: 校内任务委托要求本人教务直登或有效绑定。按当前账号与教务主体共同鉴权。报酬与商品款分别约定，双方自行线下结算。
+    get:
+      operationId: readErrands
+      security: [{session: []}]
+      description: |
+        大厅只展示委托人身份有效、已过审且未过接单截止时间的任务。mine 包含本人发布或申请过的任务。
+        列表按最新发布优先，最多 100 条，不含他人的申请和消息。传 id 时忽略 scope 并返回单条详情。
+        下架任务不可见。待审或待接单的任务到期显示 expired，接单后的沟通、提交和确认不受该时间限制。
+      parameters:
+        - {in: query, name: scope, schema: {type: string, enum: [hall, mine], default: hall}}
+        - {in: query, name: id, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 大厅、我的列表或任务详情
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [items]
+                    properties:
+                      items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Errand'}}
+                  - {$ref: '#/components/schemas/ErrandDetail'}
+        '400': {description: 查询参数无效}
+        '401': {description: 会话缺失或已失效}
+        '403': {description: 无有效教务身份}
+        '404': {description: 任务不可见或入口未开放}
+        '503': {description: 服务暂不可用}
+    post:
+      operationId: changeErrand
+      security: [{session: []}]
+      description: |
+        发布一律待审核，默认由委托人选定一名申请人。先到先接时 apply 直接接单。申请撤回后可重申，被拒后不可重申。
+        委托人可在待审或待接单期间取消。接单后任一方可取消，接单人提交后由委托人确认完成。
+        一方失去教务资格后立即停用消息，另一方仍可取消，已提交的任务也适用。
+        创建和发送消息各自使用 nonce 去重。相同编号重试须保持原内容且当前请求仍获授权。举报仅针对他人发布的任务。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ErrandCommand'}
+      responses:
+        '200':
+          description: 返回任务编号
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, format: uuid}
+        '400': {description: 请求字段、金额、接单方式或截止时间无效}
+        '401': {description: 会话缺失或已失效}
+        '403': {description: 无有效教务身份或无操作权限}
+        '404': {description: 任务不可见或入口未开放}
+        '409': {description: 状态冲突、重复操作或同一请求编号内容不同，刷新后核对}
+        '503': {description: 服务暂不可用}
   /api/v1/teams:
     description: 教务直登或有效绑定均可使用。学生测试入口仅在单独启用组队后提供本路径。
     get:
@@ -2239,6 +2297,113 @@ components:
       required: true
       schema: {type: string, format: uuid}
   schemas:
+    ErrandCommand:
+      description: 除 create 外必须传任务 id。标题、说明、区域、申请留言、私信和举报原因去除首尾空白后校验。
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [op, category, title, body, area, reward, deadline, nonce]
+          properties:
+            op: {type: string, enum: [create]}
+            category: {type: string, enum: [跑腿, 搬运, 代购, 辅导, 其他]}
+            title: {type: string, minLength: 1, maxLength: 40}
+            body: {type: string, minLength: 1, maxLength: 500}
+            area: {type: string, minLength: 1, maxLength: 40}
+            reward: {type: integer, minimum: 0, maximum: 100000, description: 报酬，单位分}
+            budget: {type: integer, minimum: 0, maximum: 100000, default: 0, description: 代购商品款上限，单位分}
+            instant: {type: boolean, default: false, description: 先到先接，仅限跑腿和代购}
+            deadline: {type: integer, format: int64, description: 未来 30 天内的接单截止时间，Unix 秒}
+            nonce: {type: string, format: uuid}
+          oneOf:
+            - properties: {category: {enum: [代购]}}
+            - properties: {category: {enum: [跑腿]}, budget: {enum: [0]}}
+            - properties: {category: {enum: [搬运, 辅导, 其他]}, budget: {enum: [0]}, instant: {enum: [false]}}
+        - type: object
+          additionalProperties: false
+          required: [op, id]
+          properties:
+            op: {type: string, enum: [apply]}
+            id: {type: string, format: uuid}
+            note: {type: string, maxLength: 120, default: ''}
+        - type: object
+          additionalProperties: false
+          required: [op, id, target]
+          properties:
+            op: {type: string, enum: [withdraw, accept, decline]}
+            id: {type: string, format: uuid}
+            target: {type: string, format: uuid, description: 该任务的申请编号}
+        - type: object
+          additionalProperties: false
+          required: [op, id]
+          properties:
+            op: {type: string, enum: [cancel, submit, complete]}
+            id: {type: string, format: uuid}
+        - type: object
+          additionalProperties: false
+          required: [op, id, body, nonce]
+          properties:
+            op: {type: string, enum: [message]}
+            id: {type: string, format: uuid}
+            body: {type: string, minLength: 1, maxLength: 500}
+            nonce: {type: string, format: uuid}
+        - type: object
+          additionalProperties: false
+          required: [op, id, reason]
+          properties:
+            op: {type: string, enum: [report]}
+            id: {type: string, format: uuid}
+            reason: {type: string, minLength: 1, maxLength: 150}
+    ErrandApplication:
+      type: object
+      required: [id, state, note, name]
+      properties:
+        id: {type: string, format: uuid}
+        state: {type: string, enum: [pending, accepted, withdrawn, declined]}
+        note: {type: string, maxLength: 120}
+        name: {type: string, description: 申请人的公开昵称}
+    Errand:
+      type: object
+      required: [id, category, title, body, area, reward, budget, instant, deadline, state, owner, mine]
+      properties:
+        id: {type: string, format: uuid}
+        category: {type: string, enum: [跑腿, 搬运, 代购, 辅导, 其他]}
+        title: {type: string, minLength: 1, maxLength: 40}
+        body: {type: string, minLength: 1, maxLength: 500}
+        area: {type: string, minLength: 1, maxLength: 40}
+        reward: {type: integer, minimum: 0, maximum: 100000, description: 报酬，单位分}
+        budget: {type: integer, minimum: 0, maximum: 100000, description: 商品款上限，单位分}
+        instant: {type: boolean}
+        deadline: {type: integer, format: int64, description: 接单截止时间，Unix 秒}
+        state: {type: string, enum: [pending, open, expired, rejected, active, submitted, done, cancelled]}
+        owner: {type: string, description: 委托人的公开昵称}
+        mine: {type: boolean, description: 是否由本人发布}
+        reason: {type: string, description: 退回原因，仅委托人可见}
+        myApplication: {$ref: '#/components/schemas/ErrandApplication'}
+    ErrandDetail:
+      allOf:
+        - {$ref: '#/components/schemas/Errand'}
+        - type: object
+          required: [canCancel, canMessage]
+          properties:
+            canCancel: {type: boolean}
+            canMessage: {type: boolean, description: 双方教务身份均有效且正在履约或等待确认}
+            helper: {type: string, description: 接单人的公开昵称，仅双方可见}
+            applications:
+              type: array
+              description: 仅委托人查看有效的待选申请或已选申请
+              items: {$ref: '#/components/schemas/ErrandApplication'}
+            messages:
+              type: array
+              description: 仅 canMessage 为真时可见，最近 100 条按发送顺序排列
+              maxItems: 100
+              items:
+                type: object
+                required: [id, mine, body, created]
+                properties:
+                  id: {type: string, format: uuid}
+                  mine: {type: boolean, description: 是否由本人发出}
+                  body: {type: string, minLength: 1, maxLength: 500}
+                  created: {type: integer, format: int64, description: 发送时间，Unix 秒}
     TaskDevice:
       type: object
       required: [device]

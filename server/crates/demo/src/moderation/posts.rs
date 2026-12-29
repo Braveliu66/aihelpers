@@ -36,6 +36,9 @@ fn projection(kind: &str) -> Result<String, Code> {
         "market" => "SELECT 'market'::text kind,i.id,i.xmin::text version,i.title,
             concat('闲置集市 · ',round(i.price/100.0,2),' 元') summary,g.created_at created
             FROM market.item i JOIN market.grp g ON g.id=i.id WHERE NOT i.hidden AND g.ended IS NULL",
+        "errand" => "SELECT 'errand'::text kind,id,version::text,title,
+            concat(category,' · ',CASE WHEN reward=0 THEN '无偿' ELSE concat('报酬 ',round(reward/100.0,2),' 元') END) summary,created
+            FROM errands.job WHERE state='open' AND deadline>extract(epoch FROM now())",
         _ => return Err(BAD),
     };
     Ok(format!(
@@ -45,9 +48,10 @@ fn projection(kind: &str) -> Result<String, Code> {
     ))
 }
 
-pub(super) fn all_posts() -> Result<String, Code> {
+pub(super) fn all_posts(errands: bool) -> Result<String, Code> {
     Ok(["event", "story", "help", "team", "share", "market"]
         .into_iter()
+        .chain(errands.then_some("errand"))
         .map(projection)
         .collect::<Result<Vec<_>, _>>()?
         .join(" UNION ALL "))
@@ -74,7 +78,7 @@ pub(super) async fn list(
     }
     let offset = i64::from(page.unwrap_or(1).checked_sub(1).ok_or(BAD)?) * 20;
     let visible = if kind == "all" {
-        all_posts()?
+        all_posts(supports_errands(&h))?
     } else {
         projection(&kind)?
     };
@@ -151,6 +155,11 @@ pub(super) async fn remove(
         "share" => "UPDATE sharing.post SET hidden=true WHERE id=$1 AND card_version::text=$2 AND NOT hidden",
         "market" => "UPDATE market.item SET hidden=true WHERE id=$1 AND xmin::text=$2 AND NOT hidden
              AND EXISTS(SELECT FROM market.grp WHERE id=$1 AND ended IS NULL)",
+        "errand" => {
+            lock_errand(&mut tx, id, &version).await?;
+            "UPDATE errands.job SET state='removed' WHERE id=$1 AND version::text=$2
+             AND state='open' AND deadline>extract(epoch FROM statement_timestamp())"
+        }
         _ => return Err(BAD),
     };
     let update = sqlx::query(statement).bind(id).bind(&version);
@@ -174,6 +183,14 @@ pub(super) async fn remove(
             .execute(&mut *tx)
             .await
             .map_err(unavailable)?;
+    } else if kind == "errand" {
+        sqlx::query(
+            "UPDATE errands.application SET state='declined' WHERE job=$1 AND state='pending'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
     } else if kind == "market" {
         // 沿用卖家下架语义，仅关闭待接受申请，不删除商品与已接受的会话。
         sqlx::query("UPDATE market.grp SET ended='withdraw' WHERE id=$1")
