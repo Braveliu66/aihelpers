@@ -2,14 +2,16 @@
 
 ## 学生网页部署
 
-目标入口为 https://wenxiaodong.braveniu.top/ 。独立网页网关在内存中保存上游令牌，重启后需要重新登录。浏览器保留本机学习记录，请使用自己的设备。Cloudflare 解密网页请求后通过加密隧道转发，容器网络内隧道连接器以 HTTP 访问网页网关，网关用专用 CA 验证 appa 的 HTTPS 证书。
+[打开问小懂](https://wenxiaodong.braveniu.top/)。独立网页网关在内存中保存上游令牌，重启后需要重新登录。浏览器保留本机学习记录，请使用自己的设备。Cloudflare 解密网页请求后通过加密隧道转发，容器网络内隧道连接器以 HTTP 访问网页网关，网关用专用 CA 验证 appa 的 HTTPS 证书。
 
 1. 在开发工作区 web 目录运行 npm.cmd ci 和 npm.cmd run student，隔离联调通过后将 student 产物、serve.mjs 和 infra/linux/student-web.yaml 按原目录部署至已有日常服务目录。只挂载签发 appa 证书的 ca.pem。
 2. 在日常目录执行 docker compose -f infra/linux/student-web.yaml up -d --wait。单独的 youpu-web 项目加入已有 youpu-daily_edge 网络，不映射宿主端口。更新构建后重建网页容器以清空静态缓存。
 3. 在原隧道增加 wenxiaodong.braveniu.top 到 http://student-web:18773 的公开应用路由。保留 Host 和 X-Forwarded-Proto，勿覆盖手机域名或缓存接口响应。网页依旧请求 /student/api/v1，由网关按白名单转到 appa:18772 的 /api/v1，普通请求和事件流分开使用连接池。
 4. 在 web 目录执行 python public_smoke.py --hosted 检查公网登录页及匿名健康状态。确认可用后再发布链接。回退时撤下网页链接和独立域名路由，再执行 docker compose -f infra/linux/student-web.yaml down，保留原有隧道与手机服务。
 
-## Windows 本机启动
+## Windows 本机启动（旧学生入口）
+
+日常服务未开放旧路径。普通用户请使用上方公网网页。
 
 在自用 Windows 电脑上打开 `web/start.cmd`。它会在缺少依赖时运行 `npm.cmd ci`，构建学生版并启动本机网页。保持窗口运行，在 Edge 或 Chrome 打开 [问小懂](http://127.0.0.1:18773/)。已启动时直接打开网址。关闭窗口后再次启动需要重新登录。
 

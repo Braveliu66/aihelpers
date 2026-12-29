@@ -15,7 +15,7 @@
 | 数据由谁写，能保存到哪里 | [数据库设计](docs/03-数据库设计.md) |
 | 先交付什么 | [开发路线图](docs/04-开发路线图.md) |
 | 怎么判断功能可用 | [测试与验收](docs/05-测试与验收.md) |
-| 怎么使用问小懂电脑端 | [学生 Web 端](web/README.md) |
+| 怎么使用问小懂电脑端 | [打开问小懂](https://wenxiaodong.braveniu.top/) · [学生 Web 部署与使用](web/README.md) |
 | 怎么启动服务、安装到真机 | [本地开发](docs/06-本地开发.md) |
 | 服务端和 App 怎么通信 | [OpenAPI](contracts/openapi/aihelper.yaml) |
 

@@ -2,6 +2,11 @@
 
 这里记录待发布变更和已发布版本的链接。产品发布后以 GitHub Releases 为准。研发规范版本与产品版本分别编号。
 
+## [问小懂学生网页版](https://wenxiaodong.braveniu.top/)
+
+- 学生可直接在浏览器中登录，与安卓共用账号。待办同步需本人开启。入口已加入[公开下载页](https://github.com/Braveliu66/wenxiaodong)。
+- 修复校园通知缺少核实时间时无法打开正文的问题。
+
 ## [问小懂 Android 0.28 与问小懂管理 0.3](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.28)
 
 - 学生端与管理端优先通过北京 FRP 连接，建连失败时自动切换到 Cloudflare。学生端新增「我的 → 问题反馈」。
