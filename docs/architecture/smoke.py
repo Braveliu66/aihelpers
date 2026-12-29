@@ -45,6 +45,25 @@ with sync_playwright() as playwright:
         except Exception as error:
             raise RuntimeError(f"Diagram check failed: {file}") from error
     page.set_default_timeout(10000)
+    search = page.locator('#search input')
+    for name in ['奶蛙推荐', '组织认证', '账号同步', '跨端待办', '教务采集', '模型授权']:
+        search.fill(name)
+        entry = page.locator('#catalog a').first
+        if entry.inner_text().strip() != name:
+            raise RuntimeError(f"Topic not ranked first: {name}")
+        entry.click()
+        topic = page.locator('.topic[open]').filter(has_text=name)
+        topic.wait_for()
+        if topic.locator('a[target="_blank"]').count() != 2 or not topic.locator('a[href^="#"]').count():
+            raise RuntimeError(f"Missing topic references: {name}")
+        if topic.locator('button').get_attribute('data-command') != f'node docs/architecture/build.mjs --context "{name}"':
+            raise RuntimeError(f"Incorrect topic command: {name}")
+        if name == '奶蛙推荐':
+            page.locator('.topic summary').filter(has_text='组织认证').click()
+            page.wait_for_selector('.topic[open][data-topic="组织认证"]')
+            if page.evaluate('decodeURIComponent(location.hash)') != '#topic/组织认证' or page.locator('#catalog .active').inner_text().strip() != '组织认证':
+                raise RuntimeError("Switching topics on the same diagram left a stale selection")
+    search.clear()
     page.click('#catalog a[href="#domains.mmd"]')
     page.wait_for_selector('#canvas[data-file="domains.mmd"] svg')
     targets = set(page.locator('#canvas svg [data-target]').evaluate_all("ns => ns.map(n => n.dataset.target)"))
@@ -69,6 +88,12 @@ with sync_playwright() as playwright:
         raise RuntimeError("Mobile navigation overflow")
     page.locator('.paths a').first.click()
     page.wait_for_selector('#canvas[data-file$="/flow.mmd"] svg')
+    page.click('#menu')
+    search.fill('组织认证')
+    search.press('Enter')
+    page.wait_for_selector('.panel.show .topic[open]')
+    page.click('#dismiss')
+    page.wait_for_selector('#canvas[data-file="events/flow.mmd"] svg')
     if errors:
         raise RuntimeError(errors)
     browser.close()

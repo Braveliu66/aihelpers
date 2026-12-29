@@ -27,6 +27,19 @@ test('图源跟随目录，测试必须能反查到声明，缺失、重复和�
   graph(source.replace('sample.kt','../sample.kt'))
   assert.throws(()=>loadCatalog(root),/sample/)
   graph(source)
+  const line='%% @topic 示例 | docs/需求.md#授权 · 步骤 1 | docs/验收.md#结论 | a/impl/detail.mmd | 本人确认'
+  mkdirSync(join(root,'.arch/a/impl'))
+  set('.arch/a/impl/detail.mmd',source)
+  set('docs/需求.md','## 授权 · 步骤 1')
+  set('docs/验收.md','## 结论')
+  set('docs/02-系统架构.md',index+'\n[机制](../.arch/a/impl/detail.mmd)')
+  graph(source+'\n'+line)
+  assert.equal(loadCatalog(root)[0].topics[0].requirement.path,'docs/需求.md#授权--步骤-1')
+  for(const bad of [line.replace('结论','未找到'),line.replace('示例','a&b'),line.replace('detail','missing'),line+'\n'+line]){
+    graph(source+'\n'+bad)
+    assert.throws(()=>loadCatalog(root),/专题/)
+  }
+  graph(source)
   set('docs/02-系统架构.md',index+index)
   assert.throws(()=>loadCatalog(root),/重复/)
   set('docs/02-系统架构.md','')

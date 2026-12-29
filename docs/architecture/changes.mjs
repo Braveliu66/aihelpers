@@ -120,9 +120,11 @@ export function analyzeChanges(root, diagrams, { base, head } = {}) {
   }
   const unmapped = new Set(code)
   const affected = []
-  for (const { file, refs = [], tests = [], adrs = [] } of diagrams) {
+  for (const { file, refs = [], tests = [], adrs = [], topics = [] } of diagrams) {
     const self = '.arch/' + file
-    const evidence = new Set([self, ...refs, ...tests.map(t => t.path), ...adrs])
+    const topicPaths = topics.flatMap(t => [t.requirement.path.split('#')[0], t.acceptance.path.split('#')[0],
+      ...t.related.map(file => '.arch/' + file)])
+    const evidence = new Set([self, ...refs, ...tests.map(t => t.path), ...adrs, ...topicPaths])
     const paths = files.filter(p => evidence.has(p))
     if (!paths.length) continue
     for (const path of paths) unmapped.delete(path)
