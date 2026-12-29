@@ -215,7 +215,9 @@ def run(browser):
             click('提交审核')
         assert response.value.status==200 and response.value.json()['state']=='pending'
         card=page.locator('.ac-card').filter(has_text='海岸观察日').first
-        expect(card).to_contain_text('海岸同学')
+        # 新账号尚无已审核昵称，不能公开表单中临时填写的名字。
+        expect(card).to_contain_text('校园同学')
+        expect(card).not_to_contain_text('海岸同学')
         expect(card).to_contain_text('待审核')
         assert sql("SELECT data#>>'{benefits,0,amount}' FROM campus.event_revision WHERE state='pending' AND data->>'title'='海岸观察日'")=='0.5'
         shot('events-submitted')

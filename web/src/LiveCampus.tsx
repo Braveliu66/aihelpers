@@ -56,7 +56,7 @@ type Article = Version & {
   title: string
   publisher: string | null
   publishedAt: string
-  verifiedAt: string
+  verifiedAt?: string
   activeUntil: string | null
   link: string
   summary: string | null
@@ -604,7 +604,7 @@ function Feed({ host, sub }: Props & { sub: string }) {
                   加入待办
                 </button>
               </div>
-              <p className="live-status">{beijing(item.verifiedAt)} 核实 · 北京时间</p>
+              {item.verifiedAt && <p className="live-status">{beijing(item.verifiedAt)} 核实 · 北京时间</p>}
             </article>
           )}
         </div>

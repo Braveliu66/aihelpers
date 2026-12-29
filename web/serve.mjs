@@ -1,4 +1,4 @@
-// The local site keeps upstream bearer tokens in process memory and never proxies arbitrary hosts.
+// The gateway keeps upstream bearer tokens in process memory and never proxies arbitrary hosts.
 import http from 'node:http'
 import https from 'node:https'
 import { randomBytes, createHash } from 'node:crypto'
@@ -7,19 +7,24 @@ import { resolve, extname } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 const port = Number(process.env.STUDENT_PORT || 18773)
-const host = '127.0.0.1'
-const origin = 'http://' + host + ':' + port
+const hosted = process.env.STUDENT_HOSTED === '1'
+const host = hosted ? '0.0.0.0' : '127.0.0.1'
+const authority = hosted ? 'wenxiaodong.braveniu.top' : host + ':' + port
+const origin = (hosted ? 'https://' : 'http://') + authority
+const upstream = hosted ? '/api/v1' : '/student/api/v1'
 const test = process.env.STUDENT_TEST === '1'
 const profile = process.env.STUDENT_PUBLIC_DIR || resolve(import.meta.dirname, '../.local/student-public')
-const endpoint = readFileSync(resolve(profile, 'endpoint.txt'), 'utf8').trim()
+const endpoint = hosted ? 'appa:18772' : readFileSync(resolve(profile, 'endpoint.txt'), 'utf8').trim()
 if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)*:[1-9]\d{0,4}$/i.test(endpoint)) throw Error('学生入口地址格式不正确')
 const { hostname, port: apiPort } = new URL('https://' + endpoint)
 if (test && hostname !== '127.0.0.1') throw Error('隔离测试仅允许回环地址')
 if (!test && ['localhost', '127.0.0.1'].includes(hostname)) throw Error('正式模式需要学生公网入口')
 const cert = resolve(profile, 'ca.pem')
 const agent = new https.Agent({ ca: readFileSync(cert), keepAlive: true, maxSockets: 12 })
+// Long-lived event streams must not occupy the request pool.
+const streamAgent = new https.Agent({ ca: readFileSync(cert) })
 const sessions = new Map()
-let observeDir = test ? undefined : process.env.STUDENT_OBSERVE_DIR
+let observeDir = hosted || test ? undefined : process.env.STUDENT_OBSERVE_DIR
 const newId = () => randomBytes(32).toString('hex')
 const accountKey = (name) =>
   createHash('sha256')
@@ -82,7 +87,7 @@ function remote(path, method, token, body, tag) {
       {
         hostname,
         port: apiPort || 443,
-        path: '/student/api/v1' + path,
+        path: upstream + path,
         method,
         agent,
         headers,
@@ -194,7 +199,7 @@ async function proxy(req, res) {
   if (route.split('/')[1] === 'live') {
     if (method !== 'GET' || path !== '/live' || !active?.account) return reply(403, {})
     const stream = https.get({
-      hostname, port: apiPort || 443, path: '/student/api/v1/live', agent,
+      hostname, port: apiPort || 443, path: upstream + '/live', agent: streamAgent,
       headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + active.token },
     }, upstream => {
       if (upstream.statusCode !== 200) {
@@ -285,8 +290,9 @@ const server = http.createServer(async (req, res) => {
     'Content-Security-Policy',
     "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; font-src 'self' data:; object-src 'none'"
   )
-  if (req.headers.host !== host + ':' + port || (req.headers.origin && req.headers.origin !== origin))
+  if (req.headers.host !== authority || (req.headers.origin && req.headers.origin !== origin))
     return res.writeHead(403).end()
+  if (hosted && req.headers['x-forwarded-proto'] !== 'https') return res.writeHead(403).end()
   if (!req.url.startsWith('/student/api/v1/'))
     return req.method === 'GET' || req.method === 'HEAD' ? serveAsset(req, res) : res.writeHead(405).end()
   if (req.headers['x-student-web'] !== '1') return res.writeHead(403).end()
