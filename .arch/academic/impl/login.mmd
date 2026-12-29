@@ -1,7 +1,7 @@
 ---
 title: 教务直登与本人验证
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs server/crates/school/src/dispatch.rs server/crates/school/src/entry.rs server/crates/school/src/verification.rs server/crates/school/src/read.js Android/app/src/main/java/cn/youpu/campus/CampusModel.kt Android/app/src/main/java/cn/youpu/campus/SchoolScreens.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt
+%% 核对依据（仓库根目录） infra/linux/https.yaml server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs server/crates/school/src/dispatch.rs server/crates/school/src/entry.rs server/crates/school/src/verification.rs server/crates/school/src/read.js Android/app/src/main/java/cn/youpu/campus/CampusModel.kt Android/app/src/main/java/cn/youpu/campus/SchoolScreens.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | automaticLoginRequiresTheSameSchoolIdentity | 自动登录必须匹配原教务身份
 %% @test server/crates/school/src/dispatch.rs | mobile_takes_school_operation_only_after_local_setup | 手机准备浏览器不占用校方操作
 %% @test server/crates/school/src/browser.rs | mobile_login_uses_chinese_even_with_a_saved_english_profile | 恢复旧配置时也使用中文登录表单
@@ -9,6 +9,7 @@ title: 教务直登与本人验证
 %% @test server/crates/demo/src/mobile.rs | portal_login_survives_background_profile_failure | 门户登录后不等待新教务个人信息
 %% @test server/crates/school/src/entry.rs | portal_app_link_on_mobile_requires_one_visible_tile_and_navigation | 移动版只点击可见且唯一的新教务图标
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | unverifiedIdentityIsNotAScheduleProblem | 未核实本人身份不得兑换
+%% @test server/crates/school/src/entry.rs | only_academic_hosts_can_continue_native_certificate_warning | 仅教务路径内五个精确主机允许原生警告例外
 sequenceDiagram
     actor U as 本人
     participant C as 客户端
@@ -17,6 +18,9 @@ sequenceDiagram
     U->>C: 阅读授权并发起登录
     C->>P: 提交本次登录请求
     P->>P: 按内存分配窗口，取得配置锁并准备本人浏览器
+    opt 日常容器开启教务路径例外
+        P->>P: 仅五个教务主机放行浏览器警告，认证表单仍核对 HTTPS 和目标
+    end
     P->>S: 取得操作名额后访问校方，不借公共采集授权登录应用
     opt 需要本人验证
         S-->>P: 等待验证

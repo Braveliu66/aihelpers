@@ -279,8 +279,97 @@ pub async fn resume(browser: &Browser) -> Result<Page> {
     result
 }
 
+// 教务网这条路径必须忽略 HTTPS 警告，否则无头 Chromium 可能只显示空白错误页。
+// 和日常 API 的 HttpAllowlist 同步。仅允许这五个精确主机，不改变认证表单和回跳校验。
+const ACADEMIC_HOSTS: [&str; 5] = [
+    "www.hitwh.edu.cn",
+    "webvpn.hitwh.edu.cn",
+    IDS,
+    PORTAL,
+    "jwts.hitwh.edu.cn",
+];
+
+fn academic_certificate_page(document: &str, failed: Option<&str>) -> bool {
+    document == "chrome-error://chromewebdata/"
+        && failed.is_some_and(|raw| {
+            Url::parse(raw).is_ok_and(|url| ACADEMIC_HOSTS.iter().any(|host| trusted(&url, host)))
+        })
+}
+
+// 仅对启用了教务路径策略的日常 API 容器生效。先绑定错误页的原生链接，再核对浏览器主帧。
+// 即使随后发生跳转，旧元素也不能点击新页面。禁止日志记录完整失败地址或回跳票据。
+async fn continue_academic_certificate(page: &Page) -> Result<()> {
+    use chromiumoxide::cdp::browser_protocol::page::GetFrameTreeParams;
+    const POLICY: &str = "/etc/chromium/policies/managed/youpu-academic.json";
+    if !cfg!(target_os = "linux")
+        || std::fs::read(POLICY)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_none_or(|policy| policy != serde_json::json!({"HttpAllowlist": ACADEMIC_HOSTS}))
+    {
+        return Err("school_tls_error");
+    }
+    // 官网 goto 可能在 Chromium 绘制证书警告页之前就返回了证书错误。
+    let link = timeout(Duration::from_secs(2), async {
+        let mut ticks = page_checks();
+        loop {
+            ticks.tick().await;
+            if let Ok(link) = page
+                .find_element("body.ssl #proceed-link:not(.hidden)")
+                .await
+            {
+                return link;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "school_tls_error")?;
+    let frame = page
+        .execute(GetFrameTreeParams::default())
+        .await
+        .map_err(|_| "school_tls_error")?
+        .result
+        .frame_tree
+        .frame;
+    if !academic_certificate_page(&frame.url, frame.unreachable_url.as_deref()) {
+        return Err("school_tls_error");
+    }
+    let proceed = r#"function() {
+    if (location.href !== 'chrome-error://chromewebdata/' ||
+        document.documentURI !== location.href || !this.isConnected ||
+        window.loadTimeDataRaw?.overridable !== true || this.dataset.continued) return false;
+    this.dataset.continued = '1';
+    this.click();
+    return true;
+}"#;
+    if !link
+        .call_js_fn(proceed, false)
+        .await
+        .is_ok_and(|r| r.result.value.and_then(|v| v.as_bool()) == Some(true))
+    {
+        return Err("school_tls_error");
+    }
+    println!("SCHOOL_CERTIFICATE_CONTINUE");
+    // 等旧错误文档离开，期间既不再次放行，也不点击统一认证。
+    let mut ticks = page_checks();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            ticks.tick().await;
+            if page
+                .execute(GetFrameTreeParams::default())
+                .await
+                .is_ok_and(|tree| tree.result.frame_tree.frame.loader_id != frame.loader_id)
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "school_tls_error")
+}
+
 // 只提取浏览器错误类别。地址、票据和页面内容不返回给服务端。
-async fn check_interstitial(page: &Page) -> Result<()> {
+async fn check_interstitial(page: &Page) -> Result<bool> {
     const CLASSIFY: &str = r#"(() => {
         const errorPage = location.protocol==='chrome-error:' ||
             document.documentURI.startsWith('chrome-error:') ||
@@ -289,7 +378,7 @@ async fn check_interstitial(page: &Page) -> Result<()> {
         // 不同 Chromium 版本把错误码放在标题、详情或普通文本中。只返回固定分类。
         const code=[...document.querySelectorAll('.error-code,#error-code')].map(e=>e.textContent).join(' ')
             +' '+(document.body?.innerText||'');
-        if (/ERR_(CERT_|SSL_|TLS_)/.test(code)) return 'tls';
+        if (/ERR_(CERT_|SSL_|TLS_)/.test(code) || (location.protocol==='chrome-error:' && document.body?.matches('body.ssl'))) return 'tls';
         if (/ERR_CONNECTION_RESET/.test(code)) return 'reset';
         if (/ERR_CONNECTION_CLOSED/.test(code)) return 'closed';
         if (/ERR_(CONNECTION_TIMED_OUT|TIMED_OUT)/.test(code)) return 'timeout';
@@ -326,7 +415,10 @@ async fn check_interstitial(page: &Page) -> Result<()> {
         }
     }
     match reason.as_deref() {
-        Some("tls") => Err("school_tls_error"),
+        Some("tls") => {
+            continue_academic_certificate(page).await?;
+            Ok(true)
+        }
         Some("https") => Err("school_https_warning"),
         Some("reset") => Err("jwts_connection_reset"),
         Some("closed") => Err("jwts_connection_closed"),
@@ -339,7 +431,7 @@ async fn check_interstitial(page: &Page) -> Result<()> {
             Err("jwts_browser_error")
         }
         Some("browser") => Err("jwts_browser_error"),
-        _ => Ok(()),
+        _ => Ok(false),
     }
 }
 
@@ -359,7 +451,9 @@ const JWTS_LOGIN: &str = r#"(() => {
 async fn student_tab(tab: Page) -> Result<Page> {
     let stage = timeout(Duration::from_secs(15), async {
         loop {
-            check_interstitial(&tab).await?;
+            if check_interstitial(&tab).await? {
+                continue;
+            }
             let Ok(result) = tab.evaluate(JWTS_LOGIN).await else {
                 // 页面切换可能早于点击回执。只观察后续页面，不重复派发。
                 return Result::Ok("JWTS_SSO_UNCONFIRMED");
@@ -383,7 +477,9 @@ async fn student_tab(tab: Page) -> Result<Page> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while tokio::time::Instant::now() < deadline {
         ticks.tick().await;
-        check_interstitial(&tab).await?;
+        if check_interstitial(&tab).await? {
+            continue;
+        }
         let Ok(result) = tab.evaluate(r#"(() => {
         if (location.protocol === 'chrome-error:') return 'JWTS_BROWSER_ERROR';
         if (location.origin === 'https://ids.hit.edu.cn') return 'JWTS_AT_IDS';
@@ -555,7 +651,11 @@ pub async fn observe(page: &Page) -> Result<&'static str> {
         "HTTP_404" => Err("school_http_404"),
         "PROXY_ERROR" => Err("school_proxy_error"),
         "NETWORK_TIMEOUT" => Err("school_network_timeout"),
-        "TLS_ERROR" => Err("school_tls_error"),
+        "WARNING_LOADING" => Err("navigation_pending"),
+        "TLS_ERROR" => {
+            continue_academic_certificate(page).await?;
+            Err("navigation_pending")
+        }
         "DNS_ERROR" => Err("school_dns_error"),
         "BROWSER_ERROR" => Err("school_browser_error"),
         _ => {
@@ -575,7 +675,9 @@ const OBSERVE: &str = r#"(() => {
             const code = document.querySelector('.error-code, #error-code')?.textContent || '';
             if (/ERR_(?:PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/.test(code)) return ['PROXY_ERROR',false,false,false];
             if (/ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)/.test(code)) return ['NETWORK_TIMEOUT',false,false,false];
-            if (/ERR_(?:CERT_|SSL_)/.test(code)) return ['TLS_ERROR',false,false,false];
+            if (/ERR_(?:CERT_|SSL_)/.test(code) || document.body?.matches('body.ssl')) return ['TLS_ERROR',false,false,false];
+            // 新标签刚提交错误文档时，证书页的正文和错误码可能还没绘制。
+            if (!code && performance.now() < 800) return ['WARNING_LOADING',false,false,false];
             if (/ERR_NAME_NOT_RESOLVED/.test(code)) return ['DNS_ERROR',false,false,false];
             return [/\b404\b/.test(code) ? 'HTTP_404' : 'BROWSER_ERROR', false, false, false];
         }
@@ -793,7 +895,14 @@ async fn homepage_vpn(browser: &Browser, address: &str) -> Result<(Page, chromiu
     };
     let link = timeout(Duration::from_secs(20), async {
         tokio::select! {
-            result=navigate => { result.map_err(|_|"home_failed")?; }
+            result=navigate => match result {
+                Ok(_) => {}
+                Err(chromiumoxide::error::CdpError::ChromeMessage(code))
+                    if code.starts_with("net::ERR_CERT_") && address == HOME => {
+                        continue_academic_certificate(&home).await?;
+                    }
+                Err(_) => return Err("home_failed"),
+            },
             _=ready => {}
         }
         if home.url().await.ok().flatten().as_deref() != Some(address) {
@@ -1118,6 +1227,34 @@ mod navigation_tests {
         assert_eq!(vpn_step("WAITING_LOGIN", true), Some(VpnStep::Password));
         assert_eq!(vpn_step("WAITING_MFA", true), Some(VpnStep::Verification));
         assert_eq!(vpn_step("CHECK_ORIGIN", true), None);
+    }
+
+    #[test]
+    fn only_academic_hosts_can_continue_native_certificate_warning() {
+        let error = "chrome-error://chromewebdata/";
+        let target = "https://jwts.hitwh.edu.cn/loginCAS";
+        assert!(academic_certificate_page(error, Some(target)));
+        assert!(!academic_certificate_page(target, Some(target)));
+        assert!(!academic_certificate_page(error, None));
+        let compose = include_str!("../../../../infra/linux/https.yaml");
+        let expected = serde_json::json!({"HttpAllowlist": ACADEMIC_HOSTS});
+        assert!(compose.contains(&format!("content: '{expected}'")));
+        for host in ACADEMIC_HOSTS {
+            assert!(academic_certificate_page(
+                error,
+                Some(&format!("https://{host}/"))
+            ));
+        }
+        for other in [
+            "https://other.hitwh.edu.cn/",
+            "https://ids.hit.edu.cn.invalid/",
+            "http://jwts.hitwh.edu.cn/",
+            "https://jwts.hitwh.edu.cn:8443/",
+            "https://other@jwts.hitwh.edu.cn/",
+            "https://jwts.hitwh.edu.cn.invalid/",
+        ] {
+            assert!(!academic_certificate_page(error, Some(other)));
+        }
     }
 
     #[test]

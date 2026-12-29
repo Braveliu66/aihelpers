@@ -67,6 +67,9 @@ services:
       - walk:/app/.local/school-walk
       - ${DAILY_STATE:-../../.local/daily}/admin/scrape:/app/.local/admin/scrape:ro
     secrets: [database, relay, payload, task]
+    configs:
+      - source: academic_http
+        target: /etc/chromium/policies/${YOUPU_JWTS_POLICY:-disabled}/youpu-academic.json
     networks:
       edge: {}
       data: {aliases: [api]}
@@ -152,6 +155,10 @@ volumes:
   rooms: {external: true, name: "${DATA_PREFIX:-youpu-daily}-rooms"}
   collector-keys: {name: "${DATA_PREFIX:-youpu-daily}-collector-keys"}
   walk: {external: true, name: "${DATA_PREFIX:-youpu-daily}-walk"}
+configs:
+  academic_http:
+    # 教务网路径必须忽略 HTTPS 升级警告，仅限下列入口。不可全局禁用其他站点的 HTTPS 保护。
+    content: '{"HttpAllowlist":["www.hitwh.edu.cn","webvpn.hitwh.edu.cn","ids.hit.edu.cn","i.hitwh.edu.cn","jwts.hitwh.edu.cn"]}'
 secrets:
   database: {file: "${DAILY_STATE:-../../.local/daily}/database"}
   relay: {file: "${DAILY_STATE:-../../.local/daily}/relay"}
