@@ -38,13 +38,12 @@ fun SchoolChallenge(model: CampusModel) {
     val title = when (model.stage) {
         "queued" -> "教务排队中 · 第 ${model.queuePosition} 位"
         "login" -> loginProgress(model.loginStep)
-        "portal" -> "已进入门户，正在核对教务身份"
+        "portal", "schedule_failed", "ready" -> "学校门户已登录，正在进入问小懂"
         "choose" -> "选择验证方式"
         "selected" -> "核对用户名"
         "code" -> "填写验证码"
         "failed" -> "登录未完成"
-        "opening" -> "正在进入新教务系统"
-        "ready" -> "正在读取个人课表"
+        "opening" -> "正在进入学校门户"
         else -> "正在验证教务身份"
     }
     Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -269,4 +268,5 @@ internal fun SyncStatus(model: CampusModel) {
         }
     }
     model.collectionNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (model.weeks.isNotEmpty()) model.scheduleMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }

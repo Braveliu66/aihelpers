@@ -46,7 +46,7 @@ fun CampusTabs(model: CampusModel, guest: Boolean, leaveGuest: () -> Unit) {
     val owner = if (guest || model.preview) GUEST else model.reader ?: GUEST
     val appearance = remember(owner,model.preview) { AccountAppearanceStore(model.getApplication(),owner) }
     LaunchedEffect(appearance) { appearance.load() }
-    CompositionLocalProvider(LocalAccountAppearance provides appearance.profile) {
+    CompositionLocalProvider(LocalAccountAppearance provides appearance.profile, LocalPublisher provides appearance) {
         CampusContent(model,guest,owner,appearance,leaveGuest)
     }
 }
@@ -144,9 +144,9 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
     val week = model.weeks.find { it.number == model.currentWeek }
     val status = when {
         !academic -> "登录教务账号查看课表"
-        model.busy -> "正在核对本学期课表…"
+        model.busy && model.scheduleMessage == null -> model.collecting?.let { "正在同步$it…" } ?: "正在核对本学期课表…"
         model.error != null -> model.error.orEmpty()
-        else -> "课表尚未加载"
+        else -> model.scheduleMessage ?: "课表尚未加载"
     }
     fun openSchedule() {
         if (guest && BuildConfig.STUDENT_API) return leaveGuest()
@@ -326,7 +326,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             return@Box
         }
         if (site == "friendship") {
-            key(owner) { FriendshipScreen(friend, model, journal) { site = "" } }
+            key(owner) { FriendshipScreen(friend, journal) { site = "" } }
             return@Box
         }
         if (site == "review") {
@@ -420,7 +420,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                             site = "advice"
                         }
                         1 -> CampusTools(homePrefs, homeKey, week, toolQuery, { toolQuery = it }, ::openFunction)
-                        else -> MyPage(model, guest, appearance, ::openSchedule, { friend?.revokeAccess() }) {
+                        else -> MyPage(model, guest, appearance, ::openSchedule) {
                             openFunction(if (it == "消息通知") "通知设置" else it)
                         }
                     }
@@ -454,7 +454,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                     "本校学生专享" -> Text("仅限本校学生查看，请先关联教务身份。可使用哈工大（威海）教务账号或已绑定的问小懂账号登录。")
                     "课程表" -> {
                         Text(status)
-                        if (academic && !model.busy) TextButton({ dialog = ""; model.advance() }) { Text("重试加载课表") }
+                        if (academic && !model.busy) TextButton({ dialog = ""; model.refreshSchedule() }) { Text("同步课表") }
                     }
                     "退出登录", "返回登录" -> Text(if (academic) "退出会清除登录凭据。课表等教务资料将加密保留，仅同一教务账号重新登录后可查看。"
                         else "确定返回登录页吗？")
@@ -513,7 +513,7 @@ private fun CampusTitle(tab: Int, scroll: ScrollState, week: Week?, owner: Strin
 
 @Composable
 private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppearanceStore,
-                   schedule: () -> Unit, revoked: () -> Unit, show: (String) -> Unit) {
+                   schedule: () -> Unit, show: (String) -> Unit) {
     val account = model.account
     val academic = !guest && !model.preview && model.academic
     val c = MaterialTheme.colorScheme
@@ -521,21 +521,41 @@ private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppear
     val profile = appearance.profile
     val scope = rememberCoroutineScope()
     var editing by remember(appearance) { mutableStateOf(false) }
+    val temporary = guest || model.preview
+    val remote = appearance.remote
+    LaunchedEffect(appearance,appearance.ready) { if (appearance.ready) appearance.refresh() }
     if (editing) key(appearance) {
-        AccountAppearanceEditor(profile,fallback,guest || model.preview,{ editing = false },appearance::save)
+        AccountAppearanceEditor(remote?.editor ?: profile,if (temporary) fallback else "校园同学",temporary,
+            { editing = false },appearance::save)
     }
     Row(Modifier.fillMaxWidth().background(c.surface, round).mintPress()
         .clickable(enabled = appearance.ready || appearance.failed,onClickLabel = "编辑头像和昵称") {
-            if (appearance.failed) scope.launch { appearance.load() } else editing = true
+            when {
+                appearance.failed -> scope.launch { appearance.load() }
+                temporary -> editing = true
+                appearance.offline || remote == null -> scope.launch {
+                    appearance.refresh()
+                    editing = !appearance.offline && appearance.remote != null
+                }
+                else -> editing = true
+            }
         }.padding(18.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         AccountAvatar(profile,fallback,58)
         Column(Modifier.weight(1f)) {
             Text(profile.nickname.ifBlank { fallback }, fontSize = 19.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (model.preview) "$school · 仅公开信息" else if (academic) school else if (guest) "尚未登录" else "问小懂账号",
+            Text(if (model.preview) "$school · 仅公开信息" else if (model.authenticated) "$school · 教务已认证" else if (guest) "尚未登录" else "问小懂账号",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (appearance.failed) Text("资料读取失败，点击重试",color = c.error,fontSize = 13.sp)
+            val status = when {
+                appearance.failed -> "资料读取失败，点击重试"
+                appearance.offline -> "公开资料未同步，点击重试"
+                remote?.status == "pending" -> "审核中，暂时展示上次通过的资料"
+                remote?.status == "rejected" -> "已退回 · " + remote.reason.ifBlank { "请修改后重提" }
+                remote != null && remote.version == null && profile != AccountAppearance() -> "本机资料尚未公开，点此确认同步"
+                else -> ""
+            }
+            if (status.isNotEmpty()) Text(status,color = c.primary,fontSize = 13.sp)
         }
         Text(if (appearance.failed) "重试" else "编辑",color = c.primary,fontSize = 14.sp)
     }
@@ -572,7 +592,6 @@ private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppear
         Text(model.lastCheck?.let { "上次验证　$it" } ?: "尚未核实账号信息")
         OutlinedButton(model::refresh, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("刷新账号信息") }
     }
-    if (account != null && !guest && !model.preview) VerifyFriendIdentity(model,revoked)
     if (academic) OutlinedButton(schedule, Modifier.fillMaxWidth()) { Text("查看课表") }
     val exit = if (guest) "返回登录" else "退出登录"
     TextButton({ show(exit) }, enabled = academic || !model.busy, modifier = Modifier.fillMaxWidth()) {

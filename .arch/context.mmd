@@ -7,7 +7,7 @@ title: 问小懂 · 谁可以访问哪些系统
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TB
-    Android["Android 正式包"] --> Edge["Cloudflare · 公网 HTTPS"]
+    Android["Android 学生端与审核端"] --> Edge["Cloudflare · 公网 HTTPS"]
     Edge --> Tunnel["cloudflared · edge 网络"]
     Tunnel -->|HTTPS 校验证书| API
     Lab["独立测试包"] --> Personal["本机入口 · 配对演练"]

@@ -8,14 +8,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
-import java.time.Instant
-import java.time.ZoneId
 import java.util.Base64
 import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -24,16 +27,39 @@ import kotlin.coroutines.CoroutineContext
 internal const val CACHE_MB = 500
 internal const val CACHE_BYTES = CACHE_MB * 1024L * 1024L
 private const val DAY = 86_400_000L
-private val china = ZoneId.of("Asia/Shanghai")
-internal fun expiresAt(path: String, created: Long): Long {
-    val route = path.substringBefore('?')
-    return when {
-        route == "campus/job-options" -> Instant.ofEpochMilli(created).atZone(china)
-            .plusMonths(1).toInstant().toEpochMilli()
-        route.startsWith("campus/articles/") -> created + 3 * DAY
-        route == "campus/sources" -> created + 5_000L
-        route == "school/rooms" || route.startsWith("ai-daily/") -> created + DAY
-        else -> created + 7 * DAY
+internal fun expiresAt(path: String, created: Long): Long = created + when (path.substringBefore('?')) {
+    "campus/sources" -> 5_000L
+    "school/rooms", "ai-daily/latest", "ai-daily/subscription", "ai-daily/favorites" -> DAY
+    else -> 7 * DAY
+}
+
+private fun renews(path: String, image: Boolean) = image ||
+    path.substringBefore('?') in setOf("shares","experiences","market/items","campus/articles","campus/job-options") ||
+    path.startsWith("campus/articles/") || path.startsWith("shares/")
+
+// A caller owns only its wait. The last departing waiter cancels an unfinished fetch.
+internal class InFlightReads {
+    private class Flight(val work: Deferred<ContentPage>, var waiters: Int = 0)
+    private val active = mutableMapOf<String, Flight>()
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    suspend fun get(key: String, fetch: suspend () -> ContentPage): ContentPage {
+        val flight = synchronized(active) {
+            val current = active[key]?.takeUnless { it.work.isCompleted }
+                ?: Flight(scope.async(start = CoroutineStart.LAZY) { fetch() }).also { active[key] = it }
+            current.waiters++
+            current
+        }
+        try {
+            return flight.work.await()
+        } finally {
+            synchronized(active) {
+                if (--flight.waiters == 0) {
+                    active.remove(key, flight)
+                    flight.work.cancel()
+                }
+            }
+        }
     }
 }
 
@@ -42,6 +68,8 @@ internal fun memoryOnly(path: String) = path.startsWith("teams?") || path.starts
 
 internal data class ContentPage(val tag: String, val body: String, val created: Long = System.currentTimeMillis()) {
     fun valid(path: String, now: Long) = now >= created && now < expiresAt(path, created)
+    fun use(path: String, now: Long, visible: Boolean, image: Boolean = false): ContentPage =
+        if (visible && renews(path, image) && valid(path, now)) copy(created = now) else this
     fun encode() = "$created\n$tag\n$body".toByteArray()
 
     // Store original JPEG bytes, without Base64 overhead or re-encoding.
@@ -76,7 +104,7 @@ internal fun contentModule(path: String): String? {
     val route = path.substringBefore('?')
     return when {
         route == "market/items" || route == "market/inbox" -> "market"
-        path.startsWith("teams?kind=") -> "teams"
+        path.startsWith("teams?kind=") || path.startsWith("teams?view=home") -> "teams"
         route == "shares" || route.matches(Regex("shares/[^/]+")) -> "shares"
         route == "experiences" || route == "experiences/me" -> "experiences"
         // 活动范围与身份须由活动接口逐次核对，仅使用其条件版本，不走资讯的离线预览。
@@ -174,14 +202,19 @@ internal class SessionPages {
     var campusSession by mutableStateOf(UUID.randomUUID().toString())
         private set
 
+    private var sessionId = 0L
+    private val versions = mutableMapOf<String, Long>()
+    @Synchronized fun version(module: String) = versions[module] ?: sessionId
+
     @Synchronized fun reset() {
-        epoch++
+        sessionId = ++epoch
+        versions.clear()
         campusSession = UUID.randomUUID().toString()
         visits.clear()
     }
 
     @Synchronized fun changed(module: String) {
-        epoch++
+        versions[module] = ++epoch
         if (module == "campus") campusSession = UUID.randomUUID().toString()
         visits.values.filter { it.module == module }.forEach { it.page = null }
     }
@@ -192,8 +225,14 @@ internal class SessionPages {
                 "shares","experiences","experiences/me","ai-daily/latest","ai-daily/favorites") &&
             !route.matches(Regex("(campus/articles|shares)/[^/]+"))) return null
         val visit = visits.getOrPut(key) { Visit(route.substringBefore('/')) }
-        return page?.takeIf { visit.page?.get() === it && it.valid(path, now) }?.body
+        return page?.takeIf {
+            // 过北京零点时可能有文章离开滚动窗口，先复核再展示。
+            visit.page?.get() === it && it.valid(path, now) && (!route.startsWith("campus/") ||
+                (it.created + 28_800_000L) / DAY == (now + 28_800_000L) / DAY)
+        }?.body
     }
+
+    @Synchronized fun visited(key: String) = visits.containsKey(key)
 
     @Synchronized fun checked(key: String, expected: Long, page: ContentPage) {
         if (epoch == expected) visits[key]?.page = java.lang.ref.WeakReference(page)
@@ -221,7 +260,7 @@ internal object ContentCache {
     }
 
     private val disk = Mutex()
-    private val requests = Array(64) { Mutex() }
+    private val requests = InFlightReads()
     private val pages = object : LruCache<String, ContentPage>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ContentPage) = value.body.length * 2 + 128
     }
@@ -273,62 +312,64 @@ internal object ContentCache {
         val key = file.path
         val epoch = generation
         val visit = session.epoch
+        val module = path.substringBefore('?').substringBefore('/')
+        val version = session.version(module)
         val encrypted = EncryptedFile(app, "content-" + readOwner("content", owner), file)
-        requests[key.hashCode() and 63].withLock {
+        val visible = image || session.visited(key)
+        val result = requests.get("$epoch:$version:$key") {
             val cached = disk.withLock {
                 optional {
                     val page = pages.get(key) ?: if (volatile) null else encrypted.read()?.let {
-                        if (image) ContentPage.fromJpeg(it) else ContentPage.decode(it)
+                        val stored = if (image) ContentPage.fromJpeg(it) else ContentPage.decode(it)
+                        if (renews(path, image)) stored.copy(created = maxOf(stored.created, file.lastModified()))
+                        else stored
                     }
-                    when {
-                        page == null -> null
-                        !page.valid(path, System.currentTimeMillis()) -> {
-                            pages.remove(key)
-                            if (!volatile) file.delete()
-                            null
-                        }
-                        else -> {
-                            if (!volatile) file.setLastModified(System.currentTimeMillis())
-                            if (!image) pages.put(key, page)
-                            page
-                        }
-                    }
+                    if (page != null && !page.valid(path, System.currentTimeMillis())) {
+                        pages.remove(key)
+                        if (!volatile) file.delete()
+                        null
+                    } else page
                 }
             }
-            val picture = coroutineContext[ImageRead]?.takeIf { image && it.path == path }
-            if (image && cached != null) {
-                picture?.created = cached.created
-                return@withLock JSONObject(cached.body)
-            }
             var tag: String? = null
-            val created = System.currentTimeMillis()
-            val body = fetch(cached?.takeIf { it.tag.isNotEmpty() }) { tag = it }
-            val result = JSONObject(body)
-            picture?.created = created
+            val body = if (image && cached != null) cached.body
+                else fetch(cached?.takeIf { it.tag.isNotEmpty() }) { tag = it }
+            val hit = cached != null && tag == null && body == cached.body
+            val now = System.currentTimeMillis()
+            if (!hit) JSONObject(body) // reject malformed responses before persistence
+            val page = if (hit) {
+                cached.use(path, now, visible, image)
+            } else ContentPage(tag.orEmpty(), body, now)
             disk.withLock {
-                if (epoch == generation) optional {
-                    val page = if (tag == null && cached != null && cached.body == body) cached
-                        else ContentPage(tag.orEmpty(), body, created)
+                if (epoch == generation && version == session.version(module)) optional {
                     if (!image) {
                         pages.put(key, page)
                         session.checked(key, visit, page)
                     }
-                    if (!volatile && (image || tag != null)) {
+                    if (!volatile && hit && visible && renews(path, image)) file.setLastModified(now)
+                    if (!volatile && !hit && (image || tag != null)) {
                         file.parentFile?.mkdirs()
                         encrypted.write(if (image) page.jpeg() else page.encode())
                         files.trim()
                     }
                 }
             }
-            result
+            page
         }
+        if (epoch != generation || version != session.version(module))
+            throw CancellationException("内容或会话已变化")
+        if (image) coroutineContext[ImageRead]?.takeIf { it.path == path }?.created = result.created
+        JSONObject(result.body)
     }
 
     suspend fun bitmap(owner: String, service: String, path: String, thumb: Boolean, decode: suspend () -> Bitmap): Bitmap {
         val key = "$service:$owner:$path:$thumb"
         val epoch = generation
         val now = System.currentTimeMillis()
-        pictures.get(key)?.takeIf { now >= it.created && now < expiresAt(path, it.created) }?.let { return it.value }
+        pictures.get(key)?.takeIf { now >= it.created && now < expiresAt(path, it.created) }?.let {
+            pictures.put(key, Picture(it.value, now))
+            return it.value
+        }
         val read = ImageRead(path)
         val bitmap = withContext(read) { decode() }
         read.created?.let { created ->

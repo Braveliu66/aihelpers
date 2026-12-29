@@ -8,71 +8,271 @@ pub const PROFILE_ROOT: &str = ".local/school-rooms";
 
 #[tokio::test]
 #[ignore = "requires isolated aihelper_test"]
-async fn public_collector_stale_generation_cannot_publish() {
-    let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+async fn interrupted_room_run_cannot_replace_snapshot() {
+    let db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();
     assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
     crate::sync::init(&db).await.unwrap();
-    let profile:String=sqlx::query_scalar("INSERT INTO management.public_collector(alias,state,revision) VALUES('room-revoked','enabled',3) RETURNING profile::text").fetch_one(&db).await.unwrap();
-    let stale = (profile.parse().unwrap(), 1);
-    let sample = json!({"week":1,"building":"A"});
+    // 其他采集测试会改校历。让今天处于第 15 周，避免仅因过期日期而拒绝旧任务。
+    sqlx::raw_sql(
+        "SELECT pg_advisory_lock(42001);
+        CREATE TEMP TABLE school_room_run (LIKE public.school_room_run INCLUDING ALL);
+        CREATE TEMP TABLE old_calendar AS SELECT * FROM campus.feed_term;
+        UPDATE campus.feed_term SET starts=(now() AT TIME ZONE 'Asia/Shanghai')::date-98,
+        ends=(now() AT TIME ZONE 'Asia/Shanghai')::date+34 WHERE school='hitwh';",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let day: String = sqlx::query_scalar("SELECT (starts+98)::text FROM campus.feed_term WHERE school='hitwh'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let day = day.as_str();
+    let (date, week, last, version) = crate::sync::claim_room_day(&db, Some(day), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((week, last), (15, 19));
+    drop(DailyRun {
+        db: db.clone(),
+        date,
+        version: version.clone(),
+        week,
+        last,
+        active: true,
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let ended: bool = sqlx::query_scalar(
+                "SELECT state='interrupted' FROM school_room_run WHERE school='hitwh' AND run_date=$1::text::date")
+                .bind(day).fetch_one(&db).await.unwrap();
+            if ended {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    assert!(!crate::sync::claim_rooms(&db, day).await.unwrap());
+    sqlx::query("UPDATE campus.feed_term t SET starts=c.starts,ends=c.ends FROM old_calendar c WHERE c.school=t.school")
+        .execute(&db).await.unwrap();
+    let sample = json!({"week":15,"building":"A"});
     assert_eq!(
-        publish_checked(&db, "T", &[sample], Some(stale)).await,
-        Err("permission_changed")
+        publish_checked(&db, "T", &[sample], Some((day, &version))).await,
+        Err("room_run_expired")
     );
-    sqlx::query("DELETE FROM management.public_collector WHERE alias='room-revoked'")
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn manual_rooms_reuse_public_data_and_only_one_user_retries() {
+    let db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    crate::sync::init(&db).await.unwrap();
+    // 在隔离库中遮住原日表，归还校历和原快照。预约和发布使用独立事务。
+    sqlx::raw_sql(
+        "SELECT pg_advisory_lock(42001);
+        CREATE TEMP TABLE school_room_run (LIKE public.school_room_run INCLUDING ALL);
+        CREATE TEMP TABLE old_calendar AS SELECT * FROM campus.feed_term;
+        CREATE TEMP TABLE old_rooms AS SELECT * FROM campus.room_weeks;
+        DELETE FROM campus.room_weeks;
+        UPDATE campus.feed_term SET starts='1999-01-01',ends='1999-01-31' WHERE school='hitwh';",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(matches!(claim_manual(&db).await, Err("outside_term")));
+    sqlx::raw_sql(
+        "UPDATE campus.feed_term SET starts=(now() AT TIME ZONE 'Asia/Shanghai')::date-7,
+        ends=(now() AT TIME ZONE 'Asia/Shanghai')::date+7 WHERE school='hitwh';
+        INSERT INTO campus.room_weeks(school,campus,term,week,building,rooms,checked_at)
+        VALUES ('hitwh','威海','old',1,'A','[{}]',now()-interval '90 days'),
+               ('hitwh','威海','new',2,'A','[]',now());",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let mut first = claim_daily(&db).await.unwrap().unwrap();
+    assert!(matches!(claim_manual(&db).await, Ok(Manual::Waiting)));
+    failed(&db, &first.date, &first.version, "room_timeout")
+        .await
+        .unwrap();
+    first.active = false;
+    assert_eq!(wait_manual(&db).await, Err("rooms_unavailable"));
+    assert!(claim_daily(&db).await.unwrap().is_none());
+    let (a, b) = tokio::join!(claim_manual(&db), claim_manual(&db));
+    let mut retry = match (a.unwrap(), b.unwrap()) {
+        (Manual::Start(run), Manual::Waiting) | (Manual::Waiting, Manual::Start(run)) => run,
+        _ => panic!("only one foreground request may retry"),
+    };
+    sqlx::query("UPDATE school_room_run SET started_at=now()-interval '31 minutes'")
         .execute(&db)
         .await
         .unwrap();
+    let Manual::Start(mut current) = claim_manual(&db).await.unwrap() else {
+        panic!("stale")
+    };
+    failed(&db, &retry.date, &retry.version, "interrupted")
+        .await
+        .unwrap();
+    retry.active = false;
+    let sample = [json!({"week":2,"building":"B","room":"101"})];
+    assert_eq!(
+        publish_checked(&db, "new", &sample, Some((&retry.date, &retry.version))).await,
+        Err("room_run_expired")
+    );
+    assert!(matches!(claim_manual(&db).await, Ok(Manual::Waiting)));
+    publish_checked(&db, "new", &sample, Some((&current.date, &current.version)))
+        .await
+        .unwrap();
+    current.active = false;
+    wait_manual(&db).await.unwrap();
+    assert!(matches!(claim_manual(&db).await, Ok(Manual::Ready)));
+    sqlx::raw_sql("DELETE FROM campus.room_weeks;
+        INSERT INTO campus.room_weeks SELECT * FROM old_rooms;
+        UPDATE campus.feed_term t SET starts=c.starts,ends=c.ends FROM old_calendar c WHERE c.school=t.school;")
+        .execute(&db).await.unwrap();
 }
 
-// 只信任独立配置首次核实的主体。拒绝已有个人采集身份，不写学生档案。
-pub async fn verify_profile(
-    db: &PgPool,
-    id: uuid::Uuid,
-    student: &str,
-    register: bool,
-) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    let personal: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM school_identity WHERE school='hitwh' AND student=$1)",
+// 在进入新教务时领取，先让本人任务使用同一标签。公共记录不关联登录身份。
+pub(crate) struct DailyRun {
+    db: PgPool,
+    date: String,
+    version: String,
+    week: i32,
+    last: i32,
+    active: bool,
+}
+
+async fn claim(db: &PgPool, retry: Option<&str>) -> Result<Option<DailyRun>> {
+    Ok(crate::sync::claim_room_day(db, None, retry)
+        .await?
+        .map(|(date, week, last, version)| DailyRun {
+            db: db.clone(),
+            date,
+            version,
+            week,
+            last,
+            active: true,
+        }))
+}
+
+pub(crate) async fn claim_daily(db: &PgPool) -> Result<Option<DailyRun>> {
+    claim(db, None).await
+}
+
+pub(crate) enum Manual {
+    Ready,
+    Waiting,
+    Start(DailyRun),
+}
+
+// 按整个校区判定，不受当前楼宇和日期筛选影响。旧学期快照和空数组不阻止补采。
+async fn status(db: &PgPool) -> Result<(bool, bool, bool, Option<String>)> {
+    sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM campus.room_weeks w
+           WHERE w.school='hitwh' AND w.campus='威海' AND jsonb_typeof(w.rooms)='array'
+           AND w.rooms<>'[]'::jsonb AND (w.checked_at AT TIME ZONE 'Asia/Shanghai')::date BETWEEN t.starts AND t.ends),
+         coalesce(today BETWEEN t.starts AND t.ends,false),
+         coalesce(r.state='running' AND r.started_at>now()-interval '30 minutes',false),
+         r.run_token::text
+         FROM (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date today) d
+         LEFT JOIN campus.feed_term t ON t.school='hitwh'
+         LEFT JOIN school_room_run r ON r.school='hitwh' AND r.run_date=d.today",
     )
-    .bind(student)
     .fetch_one(db)
     .await
-    .map_err(|_| "room_identity")?;
-    if personal {
-        return Err("personal_profile_forbidden");
+    .map_err(|_| "rooms_schedule")
+}
+
+pub(crate) async fn claim_manual(db: &PgPool) -> Result<Manual> {
+    let (ready, in_term, running, version) = status(db).await?;
+    if ready {
+        return Ok(Manual::Ready);
     }
-    let file = std::path::Path::new(PROFILE_ROOT)
-        .join(id.to_string())
-        .join("room-owner");
-    let digest = Sha256::new()
-        .chain_update(id.as_bytes())
-        .chain_update(student)
-        .finalize();
-    if register && !file.exists() {
-        std::fs::write(file, digest).map_err(|_| "room_identity")
-    } else if std::fs::read(file).map_err(|_| "room_identity")? == digest[..] {
-        Ok(())
-    } else {
-        Err("identity_mismatch")
+    if !in_term {
+        return Err("outside_term");
+    }
+    if running {
+        return Ok(Manual::Waiting);
+    }
+    Ok(claim(db, version.as_deref())
+        .await?
+        .map_or(Manual::Waiting, Manual::Start))
+}
+
+pub(crate) async fn wait_manual(db: &PgPool) -> Result<()> {
+    use tokio::time::{Duration, sleep, timeout};
+    // 另一用户已在采集，轮询间释放连接。本次等待绝不重领或启动浏览器。
+    timeout(Duration::from_secs(120), async {
+        loop {
+            let (ready, _, running, _) = status(db).await?;
+            if ready {
+                return Ok(());
+            }
+            if !running {
+                return Err("rooms_unavailable");
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .unwrap_or(Err("rooms_busy"))
+}
+
+async fn failed(db: &PgPool, date: &str, version: &str, reason: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE school_room_run SET state=$2,run_token=uuidv7() WHERE school='hitwh' AND run_date=$1::text::date
+        AND state='running' AND run_token::text=$3",
+    )
+    .bind(date)
+    .bind(reason)
+    .bind(version)
+    .execute(db)
+    .await
+    .map_err(|_| "room_save")?;
+    Ok(())
+}
+
+impl Drop for DailyRun {
+    fn drop(&mut self) {
+        // 超时、用户退出或浏览器提前关闭时不重复爬取，也不留下正在运行的假象。
+        if self.active
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let db = self.db.clone();
+            let date = self.date.clone();
+            let version = self.version.clone();
+            runtime.spawn(async move {
+                if failed(&db, &date, &version, "interrupted").await.is_err() {
+                    eprintln!("ROOMS status_write_failed");
+                }
+            });
+        }
+    }
+}
+
+impl DailyRun {
+    pub(crate) async fn collect(mut self, page: &Page) -> Result<()> {
+        let result = collect(&self, page).await;
+        if let Err(reason) = result {
+            failed(&self.db, &self.date, &self.version, reason).await?;
+        }
+        self.active = false;
+        result
     }
 }
 
 // 每个教学周一次完整筛选，日内只发布整批。列表不含采集账号身份。
-pub(crate) async fn collect(db: &PgPool, page: &Page, permit: (uuid::Uuid, i64)) -> Result<()> {
-    // 按校区维护的学期起止日算周次，不打开专用账号的个人课表。
-    let (week, last): (i32, i32) = sqlx::query_as(
-        "SELECT (today-starts)/7+1,(ends-starts)/7+1
-        FROM campus.feed_term,(SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date today) d
-        WHERE school='hitwh' AND today BETWEEN starts AND ends",
-    )
-    .fetch_optional(db)
-    .await
-    .map_err(|_| "room_calendar")?
-    .ok_or("outside_term")?;
+async fn collect(run: &DailyRun, page: &Page) -> Result<()> {
+    let (week, last) = (run.week, run.last);
     open(page, "空教室查询").await?;
     let current = call(page, "weekOptions", Value::Null, &[]).await?;
     let term = selected(&current, "pageXnxq")?;
@@ -96,6 +296,7 @@ pub(crate) async fn collect(db: &PgPool, page: &Page, permit: (uuid::Uuid, i64))
         let label = format!("{w}周");
         let mut names = BTreeMap::new();
         for building in buildings.iter().skip(1).filter(|b| **b != "线上网络授课") {
+            crate::dispatch::checkpoint(4).await?;
             let filters = json!({"pageXnxq":term,"pageZc1":label,"pageZc2":label,"pageXiaoqu":"威海校区","pageLhdm":building,"pageCddm":"-全部-"});
             gap.before_request().await;
             call(page, "filter", filters.clone(), &[]).await?;
@@ -201,7 +402,7 @@ pub(crate) async fn collect(db: &PgPool, page: &Page, permit: (uuid::Uuid, i64))
     if batch.is_empty() {
         return Err("empty_rooms");
     }
-    publish_checked(db, term, &batch, Some(permit)).await?;
+    publish_checked(&run.db, term, &batch, Some((&run.date, &run.version))).await?;
     println!(
         "ROOMS weeks={} room_weeks={} requests={requests}",
         last - week + 1,
@@ -219,25 +420,26 @@ async fn publish_checked(
     db: &PgPool,
     term: &str,
     batch: &[Value],
-    permit: Option<(uuid::Uuid, i64)>,
+    claim: Option<(&str, &str)>,
 ) -> Result<()> {
     if batch.is_empty() {
         return Err("empty_rooms");
     }
     let mut tx = db.begin().await.map_err(|_| "room_save")?;
-    if let Some((profile, revision)) = permit {
-        // 与停用、移除互斥。停用后重新启用也不能写入旧任务结果。
+    if let Some((date, version)) = claim {
+        // 同一事务内提交日状态和整批教室，昨日未完成的任务不能覆盖今天的数据。
         let updated = sqlx::query(
-            "UPDATE management.public_collector SET checked_at=now(),last_error=NULL
-          WHERE profile=$1::uuid AND revision=$2 AND state='enabled'",
+            "UPDATE school_room_run SET state='done',run_token=uuidv7()
+             WHERE school='hitwh' AND run_date=$1::text::date AND state='running'
+             AND run_date=(now() AT TIME ZONE 'Asia/Shanghai')::date AND run_token::text=$2",
         )
-        .bind(profile.to_string())
-        .bind(revision)
+        .bind(date)
+        .bind(version)
         .execute(&mut *tx)
         .await
         .map_err(|_| "room_save")?;
         if updated.rows_affected() != 1 {
-            return Err("permission_changed");
+            return Err("room_run_expired");
         }
     }
     sqlx::query("DELETE FROM campus.room_weeks WHERE school='hitwh' AND campus='威海'")
@@ -267,7 +469,11 @@ pub async fn read_json(
     let raw: String = sqlx::query_scalar(
         "WITH allowed AS NOT MATERIALIZED (
           SELECT b.* FROM campus.room_weeks b JOIN school_identity i ON b.school=i.school
+          LEFT JOIN campus.feed_term t ON t.school=b.school
+            AND (now() AT TIME ZONE 'Asia/Shanghai')::date BETWEEN t.starts AND t.ends
           WHERE i.id=$1 AND i.active AND b.campus='威海'
+            AND jsonb_typeof(b.rooms)='array' AND b.rooms<>'[]'::jsonb
+            AND (t.starts IS NULL OR (b.checked_at AT TIME ZONE 'Asia/Shanghai')::date BETWEEN t.starts AND t.ends)
        ), meta AS (
           SELECT school,term,min(week) first_week,max(week) last_week,max(checked_at) checked_at
           FROM allowed GROUP BY school,term

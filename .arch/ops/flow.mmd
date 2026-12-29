@@ -8,6 +8,11 @@ flowchart TD
     Start["登录 Windows，启动 Docker Desktop"] --> Core["恢复未手动停止的五个常驻容器"]
     Core --> API["学生业务服务与授权采集任务"]
     Manual["按需启动管理后台和监控"] --> Admin["本机管理服务"]
+    Admin --> Keys["受限持久卷，旧采集配置仅供清理"]
+    API --> Keys
+    API --> Schedule["Rust 按北京时间调度，旧 Windows 任务退出"]
+    API -->|学期内每日首个学生端会话| Rooms["个人同步后整批更新教室快照"]
+    Schedule -->|逐栏启用| Feed["08:00 八栏日更，漏跑补采"]
     Admin -->|Compose 管理网络| Metrics
     Admin -->|仅旧环境| Agent["Windows 采样进程与日志轮换"]
     API -->|私有网络| Metrics["业务与资源指标"]

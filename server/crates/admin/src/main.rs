@@ -2,6 +2,7 @@ mod auth;
 mod data;
 mod grafana;
 mod monitor;
+mod review;
 mod runtime;
 use axum::{
     Json, Router,
@@ -64,6 +65,7 @@ async fn read(
     let user = s.auth.lock().await.current(&headers)?;
     let result = match path.as_str() {
         "auth/session" => json!({"username":user}),
+        "review-devices" => auth::devices(&s.db, &user).await?,
         "resources" => {
             if q.live {
                 *s.last_view.write().await = Some(Instant::now());
@@ -98,6 +100,9 @@ async fn write(
         return auth::handle(&s, &headers, &path, v).await;
     }
     let actor = s.auth.lock().await.current(&headers)?;
+    if path == "review-devices/revoke" {
+        return auth::revoke_device(&s.db, &actor, &v).await;
+    }
     let outcome = data::change(&s.db, &actor, &path, &v).await;
     if outcome.is_err() {
         data::audit(&s.db, &actor, &path, "", "操作未执行", false).await?;

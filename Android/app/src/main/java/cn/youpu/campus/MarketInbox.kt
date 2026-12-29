@@ -7,7 +7,6 @@ import cn.youpu.campus.R.drawable as Art
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -89,10 +88,7 @@ private fun ContactRow(pages: MarketPages, thread: MarketThread) {
     val preview = pages.market.messages[thread.id]?.lastOrNull()
     Row(Modifier.fillMaxWidth().mintPress().clickable { pages.go("chat/" + thread.id) }.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
-        Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-            contentAlignment = Alignment.Center) {
-            Text(thread.peer.name.take(1), fontWeight = FontWeight.Bold)
-        }
+        PublisherAvatar(thread.peer.byline,40)
         Column(Modifier.weight(1f)) {
             Text(thread.peer.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(thread.peer.identity, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)

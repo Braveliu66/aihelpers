@@ -1,18 +1,24 @@
 ---
 title: 闲置集市 · 商品与聊天的生命周期
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/market/listings.rs server/crates/demo/src/market/chat.rs server/crates/demo/src/market/inbox.sql Android/app/src/main/java/cn/youpu/campus/MarketClient.kt web/src/TradeMessages.tsx harmony/entry/src/main/ets/MarketInbox.ets
+%% 核对依据（仓库根目录） server/crates/demo/src/market/listings.rs server/crates/demo/src/public_cards.rs server/crates/demo/src/market/chat.rs server/crates/demo/src/market/inbox.sql server/migrations/039_appearance.sql server/crates/demo/src/appearance.rs Android/app/src/main/java/cn/youpu/campus/MarketGoods.kt Android/app/src/main/java/cn/youpu/campus/MarketData.kt Android/app/src/main/java/cn/youpu/campus/MarketScreen.kt Android/app/src/main/java/cn/youpu/campus/MarketInbox.kt Android/app/src/main/java/cn/youpu/campus/MarketChat.kt server/crates/demo/src/market/mod.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt web/src/TradeMessages.tsx harmony/entry/src/main/ets/MarketInbox.ets
 %% @test server/crates/demo/src/market/tests.rs | cross_school_inbox_uses_the_original_seller_route_even_after_deletion | 商品移除后仍用原卖方学校的消息路由
 %% @test harmony/test/market.test.mjs | meeting quick actions never auto-send, preserve unsent input, and post once even on a double tap | 鸿蒙面交快捷入口不自动发送，双击不重复提交
+%% @test server/crates/demo/src/market/listings.rs | listing_permissions_reservation_and_deletion | 组织权限、跨校可见范围、预留与售出
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 %% @pattern 消息收妥 | 鸿蒙手动确认本批消息，回读成功后回执，中转件随后清理
 %% @platform Android | 按账号和会话落盘，核验后确认收取
 %% @platform 鸿蒙 | 由本人选择本批收妥，保存核验后再回执
 %% @platform 学生 Web | 在页面前台轮询会话，切回后核对
 flowchart TD
-    Publish["卖家发布闲置物品"] --> Offer["核对发布资格并固定卖方学校"]
-    Offer --> List["展示商品与可用操作"]
-    List --> Contact["买家申请联系"]
+    Publish["卖家发布闲置物品"] -->|个人| Offer["核对发布资格，固定交易账号和卖方学校"]
+    Publish -->|组织| Check{"组织有效且本人负责？"}
+    Check -->|否| Reject["拒绝新发，旧商品保留发布时的组织署名"]
+    Check -->|是| Offer
+    Offer --> List["按学校与屏蔽关系过滤，批量合并署名和可用操作"]
+    Offer --> Transfer["组织交接不转移私人交易和聊天"]
+    List --> Cards["按可见商品编号批量复用公开字段，收藏和预留实时核对"]
+    Cards --> Contact["买家申请联系"]
     Contact -->|同意联系| Chat["在对应会话发送和收取消息"]
     Chat -->|鸿蒙预览待收批次| Ack["本人选择收妥，落盘核验后才回执"]
     Chat --> Meet["双方自行约定面交"]

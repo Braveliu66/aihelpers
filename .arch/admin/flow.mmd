@@ -1,9 +1,15 @@
 ---
-title: 本机管理 · 管理身份与学生身份分开
+title: 本机管理与手机审核 · 管理会话、审核设备和学生账号分开
 ---
-%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml
-%% @test server/crates/admin/src/event_tests.rs | events_require_admin_session_and_same_origin | 管理审核需要管理会话与同源请求
-%% @test server/crates/school/src/collector.rs | only_recipient_can_answer_once_before_revocation | 仅指定收件人能在撤权前完成一次验证
+%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml server/crates/admin/src/review.rs server/crates/admin/src/friendship.rs server/crates/admin/web/app.js server/crates/demo/src/main.rs server/crates/demo/src/moderation.rs server/migrations/041_moderation.sql infra/linux/https.yaml Android/settings.gradle.kts Android/admin/build.gradle.kts Android/admin/src/main/AndroidManifest.xml Android/admin/src/main/java/cn/youpu/admin/MainActivity.kt Android/admin/src/main/java/cn/youpu/admin/Queue.kt Android/admin/src/main/java/cn/youpu/admin/Device.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/admin/src/main/java/cn/youpu/admin/Detail.kt server/crates/admin/src/friendship_tests.rs Android/admin/src/main/res/drawable/ic_review.xml
+%% @test server/crates/admin/src/event_tests.rs | events_require_admin_session_and_same_origin | 本机审核需要管理会话与同源请求
+%% @test server/crates/admin/src/auth.rs | review_device_requires_origin_fresh_password_and_otp_then_revokes | 本机重新核对密码和动态码并允许撤销
+%% @test server/crates/demo/src/moderation_tests.rs | moderation_pair_once_details_version_audit_and_revoke | 配对码仅可领取一次，审核绑定版本和审计，撤销后拒绝访问
+%% @test server/crates/demo/src/moderation_tests.rs | moderation_all_types_same_size_replacement_and_concurrent_approval | 断线恢复、同量替换和并发审批
+%% @test Android/admin/src/test/java/cn/youpu/admin/QueueTest.kt | sameSizeReplacementAndReconnectUseVersionedIds | 按编号和版本合并提醒
+%% @gap 真机公网配对、通知权限、后台调度与断线恢复尚待核验
+%% @platform Android | 审核为独立安装包，仅持有审核令牌，原稿和图片只在详情内存中展示
+%% @test server/crates/admin/src/data.rs | public_collector_lifecycle_is_explicit | 历史采集账号仅可移除
 flowchart TD
     Local["本机管理页面"] --> Login["独立登录与验证器核验"]
     Login --> Session{"管理会话有效？"}
@@ -12,13 +18,24 @@ flowchart TD
     Scope --> Accounts["账号、会话与来源控制"]
     Scope --> Review["投稿、组织、举报与公告"]
     Scope --> View["资源、指标与历史告警"]
-    Accounts --> Dedicated["授权专用教务账号与指定有谱收件人"]
-    Dedicated --> News["八栏公开资讯共用浏览器，不发送教务凭据"]
-    Dedicated --> Browser["独立浏览器复用会话，失效时按手机流程登录"]
-    Browser -->|需要验证| Phone["指定账号通过 Android 消息详情完成验证"]
-    Phone --> Identity["核对学号和采集授权"]
-    Browser -->|已登录| Identity
-    Identity -->|核对通过| Rooms["按计划更新威海空教室"]
+    Scope --> Pair["重新核验密码与动态码，签发一次性配对码"]
+    Pair --> App["独立 Android 审核端"]
+    App --> Mobile{"Cloudflare HTTPS 手机审核入口已启用？"}
+    Mobile -->|否| Closed["拒绝访问"]
+    Mobile -->|是| Token["一次性配对，令牌仅授予审核权限"]
+    Token --> Active{"请求时复核设备授权"}
+    Scope --> Revoke["撤销设备或待领取配对码"]
+    Revoke --> Active
+    Active -->|已撤销| Closed
+    Active -->|有效| Pending["前台推送版本增删，重连或后台补查编号集合"]
+    Pending --> Draft["查看选中版本的投稿和图片"]
+    Draft --> Decision{"当前版本仍待审？"}
+    Decision -->|否| Expired["拒绝旧版本或重复审批"]
+    Decision -->|是| Record["同一事务通过或退回并记录审计"]
+    Record --> Evidence
+    Accounts --> News["八栏公开资讯独立匿名更新"]
+    Accounts --> Rooms["当日教室采集状态与最近完整快照"]
+    Accounts --> Retired["旧配置仅允许清理，停止验证码和自动续登"]
     Accounts --> Change["核对目标并执行变更"]
     Review --> Change
     Change --> Evidence["核对操作结果与审计记录"]

@@ -50,10 +50,12 @@ pub(super) async fn questions(State(s): State<Market>, h: HeaderMap) -> Reply {
 }
 pub(super) async fn get_card(State(s): State<Market>, h: HeaderMap) -> Reply {
     let id = member(&s.db, &h).await?;
-    let v=sqlx::query_scalar("SELECT jsonb_build_object('nickname',nickname,'intro',intro,'interests','[]'::jsonb,
-    'avatar',avatar,'showGrade',false,'showCollege',false,'showInterests',false)||draft||jsonb_build_object('revision',revision,'paused',paused,
-    'review', (SELECT state FROM friendship.review WHERE account=$1 AND kind='card' ORDER BY created DESC LIMIT 1))
-    FROM friendship.profile WHERE account=$1").bind(id).fetch_one(&s.db).await.map_err(db_error)?;
+    let v=sqlx::query_scalar("SELECT jsonb_build_object('intro',p.intro,'interests','[]'::jsonb,
+    'showGrade',false,'showCollege',false,'showInterests',false)||p.draft||jsonb_build_object(
+    'nickname',a.nickname,'avatar',a.avatar,'revision',p.revision,'paused',p.paused,
+    'review',(SELECT state FROM friendship.review WHERE account=$1 AND kind='card' ORDER BY created DESC LIMIT 1))
+    FROM friendship.profile p JOIN campus.appearance a USING(account) WHERE p.account=$1")
+        .bind(id).fetch_one(&s.db).await.map_err(db_error)?;
     Ok(Json(v))
 }
 pub(super) fn labels(arr: &Value, tags: &Value) -> Api<()> {
@@ -97,9 +99,7 @@ pub(super) async fn save_card(
     valid_keys(
         &v,
         &[
-            "nickname",
             "intro",
-            "avatar",
             "showGrade",
             "showCollege",
             "showInterests",
@@ -109,18 +109,12 @@ pub(super) async fn save_card(
             "review",
         ],
     )?;
-    let name = field(&v, "nickname", 24)?.to_owned();
     let intro = field(&v, "intro", 200)?.to_owned();
-    let avatar = field(&v, "avatar", 32768)?;
-    let preset = (1..=8).any(|i| avatar == format!("avatar_0{i}"));
-    if name.is_empty() || (!preset && !avatar.starts_with(PHOTO_PREFIX)) {
-        return Err(INVALID);
-    }
     labels(&v["interests"], &config(&s.db).await?["tags"])?;
     let paused = v["paused"] == true;
     let mut tx = s.db.begin().await.map_err(db_error)?;
-    let (old_name, old_intro, old_avatar, prev, rev): (String, String, String, Value, i64) = sqlx::query_as(
-        "SELECT nickname,intro,avatar,draft,revision FROM friendship.profile WHERE account=$1 FOR UPDATE",
+    let (old_intro, prev, rev): (String, Value, i64) = sqlx::query_as(
+        "SELECT intro,draft,revision FROM friendship.profile WHERE account=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_one(&mut *tx)
@@ -129,27 +123,15 @@ pub(super) async fn save_card(
     if v["revision"].as_i64().is_some_and(|r| r != rev) {
         return Err(CONFLICT);
     }
-    // 重存其他字段时保留已经清洗过的同一张图片，避免重复压缩及重新送审。
-    let avatar = if preset || prev["avatar"] == avatar {
-        avatar.to_owned()
-    } else {
-        clean_avatar(avatar)?
-    };
-    v["nickname"] = json!(name);
     v["intro"] = json!(intro);
-    v["avatar"] = json!(avatar);
-    let pending = !preset && avatar != old_avatar;
-    if prev["nickname"] != name || prev["intro"] != intro || prev["avatar"] != avatar {
-        let mut content = Value::Null;
-        if name != old_name || intro != old_intro || pending {
-            content = json!({"nickname":name,"intro":intro});
-            if pending {
-                content["avatar"] = json!(avatar);
-            }
-        }
+    if prev["intro"] != intro {
+        let content = if intro.is_empty() || intro == old_intro {
+            Value::Null
+        } else {
+            json!({"intro":intro})
+        };
         review(&mut tx, id, "card", content, None).await?;
     }
-    let public_avatar = if pending { "avatar_01" } else { &avatar };
     let mut remove = Vec::new();
     for (flag, key) in [
         ("showGrade", "showGrade"),
@@ -167,13 +149,12 @@ pub(super) async fn save_card(
         redact(&mut tx, id, &remove).await?;
     }
     sqlx::query(
-        "UPDATE friendship.profile SET draft=$2,paused=$3,avatar=$4,revision=revision+1,
-        intro=CASE WHEN intro=$5 THEN intro ELSE '' END WHERE account=$1",
+        "UPDATE friendship.profile SET draft=$2,paused=$3,revision=revision+1,
+        intro=CASE WHEN intro=$4 THEN intro ELSE '' END WHERE account=$1",
     )
     .bind(id)
     .bind(&v)
     .bind(paused)
-    .bind(public_avatar)
     .bind(intro)
     .execute(&mut *tx)
     .await
@@ -276,6 +257,7 @@ pub(super) async fn save_activities(
                 "frequency",
                 "goal",
                 "longTerm",
+                "confirmed",
                 "note",
                 "slots",
             ],
@@ -294,6 +276,9 @@ pub(super) async fn save_activities(
             || !matches!(item["frequency"].as_i64(), Some(1..=3))
             || !matches!(item["desiredLevel"].as_i64(), Some(0..=3))
             || !item["longTerm"].is_boolean()
+            || item["confirmed"] != true
+            || (item["slots"].as_array().unwrap().len() > 1
+                && item["slots"].as_array().unwrap().iter().any(|s| s == "any"))
             || !c["tags"]
                 .as_array()
                 .ok_or(CONFLICT)?

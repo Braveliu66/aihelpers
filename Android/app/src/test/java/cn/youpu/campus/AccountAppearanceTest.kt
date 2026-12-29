@@ -25,6 +25,23 @@ class AccountAppearanceTest {
         assertFalse(profile.toString().contains(photo))
     }
 
+    @Test fun localDraftIsNotPublicBeforeConfirmationAndApproval() {
+        val local = AccountAppearance("本机", "data:image/jpeg;base64,/9j/2Q==")
+        val first = publicProfile(AccountAppearance("校园同学").encode(),local)
+        assertEquals(local, first.editor)
+        assertEquals("校园同学", first.approved.nickname)
+        assertNull(first.version)
+        assertTrue(first.submission(local).has("avatar"))
+        val pending = local.encode().put("version","2").put("state","pending").put("reason","")
+        val old = local.copy(nickname="公开")
+        val result = publicProfile(old.encode().put("version","1").put("draft",pending),AccountAppearance())
+        assertEquals("公开", result.approved.nickname)
+        assertEquals("本机", result.editor.nickname)
+        assertEquals("2", result.submission(local).getString("version"))
+        assertFalse(result.submission(local).has("avatar"))
+        assertEquals("",result.submission(local.copy(avatar="")).getString("avatar"))
+    }
+
     @Test fun rejectLongNamesControlsInvalidImagesAndExternalReferences() {
         assertTrue(validAccountNickname(""))
         assertTrue(validAccountNickname("蛙".repeat(20)))

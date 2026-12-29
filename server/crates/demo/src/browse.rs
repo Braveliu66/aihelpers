@@ -52,9 +52,14 @@ pub fn conditional(p: &str) -> bool {
     ) || p.starts_with("campus/")
         || p.starts_with("friendship/rounds/")
         || (p.starts_with("shares/") && p.matches('/').count() == 1)
-        || ["market/photo/", "shares/photos/", "experiences/photos/"]
-            .iter()
-            .any(|v| p.starts_with(v))
+        || [
+            "market/photo/",
+            "shares/photos/",
+            "experiences/photos/",
+            "avatars/",
+        ]
+        .iter()
+        .any(|v| p.starts_with(v))
         || (p.starts_with("school/") && p.matches('/').count() == 1 && p != "school/login")
 }
 
@@ -106,6 +111,15 @@ impl Page {
     }
 }
 
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+const WEEK_MS: i64 = 7 * 86_400_000;
+
 pub struct Browse {
     memory: Cache<String, Page>,
     remote: Option<redis::Client>,
@@ -126,7 +140,7 @@ impl Browse {
             memory: Cache::builder()
                 .max_capacity(32 * 1024 * 1024)
                 .weigher(|_: &String, v: &Page| (v.body.len() + 256) as u32)
-                .time_to_live(Duration::from_secs(31 * 86400))
+                .time_to_idle(Duration::from_secs(7 * 86400))
                 .build(),
             remote: std::env::var("YOUPU_REDIS_URL")
                 .ok()
@@ -137,6 +151,56 @@ impl Browse {
             queries: Semaphore::new(6),
             enabled: std::env::var("YOUPU_BROWSE_CACHE").as_deref() != Ok("0"),
         }
+    }
+
+    // Callers authorize first and supply an immutable version. Never cache access
+    // decisions or user-specific fields. The loader supplies the hard business cutoff.
+    pub(crate) async fn page(
+        &self,
+        key: String,
+        load: impl Future<Output = Result<(Bytes, i64), StatusCode>>,
+    ) -> Result<Bytes, StatusCode> {
+        if !self.enabled {
+            return load.await.map(|(body, _)| body);
+        }
+        let digest = Sha256::digest(key);
+        let key = format!("youpu:v2:cards:{digest:x}");
+        let now = unix_ms;
+        let fresh = |page: &Page| page.until > now();
+        if let Some(page) = self.memory.get(&key).filter(fresh) {
+            event("memory");
+            return Ok(page.body);
+        }
+        let lock = &self.locks[usize::from(digest[0]) % self.locks.len()];
+        let _guard = timeout(Duration::from_millis(500), lock.lock())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if let Some(page) = self.memory.get(&key).filter(fresh) {
+            event("merged");
+            return Ok(page.body);
+        }
+        if let Some(page) = self.redis(&key, None).await.filter(fresh) {
+            event("redis");
+            self.memory.insert(key, page.clone());
+            return Ok(page.body);
+        }
+        let permit = timeout(Duration::from_millis(500), self.queries.acquire())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        event("query");
+        let (body, until) = load.await?;
+        drop(permit);
+        if body.len() <= 2 * 1024 * 1024
+            && !body.is_empty()
+            && body.as_ref() != b"null"
+            && until > now()
+        {
+            let page = Page::new(body.clone(), until);
+            self.memory.insert(key.clone(), page.clone());
+            self.redis(&key, Some((&page, now()))).await;
+        }
+        Ok(body)
     }
 
     // Never wait on Redis with a database connection held.
@@ -161,17 +225,24 @@ impl Browse {
             if let Some((page, now)) = store {
                 let mut raw = page.until.to_be_bytes().to_vec();
                 raw.extend_from_slice(&page.body);
-                conn.pset_ex::<_, _, ()>(key, raw, (page.until - now).max(1) as u64)
+                conn.pset_ex::<_, _, ()>(key, raw, (page.until - now).clamp(1, WEEK_MS) as u64)
                     .await?;
                 Ok::<_, redis::RedisError>(None)
             } else {
                 let raw: Option<Vec<u8>> = conn.get(key).await?;
-                Ok(raw.filter(|v| v.len() > 8).and_then(|v| {
+                let page = raw.filter(|v| v.len() > 8).and_then(|v| {
                     let until = i64::from_be_bytes(v[..8].try_into().ok()?);
                     let body = Bytes::from(v).slice(8..);
                     serde_json::from_slice::<serde_json::Value>(&body).ok()?;
                     Some(Page::new(body, until))
-                }))
+                });
+                if let Some(page) = &page {
+                    let remaining = page.until - unix_ms();
+                    if remaining > 0 {
+                        conn.pexpire::<_, ()>(key, remaining.min(WEEK_MS)).await?;
+                    }
+                }
+                Ok(page)
             }
         })
         .await;
@@ -189,31 +260,19 @@ impl Browse {
     }
 }
 
-// Bound the TTL by changes that need no write: source and content expiry,
-// verification age, term boundaries, future publications, job cutoff, and lease.
-async fn deadline(db: &sqlx::PgPool, path: &str, stamp: Uuid, now: i64) -> Result<i64, StatusCode> {
-    let ttl = match path {
-        "sources" => 5,
-        "job-options" => 32 * 86400,
-        "articles" | "article-versions" => 7 * 86400,
-        _ => 3 * 86400,
-    };
+// Content can leave the seven-month window at midnight without a write.
+async fn deadline(db: &sqlx::PgPool, home: bool, stamp: Uuid, now: i64) -> Result<i64, StatusCode> {
     let bound: Option<i64> = sqlx::query_scalar(
         "WITH limits AS (
-           SELECT allowed_until AS t FROM campus.feed_source WHERE enabled
+           SELECT ((now() AT TIME ZONE 'Asia/Shanghai')::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai' AS t
            UNION ALL SELECT lease_until FROM campus.feed_source WHERE $2
-           UNION ALL SELECT checked_at+retention FROM campus.feed_source WHERE $2
-           UNION ALL SELECT least(a.expires,a.verified+s.retention) FROM campus.feed_article a JOIN campus.feed_source s USING(channel)
+           UNION ALL SELECT checked_at+interval '2 days' FROM campus.feed_source WHERE $2
            UNION ALL SELECT active_until AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_article
-           UNION ALL SELECT starts::timestamp AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_term
-           UNION ALL SELECT (ends+1)::timestamp AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_term
-           UNION ALL SELECT published::date::timestamp AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_article
-             WHERE published::date>(now() AT TIME ZONE 'Asia/Shanghai')::date
-           UNION ALL SELECT ((now() AT TIME ZONE 'Asia/Shanghai')+interval '1 month') AT TIME ZONE 'Asia/Shanghai'
+             WHERE active_until>now() AT TIME ZONE 'Asia/Shanghai'
          ) SELECT floor(extract(epoch FROM min(t))*1000)::bigint FROM limits
-           WHERE t>now() AND EXISTS(SELECT FROM campus.browse_version WHERE kind='feed' AND stamp=$1)")
-        .bind(stamp).bind(path=="sources").fetch_one(db).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(bound.unwrap_or(now).min(now + ttl * 1000))
+           WHERE t>now() AND EXISTS(SELECT FROM campus.browse_version WHERE stamp=$1)")
+        .bind(stamp).bind(home).fetch_one(db).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(bound.unwrap_or(now))
 }
 
 pub async fn shared(
@@ -223,6 +282,10 @@ pub async fn shared(
 ) -> Result<Response, StatusCode> {
     let p = req.uri().path().strip_prefix("/api/v1/").unwrap_or("");
     let rooms = p == "school/rooms";
+    let home = p == "campus/sources"
+        || (p == "campus/articles"
+            && !url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                .any(|(k, _)| k == "cursor"));
     let cache = &s.browse;
     if !cache.enabled
         || req.method() != Method::GET
@@ -255,7 +318,7 @@ pub async fn shared(
             sqlx::query_as::<_,(Uuid,i64)>("SELECT stamp,floor(extract(epoch FROM now())*1000)::bigint FROM campus.browse_version WHERE kind='rooms'")
                 .fetch_one(&mut *db).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)
         } else {
-            campus::authorize(&s, headers).await
+            campus::authorize(&s, headers, home).await
         }
     };
     let (stamp, now) = timeout(Duration::from_millis(500), check)
@@ -265,7 +328,7 @@ pub async fn shared(
         .with_label_values(&["auth"])
         .observe(begin.elapsed().as_secs_f64());
     let digest = Sha256::digest(req.uri().path_and_query().unwrap().as_str());
-    let key = format!("youpu:v1:hitwh:{stamp}:{digest:x}");
+    let key = format!("youpu:v2:hitwh:{stamp}:{digest:x}");
     let current = || now + begin.elapsed().as_millis() as i64;
     let fresh = |v: &Page| v.until > current();
     if let Some(page) = cache.memory.get(&key).filter(fresh) {
@@ -280,7 +343,7 @@ pub async fn shared(
         event("merged");
         return Ok(page.response());
     }
-    let persist = !rooms && p != "campus/sources";
+    let persist = p != "campus/sources";
     if persist && let Some(page) = cache.redis(&key, None).await.filter(fresh) {
         event("redis");
         cache.memory.insert(key, page.clone());
@@ -294,7 +357,7 @@ pub async fn shared(
     let until = if rooms {
         now + 86400000
     } else {
-        deadline(&s.db, p.trim_start_matches("campus/"), stamp, now).await?
+        deadline(&s.db, home, stamp, now).await?
     };
     let response = next.run(req).await;
     drop(_permit);

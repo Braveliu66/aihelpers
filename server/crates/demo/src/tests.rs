@@ -206,7 +206,13 @@ async fn login_is_scoped_revocable_and_expires() {
     .await
     .unwrap();
     call(&db, "campus/sources", None, direct, 403).await;
+    let brief = call(&db, "me", None, token, 200).await;
+    assert_eq!(brief["authenticated"], true);
+    assert_eq!(brief["profileVersion"], 0);
+    assert_eq!(call(&db, "me", None, direct, 200).await["authenticated"], false);
     let sources = call(&db, "campus/sources", None, token, 200).await;
+    assert_eq!(call(&db,"campus/articles",None,token,200).await["sources"],sources);
+    call(&db,"campus/articles",None,direct,403).await;
     assert_eq!(sources["items"].as_array().unwrap().len(), 8);
     assert!(
         sources["items"]
@@ -222,7 +228,14 @@ async fn login_is_scoped_revocable_and_expires() {
     let tag = conditional(&db, token, None, 200).await.unwrap();
     conditional(&db, token, Some(&tag), 304).await;
     check_feed(&db, token).await;
+    // Disabled channels have the same representation again. Calendar changes alone
+    // must not invalidate the rolling window.
+    conditional(&db, token, Some(&tag), 304).await;
+    sqlx::query("UPDATE campus.feed_source SET enabled=true WHERE channel='job'")
+        .execute(&db).await.unwrap();
     conditional(&db, token, Some(&tag), 200).await;
+    sqlx::query("UPDATE campus.feed_source SET enabled=false WHERE channel='job'")
+        .execute(&db).await.unwrap();
     assert_eq!(
         call(&db, "school/profile", None, token, 200).await,
         json!([])
@@ -565,7 +578,7 @@ async fn check_feed(db: &PgPool, token: &str) {
         .execute(db)
         .await
         .unwrap();
-    sqlx::query("UPDATE campus.feed_article SET expires=now() WHERE channel='job'")
+    sqlx::query("UPDATE campus.feed_article SET published=(now() AT TIME ZONE 'Asia/Shanghai')::date-interval '7 months 1 day' WHERE channel='job'")
         .execute(db)
         .await
         .unwrap();

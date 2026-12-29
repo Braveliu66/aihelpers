@@ -294,35 +294,48 @@ internal class MarketState(
 
     private var retryListings = false
 
-    private suspend fun reload(listings: Boolean) {
+    private suspend fun reload(listings: Boolean) = coroutineScope {
         val previous = scope
         val rules = relations
         val before = threads
+        // The listing independently verifies access. An unavailable inbox must not block it.
+        val load = listings || retryListings
+        val area = previous.ifEmpty { owner?.let { lastScope.getString(it,null) } ?: "campus" }
+        suspend fun show(area: String): String {
+            return try {
+                owner?.let { sessions.visit(it,"market/items?scope=$area") }
+                val result = list(area)
+                if (scope.isEmpty() || scope == area) {
+                    scope = area
+                    items = result
+                    previewing = false
+                    owner?.let { lastScope.edit().putString(it,area).apply() }
+                    retryListings = false
+                }
+                ""
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                retryListings = true
+                failed(e)
+            }
+        }
+        val first = if (load) async { show(area) } else null
+        var issue = ""
         try {
             inbox()
-        } catch (e: Exception) {
-            if (listings) retryListings = true
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (e is ApiError && e.status in listOf(401,403)) first?.cancelAndJoin()
             syncError = failed(e)
-            return
+            return@coroutineScope
         }
-        // 中转库暂不可用时，已授权的商品列表仍可查看。
-        var issue = ""
-        if (listings || retryListings || previous != scope || rules != relations ||
-            marketListingChanged(before, threads)) try {
-            owner?.let { sessions.visit(it,"market/items?scope=$scope") }
-            items = list(scope)
-            previewing = false
-            owner?.let { lastScope.edit().putString(it,scope).apply() }
-            retryListings = false
-        } catch (e: Exception) {
-            retryListings = true
-            issue = failed(e)
-        }
+        if (first != null) issue = first.await()
+        if (load && area != scope || !load && (previous != scope || rules != relations ||
+            marketListingChanged(before, threads))) issue = show(scope)
         if (me != null) try {
             receive()
-        } catch (e: Exception) {
-            issue = failed(e)
-        }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { issue = failed(e) }
         syncError = issue
     }
 
@@ -335,8 +348,6 @@ internal class MarketState(
         if (scope.isEmpty()) lock.withLock {
             lastScope.getString(owner,null)?.let { showPreview(it) }
         }
-        // 回到前台时等一次短握手，首屏加载同时完成 ready 补查。旧服务或弱网不长等。
-        if (live != null && !live.connected) withTimeoutOrNull(350L) { live.online.first { it } }
         var nextList = 0L
         var failures = 0
         while (currentCoroutineContext().isActive) {

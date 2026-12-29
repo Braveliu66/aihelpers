@@ -1,4 +1,4 @@
-//! 门户登录和本人课表授权分开。仅凭手机持有的随机密钥复用专用浏览器。
+//! 仅在本人的设备会话中访问教务。首个进入学生端的会话可在个人同步之后补充公共教室快照。
 use crate::{
     academic::{self, Result},
     browser::Profile,
@@ -24,8 +24,9 @@ pub enum Stage {
     Login(&'static str),
     Password,
     Portal,
-    Verified,
-    ScheduleFailed(&'static str, bool),
+    Schedule,
+    CollectingWithoutSchedule(&'static str),
+    ScheduleFailed(&'static str),
     Choose,
     Selected(String),
     Sent(String),
@@ -289,7 +290,7 @@ pub(crate) async fn authenticate(
                 submitted_at = tokio::time::Instant::now();
                 println!("MFA_LOGIN_CLICKED");
             }
-            "PORTAL_READY" | "PORTAL_ARRIVED" | "APPS_READY" => return Ok(()),
+            "PORTAL_READY" | "APPS_READY" => return Ok(()),
             _ => {}
         }
     }
@@ -351,9 +352,18 @@ pub async fn verify_existing(db: sqlx::PgPool, student: String, key: String) -> 
         profile.begin_login()?;
         let result = async {
             let session = profile.launch_mobile(false).await?;
-            let ok = crate::verification::refresh_requested(&db, session.browser(), &student).await;
+            let result = async {
+                let browser = session.browser();
+                let portal = entry::restore_portal(browser).await?;
+                let page = entry::academic_login(browser, &portal).await?;
+                crate::verification::refresh_requested(&db, &page, &student, false)
+                    .await
+                    .then_some(())
+                    .ok_or("verification")
+            }
+            .await;
             session.close().await?;
-            ok.then_some(()).ok_or("verification")
+            result
         }
         .await;
         profile.finish_login(result.is_ok())?;
@@ -381,7 +391,7 @@ async fn identity(db: &sqlx::PgPool, student: &str) -> Result<i64> {
     .fetch_optional(db)
     .await
     .map_err(|_| "database")?
-    .ok_or("no_schedule")
+    .ok_or("identity_inactive")
 }
 
 fn note_warning(warning: &mut Option<&'static str>, reason: &'static str) {
@@ -390,50 +400,83 @@ fn note_warning(warning: &mut Option<&'static str>, reason: &'static str) {
     }
 }
 
+async fn initial_profile(
+    worker: &worker::Worker<'_>,
+    person: &serde_json::Value,
+) -> Result<Option<&'static str>> {
+    if worker::finished(worker.db, worker.id)
+        .await?
+        .contains(&("profile".into(), "all".into()))
+    {
+        return Ok(None);
+    }
+    let job = sync::enqueue(worker.db, worker.id, "profile", "mobile:all").await?;
+    match worker.run(job, "profile", "mobile:all", person).await {
+        Ok(()) => Ok(None),
+        Err(
+            reason @ ("identity_mismatch" | "verification" | "cancelled" | "manual_dialog"
+            | "school_paused" | "lease_lost" | "queue_database"),
+        ) => Err(reason),
+        Err(reason) => Ok(Some(reason)),
+    }
+}
+
 async fn collect(
     worker: &worker::Worker<'_>,
     person: &serde_json::Value,
     refresh: bool,
     tx: &watch::Sender<Stage>,
+    mut warning: Option<&'static str>,
 ) -> Result<Stage> {
     let db = worker.db;
     let id = worker.id;
-    let page = worker.mobile_week.ok_or("no_week")?;
-    let current = academic::schedule(page)?;
-    let prior = sync::results(db, id, "schedule").await?;
-    let rows = academic::array(&prior)?;
-    let same = rows.iter().any(|r| {
-        r["scope"] == current.scope && r["key"] == current.item && r["data"] == current.data
-    });
-    let snapshot = |collecting, warning| Stage::Ready {
-        owner: id,
-        term: current.scope.clone(),
-        week: current.item.clone(),
-        collecting,
-        warning,
+    // 没有课表入口的账号不创建虚构学期或空快照，仍继续其他已授权栏目。
+    let current = worker.mobile_week.map(academic::schedule).transpose()?;
+    let snapshot = |collecting, warning| match &current {
+        Some(week) => Stage::Ready {
+            owner: id,
+            term: week.scope.clone(),
+            week: week.item.clone(),
+            collecting,
+            warning,
+        },
+        None => collecting.map_or(
+            Stage::ScheduleFailed("no_schedule"),
+            Stage::CollectingWithoutSchedule,
+        ),
     };
-    let total = rows
-        .iter()
-        .any(|r| r["scope"] == current.scope && r["key"] == "total");
-    let complete = total
-        && academic::options(page, "zc")?.iter().all(|w| {
-            rows.iter().any(|r| {
-                r["scope"] == current.scope && r["key"] == *w && r["data"]["dates"].is_array()
-            })
-        });
+    let (same, total, complete) = if let (Some(week), Some(page)) = (&current, worker.mobile_week) {
+        let prior = sync::results(db, id, "schedule").await?;
+        let rows = academic::array(&prior)?;
+        let same = rows
+            .iter()
+            .any(|r| r["scope"] == week.scope && r["key"] == week.item && r["data"] == week.data);
+        let total = rows
+            .iter()
+            .any(|r| r["scope"] == week.scope && r["key"] == "total");
+        let complete = total
+            && academic::options(page, "zc")?.iter().all(|w| {
+                rows.iter().any(|r| {
+                    r["scope"] == week.scope && r["key"] == *w && r["data"]["dates"].is_array()
+                })
+            });
+        (same, total, complete)
+    } else {
+        (false, false, false)
+    };
     // 本周已保存、总表刷新中断时，下一次有效登录仍应补齐变化周。
     let unfinished: bool = sqlx::query_scalar(
         "SELECT coalesce((SELECT state <> 'done' OR scope='mobile:first' FROM school_job
         WHERE owner=$1 AND section='schedule' AND scope LIKE 'mobile:%' ORDER BY id DESC LIMIT 1),false)")
         .bind(id).fetch_one(db).await.map_err(|_|"job_read")?;
     let done = worker::finished(db, id).await?;
-    let mut warning = None;
-    let mut readable = false;
+    let mut readable = current.is_none();
     for (section, scope) in worker::FIRST {
-        if refresh && section != "schedule" {
+        if section == "profile" || (refresh && section != "schedule") {
             continue;
         }
         let scope = match (section, scope) {
+            ("schedule", _) if current.is_none() => continue,
             ("schedule", "first") => {
                 if same {
                     readable = true;
@@ -473,7 +516,8 @@ async fn collect(
             Ok(()) => {}
             Err(
                 reason @ ("verification" | "cancelled" | "manual_dialog" | "school_paused"
-                | "lease_lost" | "queue_database"),
+                | "lease_lost" | "queue_database" | "permission_changed" | "collector_db"
+                | "collector_key"),
             ) => return Err(reason),
             Err(reason) if section == "schedule" && scope == "first" => return Err(reason),
             Err(reason) => {
@@ -483,6 +527,12 @@ async fn collect(
         if section == "schedule" && scope == "first" {
             readable = true;
         }
+    }
+    // 无课表状态已通知手机。其他栏目失败仍需触发浏览器清理和站点健康检查。
+    if current.is_none()
+        && let Some(reason) = warning
+    {
+        return Err(reason);
     }
     Ok(snapshot(None, warning))
 }
@@ -516,9 +566,19 @@ async fn collect_section(
     Ok(Stage::SectionReady { section, warning })
 }
 
-// 学期未开放是正常业务结果，其他采集错误不能留到下次复用。
+// 门户已登录但新教务入口未打开时，保留该设备的校方登录，避免下次操作重复提交密码。
 fn keep_login(verified: bool, error: Option<&str>) -> bool {
-    verified && matches!(error, None | Some("term_not_open"))
+    verified
+        && matches!(
+            error,
+            None | Some(
+                "term_not_open"
+                    | "jwts_browser_error"
+                    | "jwts_connection_reset"
+                    | "jwts_connection_closed"
+                    | "jwts_connection_refused"
+            )
+        )
 }
 
 fn failure(result: &Result<Stage>) -> Option<&'static str> {
@@ -529,48 +589,17 @@ fn failure(result: &Result<Stage>) -> Option<&'static str> {
     }
 }
 
-// 门户和新教务都可以独立核对学号。先确认的来源建立会话，只有新教务本人页可用于采集。
-async fn login_identity<T>(
-    db: &sqlx::PgPool,
-    student: &str,
-    tx: &watch::Sender<Stage>,
-    portal: impl Future<Output = Result<()>>,
-    academic: impl Future<Output = Result<T>>,
-) -> Result<(i64, T)> {
-    tokio::pin!(portal, academic);
-    let verify = async {
-        let id = identity(db, student).await?;
-        tx.send_replace(Stage::Verified);
-        Ok::<_, &'static str>(id)
-    };
-    let proof = tokio::select! {
-        biased;
-        proof = &mut portal => proof,
-        data = &mut academic => match data {
-            Ok(data) => return Ok((verify.await?, data)),
-            Err("identity_mismatch") => return Err("identity_mismatch"),
-            Err(reason) => {
-                match portal.await {
-                    Ok(()) => { verify.await?; }
-                    Err("identity_mismatch") => return Err("identity_mismatch"),
-                    Err(failure) => eprintln!("PORTAL_IDENTITY {failure}"),
-                }
-                return Err(reason);
-            }
-        }
-    };
-    match proof {
-        Ok(()) => {
-            let id = verify.await?;
-            println!("PORTAL_IDENTITY_OK");
-            Ok((id, academic.await?))
-        }
-        Err("identity_mismatch") => Err("identity_mismatch"),
-        Err(reason) => {
-            eprintln!("PORTAL_IDENTITY {reason}");
-            let data = academic.await?;
-            Ok((verify.await?, data))
-        }
+// 仅由服务端控制的登录流程在校方确认后调用。设备和学号共同确定独立浏览器配置。
+async fn portal_login(db: &sqlx::PgPool, student: &str, tx: &watch::Sender<Stage>) -> Result<i64> {
+    let owner = identity(db, student).await?;
+    tx.send_replace(Stage::Portal);
+    Ok(owner)
+}
+
+fn rooms_ready() -> Stage {
+    Stage::SectionReady {
+        section: "rooms",
+        warning: None,
     }
 }
 
@@ -582,6 +611,25 @@ pub async fn login(
     tx: watch::Sender<Stage>,
     mut rx: mpsc::Receiver<Action>,
 ) -> Result<Stage> {
+    // 只允许原设备的显式刷新在校区无快照时领取。命中和并发等待都不占用浏览器。
+    let manual = if refresh.is_some_and(|target| target.section == "rooms") {
+        use crate::rooms::Manual;
+        match crate::rooms::claim_manual(&db).await? {
+            Manual::Ready => return Ok(rooms_ready()),
+            Manual::Waiting => {
+                tx.send_replace(Stage::Login("rooms_waiting"));
+                tokio::select! {
+                    _ = tx.closed() => return Err("cancelled"),
+                    done = crate::rooms::wait_manual(&db) => done?,
+                }
+                return Ok(rooms_ready());
+            }
+            Manual::Start(run) => Some(run),
+        }
+    } else {
+        None
+    };
+    let priority = if refresh.is_some() { 2 } else { 1 };
     let work = async {
         let id = mobile_id(&student, &device_key);
         let profile = if cfg!(all(windows, debug_assertions))
@@ -607,8 +655,11 @@ pub async fn login(
             }
         };
         let mut active_owner = None;
-        let mut enrollment_ok = false;
+        let mut room_run = None;
+        let manual_rooms = manual.is_some();
         let run = async {
+            // 配置锁和本地启动都不能阻塞另一窗口恢复验证。
+            crate::dispatch::checkpoint(priority).await?;
             let browser = session.browser();
             let (portal, step) = entry::vpn_page(browser, |step| {
                 tx.send_replace(Stage::Login(step));
@@ -619,77 +670,98 @@ pub async fn login(
             if !restored {
                 authenticate(&portal, &student, step, &tx, &mut rx).await?;
             }
-            tx.send_replace(Stage::Portal);
-            println!("MOBILE_PORTAL_OK restored={restored}");
-            for _ in 0..100 {
-                if matches!(
-                    entry::observe(&portal).await,
-                    Ok("PORTAL_READY" | "APPS_READY")
-                ) {
-                    break;
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-            let academic = async {
-                let tab = entry::academic_login(browser, &portal).await?;
-                let person = academic::profile(&tab).await?;
-                if person["学号"] != student {
-                    return Err("identity_mismatch");
-                }
-                Ok((tab, person))
-            };
-            let (id, (tab, person)) = if let Some(target) = refresh {
-                let data = academic.await?;
-                // 排队期间身份可能停用。刷新不能创建新身份或切换已有身份。
-                let id = sqlx::query_scalar("SELECT id FROM school_identity WHERE id=$1 AND school='hitwh' AND active AND student=$2")
+            // 直登在校方确认门户会话后即可进入首页，不等待新教务、学号读取或课表。
+            let id = if let Some(target) = refresh {
+                // 已登录设备发起的栏目刷新不得创建身份或兑换新会话。
+                sqlx::query_scalar("SELECT id FROM school_identity WHERE id=$1 AND school='hitwh' AND active AND student=$2")
                     .bind(target.owner).bind(&student).fetch_optional(&db).await
-                    .map_err(|_| "database")?.ok_or("identity_mismatch")?;
-                tx.send_replace(Stage::Verified);
-                (id, data)
+                    .map_err(|_| "database")?.ok_or("identity_mismatch")?
             } else {
-                login_identity(
-                    &db,
-                    &student,
-                    &tx,
-                    crate::verification::portal_identity(browser, &student),
-                    academic,
-                )
-                .await?
+                portal_login(&db, &student, &tx).await?
             };
+            println!("MOBILE_PORTAL_OK restored={restored}");
             active_owner = Some(id);
-            if let Some(target) = refresh
-                && target.section != "schedule"
-            {
-                // 单项核对不打开课表，不顺带执行其他栏目或交友核验。
-                enrollment_ok = true;
-                let worker = worker::Worker {
-                    browser,
-                    db: &db,
-                    page: &tab,
-                    id,
-                    mobile_week: None,
-                };
-                return collect_section(&worker, &person, target.section).await;
+            let tab = entry::academic_login(browser, &portal).await?;
+            if let Some(run) = manual {
+                tx.send_replace(Stage::Login("rooms_collecting"));
+                // 只查教室，不读取学号、课表或触发个人后台任务。
+                run.collect(&tab).await.map_err(|reason| match reason {
+                    "cancelled" | "verification" | "school_paused" | "school_rate_limited" => {
+                        reason
+                    }
+                    _ => "rooms_unavailable",
+                })?;
+                return Ok(rooms_ready());
             }
-            enrollment_ok = crate::verification::refresh_requested(&db, browser, &student).await;
-            let week = academic::weekly(&tab).await?;
+            // 在首次进入学生端时竞争当天唯一名额。等个人任务完成后再使用同一页面。
+            match crate::rooms::claim_daily(&db).await {
+                Ok(Some(run)) => room_run = Some((run, tab.clone())),
+                Ok(None) => {}
+                Err(reason) => eprintln!("ROOMS {reason}"),
+            }
+            let person = json!({"学号":student});
             let worker = worker::Worker {
-                browser,
                 db: &db,
                 page: &tab,
                 id,
-                mobile_week: Some(&week),
+                mobile_week: None,
             };
-            collect(&worker, &person, refresh.is_some(), &tx).await
+            if let Some(target) = refresh
+                && target.section != "schedule"
+            {
+                // 单项核对不打开课表，另有授权的到期任务排在其后。
+                let result = collect_section(&worker, &person, target.section).await?;
+                tx.send_replace(result.clone());
+                run_due(&worker, &person).await;
+                return Ok(result);
+            }
+            // 课表未开放或查询超时，已经验证并补齐的本人资料仍然可用。
+            let warning = if refresh.is_none() {
+                initial_profile(&worker, &person).await?
+            } else {
+                None
+            };
+            // 显式在读核验独立授权；无请求不读取学校。个人档案由 initial_profile 只补缺项。
+            crate::verification::refresh_requested(&db, &tab, &student, false).await;
+            tx.send_replace(Stage::Schedule);
+            let week = match academic::weekly(&tab).await {
+                Ok(page) => Some(page),
+                Err("no_schedule" | "term_not_open") => None,
+                Err(e) => return Err(e),
+            };
+            let schedule = worker::Worker {
+                mobile_week: week.as_ref(),
+                ..worker
+            };
+            let result = collect(&schedule, &person, refresh.is_some(), &tx, warning).await?;
+            tx.send_replace(result.clone());
+            if week.is_some() {
+                run_due(&worker, &person).await;
+            }
+            Ok(result)
         };
         let result = tokio::select! {
             biased;
             _=tx.closed()=>Err("cancelled"),
             _=session.disconnected()=>Err("browser_closed"),
-            r=timeout(Duration::from_secs(300),run)=>r.unwrap_or(Err("timeout"))
+            r=timeout(Duration::from_secs(if manual_rooms { 600 } else { 300 }),run)=>r.unwrap_or(Err("timeout"))
         };
+        // 本人的完成状态已发给手机。空教室另设时限，失败不清除个人登录或覆盖同步结果。
+        if result.is_ok()
+            && let Some((run, tab)) = room_run
+        {
+            let rooms = tokio::select! {
+                biased;
+                _ = tx.closed() => Err("cancelled"),
+                _ = session.disconnected() => Err("browser_closed"),
+                r = timeout(Duration::from_secs(600), run.collect(&tab)) => r.unwrap_or(Err("room_timeout")),
+            };
+            if let Err(reason) = rooms {
+                eprintln!("ROOMS {reason}");
+            }
+        }
         // 仅本次本机观察给出读屏时间。身份已核实时照常允许立即进入。
-        if visible && result.is_err() && matches!(*tx.borrow(), Stage::Portal | Stage::Verified) {
+        if visible && result.is_err() && matches!(*tx.borrow(), Stage::Portal | Stage::Schedule) {
             tokio::select! {
                 _ = tx.closed() => {},
                 _ = session.disconnected() => {},
@@ -698,11 +770,11 @@ pub async fn login(
         }
         let closed = session.close().await;
         let keep = closed.is_ok()
-            && enrollment_ok
             && !tx.is_closed()
             && keep_login(active_owner.is_some(), failure(&result));
         let cleanup = profile.finish_login(keep);
         if let Some(owner) = active_owner
+            && !manual_rooms
             && result.is_err()
         {
             sqlx::query("UPDATE school_job SET state='cancelled',reason='session_ended',updated_at=now()
@@ -713,12 +785,25 @@ pub async fn login(
         closed?;
         result
     };
-    let result = crate::dispatch::mobile(&db, &student, refresh.is_some(), &tx, work).await;
+    let result = crate::dispatch::mobile(&db, &student, priority, &tx, work).await;
     let reason = failure(&result);
     if crate::dispatch::report(&db, reason).await.is_err() {
         eprintln!("SCHOOL_HEALTH_WRITE_FAILED");
     }
     result
+}
+
+// 手机票据不会授予后台权限。仅合并同一身份已独立授权的待办。
+async fn run_due(worker: &worker::Worker<'_>, person: &serde_json::Value) {
+    if std::env::var("YOUPU_ACADEMIC_WORKER").as_deref() == Ok("1") {
+        let batch = async {
+            sync::due(worker.db, worker.id).await?;
+            worker::drain(worker, person).await
+        };
+        if let Err(reason) = batch.await {
+            eprintln!("PERSONAL_SYNC {reason}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -807,6 +892,9 @@ mod tests {
         });
         assert!(!keep_login(true, failure(&partial)));
         assert!(keep_login(true, Some("term_not_open")));
+        assert!(keep_login(true, Some("jwts_browser_error")));
+        assert!(!keep_login(false, Some("jwts_browser_error")));
+        assert!(!keep_login(true, Some("identity_mismatch")));
         for error in ["no_week", "page_drift", "manual_dialog"] {
             assert!(!keep_login(true, Some(error)));
         }
@@ -838,48 +926,11 @@ mod tests {
         sync::init(&db).await.unwrap();
         let student = uuid::Uuid::new_v4().to_string();
         let id = identity(&db, &student).await.unwrap();
-        // 门户先核验本人时，教务页尚未返回也可交换会话；采集失败不撤销这次核验。
-        let (stages, observed) = watch::channel(Stage::Portal);
-        let academic = async {
-            tokio::task::yield_now().await;
-            assert!(matches!(*observed.borrow(), Stage::Verified));
-            Err::<(), _>("jwts_browser_error")
-        };
-        assert_eq!(
-            login_identity(&db, &student, &stages, async { Ok(()) }, academic).await,
-            Err("jwts_browser_error")
-        );
-        assert!(matches!(*observed.borrow(), Stage::Verified));
-        stages.send_replace(Stage::Portal);
-        assert_eq!(
-            login_identity(
-                &db,
-                &student,
-                &stages,
-                async { Err("identity_mismatch") },
-                async { Err::<(), _>("jwts_browser_error") }
-            )
-            .await,
-            Err("identity_mismatch")
-        );
+        // 只有本地有效账号和校方成功阶段，完全没有新教务页面，也能立即开放首页。
+        let (stages, observed) = watch::channel(Stage::Opening);
+        assert_eq!(portal_login(&db, &student, &stages).await, Ok(id));
         assert!(matches!(*observed.borrow(), Stage::Portal));
-        assert_eq!(
-            login_identity(
-                &db,
-                &student,
-                &stages,
-                async { Err("report_timeout") },
-                async { Ok(()) }
-            )
-            .await,
-            Ok((id, ()))
-        );
-        assert!(matches!(*observed.borrow(), Stage::Verified));
         assert_eq!(identity(&db, &student).await.unwrap(), id);
-        assert_eq!(
-            crate::rooms::verify_profile(&db, uuid::Uuid::new_v4(), &student, false).await,
-            Err("personal_profile_forbidden")
-        );
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let browser = Profile::fresh(&root).launch_mobile(false).await.unwrap();
         let tab = browser.browser().new_page("about:blank").await.unwrap();
@@ -907,7 +958,7 @@ mod tests {
             ]));
         }
         let mut week = json!({"title":"周课表(12/21-12/27)","options":{"xnxq":["2026秋季",["2026秋季"]],"zc":["第1周",["第1周","第2周"]]},"grid":grid});
-        let (tx, rx) = watch::channel(Stage::Verified);
+        let (tx, rx) = watch::channel(Stage::Schedule);
         let person = json!({"学号":student});
         // 空白本地页无法提供总表。本周先入库，中断、重复、调课、可疑空表按顺序复验。
         for (lesson, count) in [("甲", 1), ("甲", 1), ("乙", 2), ("", 2)] {
@@ -917,13 +968,12 @@ mod tests {
                 json!(format!("{lesson}\n教师[1]周\nA-1"))
             };
             let worker = worker::Worker {
-                browser: browser.browser(),
                 db: &db,
                 page: &tab,
                 id,
                 mobile_week: Some(&week),
             };
-            let result = collect(&worker, &person, true, &tx).await;
+            let result = collect(&worker, &person, true, &tx, None).await;
             if lesson.is_empty() {
                 assert!(matches!(result, Err("week_empty_unconfirmed")));
             } else {
@@ -954,7 +1004,6 @@ mod tests {
         let other_id = identity(&db, &other).await.unwrap();
         let profile = json!({"学号":other,"学校":"测试学校","校区":"A","姓名":"甲","性别":"女","学院":"X","专业":"Y","年级":"Z","班级":"B"});
         let single = worker::Worker {
-            browser: browser.browser(),
             db: &db,
             page: &tab,
             id: other_id,
@@ -1020,13 +1069,20 @@ mod tests {
         let profile = json!({"学号":other,"学校":"测试学校","校区":"A","姓名":"甲","性别":"女","学院":"X","专业":"Y","年级":"Z","班级":"B"});
         week["grid"][1][2] = json!("丙\n教师[1]周\nA-1");
         let first = worker::Worker {
-            browser: browser.browser(),
             db: &db,
             page: &tab,
             id: other_id,
             mobile_week: Some(&week),
         };
-        let _ = collect(&first, &profile, false, &tx).await;
+        let warning = initial_profile(&first, &profile).await.unwrap();
+        // 已有完整档案时，即使没有可读的个人信息页面也不再次采集。
+        assert_eq!(
+            initial_profile(&first, &json!({"学号":other}))
+                .await
+                .unwrap(),
+            None
+        );
+        let _ = collect(&first, &profile, false, &tx, warning).await;
         let order: Vec<String> =
             sqlx::query_scalar("SELECT section FROM school_job WHERE owner=$1 ORDER BY id LIMIT 3")
                 .bind(other_id)
@@ -1056,7 +1112,54 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert_eq!(identity(&db, &student).await, Err("no_schedule"));
+        stages.send_replace(Stage::Opening);
+        assert_eq!(
+            portal_login(&db, &student, &stages).await,
+            Err("identity_inactive")
+        );
+        assert!(matches!(*observed.borrow(), Stage::Opening));
+        // 没有周课表也要让已核实的本人进应用，并独立启动考试等其余缺项。
+        let owner = identity(&db, &uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let missing = worker::Worker {
+            db: &db,
+            id: owner,
+            page: &tab,
+            mobile_week: None,
+        };
+        let (notice, observed) = watch::channel(Stage::Schedule);
+        let absent = collect(&missing, &json!({}), true, &notice, None).await;
+        assert!(matches!(absent, Ok(Stage::ScheduleFailed("no_schedule"))));
+        assert!(keep_login(true, failure(&absent)));
+        let partial = collect(
+            &missing,
+            &json!({}),
+            true,
+            &notice,
+            Some("profile_incomplete"),
+        )
+        .await;
+        assert_eq!(failure(&partial), Some("profile_incomplete"));
+        assert!(!keep_login(true, failure(&partial)));
+        let _ = collect(&missing, &json!({}), false, &notice, None).await;
+        // 空白样页上的考试读取会中断，过程中仍可交换身份，不能提前报告采集结束。
+        assert!(matches!(
+            *observed.borrow(),
+            Stage::CollectingWithoutSchedule("exams")
+        ));
+        let jobs: Vec<String> =
+            sqlx::query_scalar("SELECT section FROM school_job WHERE owner=$1 ORDER BY id")
+                .bind(owner)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(jobs.first().map(String::as_str), Some("exams"));
+        assert!(!jobs.iter().any(|s| s == "schedule"));
+        assert_eq!(
+            sync::results(&db, owner, "schedule").await.unwrap(),
+            json!([])
+        );
         // 同一套个人信息解析在离线样页上覆盖有、无性别两种布局。
         let script = include_str!("read.js")
             .replace("https://jwts.hitwh.edu.cn", "null")
@@ -1064,7 +1167,7 @@ mod tests {
             .replace("__ARG__", "null")
             .replace("__FIELDS__", "['学院','性别']");
         for sex in ["", "<tr><th>性别：</th><td>女</td></tr>"] {
-            tab.set_content(format!(r#"<a href="about:blank" target="form">学分绩查询</a>
+            tab.set_content(format!(r#"<a href="about:blank" target="form">个人信息</a>
                 <iframe name="form" srcdoc="<table><tr><th>学院：</th><td>X</td></tr>{sex}</table>"></iframe>"#))
                 .await.unwrap();
             let data = tab
@@ -1073,6 +1176,19 @@ mod tests {
                 .unwrap()
                 .into_value::<serde_json::Value>()
                 .unwrap();
+            let no_schedule = include_str!("read.js")
+                .replace("https://jwts.hitwh.edu.cn", "null")
+                .replace("__OP__", "'open'")
+                .replace("__ARG__", "'个人课表查询'")
+                .replace("__FIELDS__", "[]");
+            assert_eq!(
+                tab.evaluate(no_schedule)
+                    .await
+                    .unwrap()
+                    .into_value::<String>()
+                    .unwrap(),
+                "no_schedule"
+            );
             assert_eq!(data["学院"], "X");
             assert_eq!(data["性别"].as_str(), (!sex.is_empty()).then_some("女"));
         }

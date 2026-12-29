@@ -146,15 +146,14 @@ pub(super) fn allocate(
     people.sort_by_key(|u| u.account);
     people.dedup_by_key(|u| u.account);
     let mut remaining: Vec<_> = people.iter().map(|p| p.limit).collect();
-    let legacy = !remaining.contains(&3);
-    let mut out = Vec::new();
+    let mut graph = graph::Graph::new(people.len());
+    let mut standard = BTreeMap::<u32, Vec<(u32, u32)>>::new();
+    let mut relaxed = BTreeMap::<u32, Vec<(u32, u32)>>::new();
     for combined in [true, false] {
-        let mut graph = graph::Graph::new(people.len());
-        let mut ranked = BTreeMap::<u16, Vec<(u32, u32)>>::new();
         let mut index: HashMap<_, Vec<usize>> = HashMap::new();
         let mut seen = vec![usize::MAX; people.len()];
         for (i, b) in people.iter().enumerate() {
-            if remaining[i] == 0 || (combined && b.mode != "combined") {
+            if combined && b.mode != "combined" {
                 continue;
             }
             for key in b.keys(combined) {
@@ -177,13 +176,15 @@ pub(super) fn allocate(
                         #[cfg(test)]
                         tests::CANDIDATES.update(|n| n + 1);
                         if let Some(score) = assess(a, b, &rules, combined) {
-                            if legacy {
-                                graph.connect(j, i, score.quality());
+                            let quality = score.quality();
+                            let pair = (j as u32, i as u32);
+                            if score.relaxed {
+                                relaxed.entry(quality).or_default().push(pair);
                             } else {
-                                ranked
-                                    .entry(score.quality())
-                                    .or_default()
-                                    .push((j as u32, i as u32));
+                                graph.connect(j, i, quality);
+                                if a.limit > 1 || b.limit > 1 {
+                                    standard.entry(quality).or_default().push(pair);
+                                }
                             }
                         }
                     }
@@ -191,36 +192,55 @@ pub(super) fn allocate(
                 index.entry((key, b.gender)).or_default().push(i);
             }
         }
-        // 同一对只入桶一次。高分优先，同分时先分第一张，再分第二、三张。
-        let mut pairs = if legacy { graph.pairs() } else { Vec::new() };
-        for bucket in ranked.values_mut().rev() {
-            for pass in 0..3 {
-                bucket.retain(|&(a, b)| {
-                    let (i, j) = (a as usize, b as usize);
-                    if remaining[i] == 0 || remaining[j] == 0 {
-                        return false;
-                    }
-                    if people[i].limit - remaining[i] > pass
-                        || people[j].limit - remaining[j] > pass
-                    {
-                        return true;
-                    }
+    }
+    // 先用标准边增广首张卡，再把剩余名额给未覆盖的人，最后按分数填充余卡。
+    let mut pairs = graph.pairs();
+    let first: HashSet<_> = pairs.iter().copied().collect();
+    for &(i, j) in &pairs {
+        remaining[i] -= 1;
+        remaining[j] -= 1;
+    }
+    for cover in [true, false] {
+        for bucket in standard.values_mut().rev() {
+            bucket.retain(|&(a, b)| {
+                let (i, j) = (a as usize, b as usize);
+                if remaining[i] == 0 || remaining[j] == 0 || first.contains(&(i, j)) {
+                    return false;
+                }
+                if cover && people[i].limit != remaining[i] && people[j].limit != remaining[j] {
+                    return true;
+                }
+                pairs.push((i, j));
+                remaining[i] -= 1;
+                remaining[j] -= 1;
+                false
+            });
+        }
+    }
+    // 放宽只用于补首张卡，双方都有卡时不补。先覆盖双方均空的组合。
+    for both in [true, false] {
+        for bucket in relaxed.values().rev() {
+            for &(a, b) in bucket {
+                let (i, j) = (a as usize, b as usize);
+                let left = people[i].limit == remaining[i];
+                let right = people[j].limit == remaining[j];
+                if remaining[i] > 0
+                    && remaining[j] > 0
+                    && (left || right)
+                    && (left && right) == both
+                {
                     pairs.push((i, j));
                     remaining[i] -= 1;
                     remaining[j] -= 1;
-                    false
-                });
-            }
-        }
-        for (i, j) in pairs {
-            let (a, b) = (&people[i], &people[j]);
-            if let Some(score) = assess(a, b, &rules, combined) {
-                out.push((a.account, b.account, score.result(a, b, &rules)));
-                if legacy {
-                    remaining[i] = 0;
-                    remaining[j] = 0;
                 }
             }
+        }
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for (i, j) in pairs {
+        let (a, b) = (&people[i], &people[j]);
+        if let Some(score) = assess(a, b, &rules, a.mode == "combined" && b.mode == "combined") {
+            out.push((a.account, b.account, score.result(a, b, &rules)));
         }
     }
     #[cfg(test)]

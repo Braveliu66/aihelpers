@@ -21,7 +21,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 internal data class DiscussionRow(val id: String, val parent: String?, val author: String,
-    val body: String, val date: String, val accepted: Boolean = false)
+    val body: String, val date: String, val accepted: Boolean = false, val byline: PublicAuthor = PublicAuthor(author))
 
 internal fun discussionGroups(ids: List<String>, parents: Map<String,String?>): Map<String,List<String>> {
     val known = ids.toSet()
@@ -85,7 +85,7 @@ internal fun DiscussionSheet(rows: List<DiscussionRow>, busy: Boolean, limit: In
                                 val parent = byId[r.parent]
                                 Column(Modifier.padding(start = if (id == root) 0.dp else 34.dp,top = 10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        AuthorName(r.author,Modifier.weight(1f),large = id == root)
+                                        PublishedBy(r.byline,Modifier.weight(1f),large = id == root)
                                         if (r.accepted) Text("✓ 已采纳",color = c.primary,fontSize = 13.sp)
                                     }
                                     Column(Modifier.padding(start = if (id == root) 40.dp else 25.dp)) {

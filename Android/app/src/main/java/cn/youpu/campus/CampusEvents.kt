@@ -51,7 +51,7 @@ internal data class CampusEvent(
     val host: String = "", val link: String = "", val poster: String = "", val qr: String = "",
     val visible: EventScope = EventScope(), val eligible: EventScope = EventScope(),
     val sessions: List<EventSession> = emptyList(), val benefits: List<EventBenefit> = emptyList(), val note: String = "",
-    val orgIntro: String = ""
+    val orgIntro: String = "", val byline: PublicAuthor? = null
 ) {
     // 服务端活动 ID 为 UUID。本机样例不能报名、上报或同步。
     val localExample get() = source=="preview" && id.startsWith("local-example-")
@@ -71,7 +71,6 @@ internal data class CampusEvent(
     fun fit(me: EventIdentity) = if (source == "school" && eligible == EventScope()) EventFit.UNKNOWN else eligible.fit(me)
     fun problem(): String? {
         if (title.isBlank() || title.length > 100) return "请填写不超过 100 字的标题"
-        if (orgId.isBlank() && (nickname.isBlank() || nickname.length > 30)) return "请填写不超过 30 字的昵称"
         if (summary.length > 3000 || host.length > 100) return "概述最多 3000 字，主办方最多 100 字"
         if (link.isNotBlank() && !eventLink(link)) return "请检查活动来源链接"
         if (sessions.size !in 1..20 || sessions.distinctBy { it.id }.size != sessions.size) return "请保留 1 到 20 个不同场次"
@@ -92,12 +91,12 @@ internal data class CampusEvent(
     fun submit(images: Map<String,String>) = JSONObject().apply {
         put("op","submit")
         if (id.isNotBlank()) { put("id",id); put("version",version) }
-        put("orgId",orgId); put("nickname",nickname.trim()); put("title",title.trim())
+        put("orgId",orgId); put("title",title.trim())
         put("summary",summary.trim()); put("kind",kind); put("host",host.trim()); put("link",link.trim())
         put("visible",visible.json()); put("eligible",eligible.json())
         put("sessions",JSONArray(sessions.map { it.json() }))
         put("benefits",JSONArray(benefits.map { it.json(eligible) }))
-        for (key in listOf("avatar","poster","qr")) images[key]?.let { put(key,it) }
+        for (key in listOf("poster","qr")) images[key]?.let { put(key,it) }
     }
 }
 
@@ -118,7 +117,7 @@ internal fun readCampusEvent(row: JSONObject) = with(row) {
         },rows("benefits").map {
             EventBenefit(it.getString("type"),it.optString("amount"),it.optString("unit"),it.optString("label"),
                 it.optString("condition"),it.scope("scope"))
-        },optString("note"),optString("orgIntro"))
+        },optString("note"),optString("orgIntro"),optJSONObject("byline")?.let { publicAuthor(it,optString("nickname")) })
 }
 
 internal fun newEventSession(start: LocalDateTime) = EventSession(UUID.randomUUID().toString(),start.withSecond(0).withNano(0))

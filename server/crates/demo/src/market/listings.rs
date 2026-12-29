@@ -1,4 +1,4 @@
-use super::{DbJson, INVALID, Reply, User, uuid};
+use super::{INVALID, Reply, User, uuid};
 use axum::{Json, http::StatusCode};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{
@@ -13,22 +13,33 @@ use uuid::Uuid;
 const MISSING: StatusCode = StatusCode::NOT_FOUND;
 const ERROR: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 
-pub async fn list(db: &PgPool, me: &User, scope: &str) -> Reply {
+#[cfg(test)]
+async fn list(db: &PgPool, me: &User, scope: &str) -> Reply {
+    list_cached(db, me, scope, None).await
+}
+
+pub async fn list_cached(
+    db: &PgPool,
+    me: &User,
+    scope: &str,
+    cache: Option<&crate::browse::Browse>,
+) -> Reply {
     match scope {
         "campus" if me.school.is_none() => return Err(StatusCode::FORBIDDEN),
         "campus" | "city" | "mine" | "favorites" => (),
         _ => return Err(INVALID),
     }
-    let items: Vec<DbJson<Value>> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',i.id,'title',i.title,'price',i.price,
-            'category',i.category,'condition',i.condition,'description',i.description,
-            'place',i.place,'scope',i.scope,'seller',market.person(p,$2),
+    let mut items: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',i.id,'_card',i.id,'scope',i.scope,'seller',market.publisher(p,$2,
+                campus.signature(a,o,CASE WHEN g.legacy THEN p.nickname END)),
             'photo',i.photo IS NOT NULL,'favorite',f.item IS NOT NULL,
             'reserved',i.reserved IS NOT NULL,'reservedForMe',coalesce(t.buyer=$1,false),
             'createdAt',floor(extract(epoch FROM g.created_at)*1000)::bigint)
          FROM market.visible_items($1,$2) v
          JOIN market.item i ON i.id=v.id JOIN market.grp g ON g.id=i.id
          JOIN market.people p ON p.account_id=g.seller
+         JOIN campus.appearance a ON a.account=g.seller
+         LEFT JOIN campus.event_org o ON o.id=g.org
          LEFT JOIN market.favorite f ON f.item=i.id AND f.owner=$1
          LEFT JOIN market.thread t ON t.id=i.reserved
          WHERE CASE $3::text WHEN 'campus' THEN g.school=$2
@@ -42,6 +53,10 @@ pub async fn list(db: &PgPool, me: &User, scope: &str) -> Reply {
     .fetch_all(db)
     .await
     .map_err(|_| ERROR)?;
+    let cache = cache.filter(|_| matches!(scope, "campus" | "city"));
+    crate::appearance::cards::Cards::Market
+        .fill(db, cache, &mut items)
+        .await?;
     Ok(Json(json!({"items":items})))
 }
 
@@ -142,16 +157,26 @@ async fn publish(db: &PgPool, me: &User, body: &Value) -> Reply {
                 .map_err(|_| ERROR)??,
         )
     };
+    let org = body
+        .get("orgId")
+        .filter(|value| !value.is_null())
+        .map(uuid)
+        .transpose()?;
+    let mut tx = db.begin().await.map_err(|_| ERROR)?;
+    if let Some(id) = org {
+        crate::appearance::organization(&mut tx, id, me.id).await?;
+    }
     let item: Uuid = sqlx::query_scalar(
         "WITH new_group AS (
-            INSERT INTO market.grp(seller,school)
-            SELECT account_id,school FROM market.people WHERE account_id=$1 AND school=$2 RETURNING id)
+            INSERT INTO market.grp(seller,school,org)
+            SELECT account_id,school,$11 FROM market.people WHERE account_id=$1 AND school=$2 RETURNING id)
          INSERT INTO market.item(id,scope,title,price,category,condition,place,description,photo)
             SELECT id,$3,$4,$5,$6,$7,$8,$9,$10 FROM new_group RETURNING id",
     )
     .bind(me.id).bind(school).bind(scope).bind(title).bind(price).bind(category)
-    .bind(condition).bind(place).bind(description).bind(photo)
-    .fetch_optional(db).await.map_err(|_| ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
+    .bind(condition).bind(place).bind(description).bind(photo).bind(org)
+    .fetch_optional(&mut *tx).await.map_err(|_| ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
+    tx.commit().await.map_err(|_| ERROR)?;
     Ok(Json(json!({"ok":true,"id":item})))
 }
 
@@ -328,8 +353,33 @@ mod tests {
             action(&db, &guest, &post).await.unwrap_err(),
             StatusCode::FORBIDDEN
         );
+        let org: Uuid = sqlx::query_scalar(
+            "INSERT INTO campus.event_org(account,name) VALUES($1,'模拟集市组织') RETURNING id",
+        )
+        .bind(seller.id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        post["orgId"] = json!(org);
+        assert_eq!(
+            action(&db, &campus, &post).await.unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
         let id = action(&db, &seller, &post).await.unwrap().0["id"].clone();
         let item = Uuid::parse_str(id.as_str().unwrap()).unwrap();
+        sqlx::query("UPDATE campus.event_org SET active=false WHERE id=$1")
+            .bind(org)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            action(&db, &seller, &post).await.unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        let mine = list(&db, &seller, "mine").await.unwrap().0;
+        assert_eq!(mine["items"][0]["seller"]["name"], "模拟集市组织");
+        assert_eq!(mine["items"][0]["seller"]["byline"]["orgVerified"], false);
+        post.as_object_mut().unwrap().remove("orgId");
         assert!(photo(&db, &campus, item).await.is_ok());
         assert!(photo(&db, &guest, item).await.is_err());
         assert_eq!(

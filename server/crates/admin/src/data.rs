@@ -23,68 +23,43 @@ mod collector_tests {
             .unwrap();
         assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
         youpu_school::sync::init(&db).await.unwrap();
-        let add = json!({"alias":"room-test","school":"hitwh","campus":"威海","section":"rooms","reason":"fixture"});
-        assert!(
-            change(
-                &db,
-                "test",
-                "collectors/add",
-                &json!({"section":"scores","reason":"test"})
-            )
-            .await
-            .is_err()
-        );
-        assert!(change(&db, "test", "collectors/add", &add).await.is_ok());
-        let list = read(&db, "collectors", Filter::default())
-            .await
-            .ok()
-            .unwrap();
+        let (id, profile): (i64, String) = sqlx::query_as(
+            "INSERT INTO management.public_collector(alias,last_error)
+             VALUES('room-test','jwts_browser_error') RETURNING id,profile::text",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO management.collector_login(profile,sealed) VALUES($1::uuid,'fixture-private')")
+            .bind(&profile).execute(&db).await.unwrap();
+        let req = json!({"id":id,"reason":"fixture","alias":"room-test","school":"hitwh",
+            "campus":"威海","section":"rooms","authorized":true,"student":"00001111","password":"fixture-private"});
+        for op in ["add", "configure", "verify", "enable", "disable"] {
+            assert!(change(&db, "test", &format!("collectors/{op}"), &req).await.is_err());
+        }
+        let list = read(&db, "collectors", Filter::default()).await.ok().unwrap();
         let row = list["items"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|v| v["alias"] == "room-test")
+            .find(|v| v["id"] == id)
             .unwrap();
-        assert_eq!(row["state"], "new");
-        assert!(row.get("profile").is_none());
-        let id = row["id"].as_i64().unwrap();
+        assert_eq!(row, &json!({"id":id,"alias":"room-test","state":"inactive"}));
+        assert!(list["rooms"]["state"].is_string());
+        assert!(list["rooms"].get("checked_at").is_some());
+        assert!(!list.to_string().contains("fixture-private"));
+        assert!(!list.to_string().contains(profile.as_str()));
         let req = json!({"id":id,"reason":"fixture"});
-        let recipient:i64=sqlx::query_scalar("INSERT INTO app_account(username,password_hash) VALUES(uuidv7()::text,'test') RETURNING id").fetch_one(&db).await.unwrap();
-        let mut config=json!({"id":id,"reason":"fixture","recipient":recipient.to_string(),"student":"00001111","password":"fixture-private"});
-        assert!(change(&db,"test","collectors/configure",&config).await.is_err());
-        config["authorized"]=json!(true);
-        assert!(change(&db,"test","collectors/configure",&config).await.is_ok());
-        assert!(change(&db,"test","collectors/configure",&config).await.is_err());
-        let result=read(&db,"collectors",Filter::default()).await.ok().unwrap();
-        assert!(!result.to_string().contains("fixture-private"));
-        assert!(!result.to_string().contains("00001111"));
-        let profile:String=sqlx::query_scalar("UPDATE management.public_collector SET state='new' WHERE id=$1 RETURNING profile::text")
-            .bind(id).fetch_one(&db).await.unwrap();
-        sqlx::query("DELETE FROM app_account WHERE id=$1").bind(recipient).execute(&db).await.unwrap();
-        youpu_school::collector::forget(profile.parse().unwrap()).unwrap();
-        assert!(
-            change(&db, "test", "collectors/enable", &req)
-                .await
-                .is_err()
-        );
-        assert!(change(&db, "test", "collectors/verify", &req).await.is_ok());
-        assert!(
-            change(&db, "test", "collectors/enable", &req)
-                .await
-                .is_err()
-        );
-        sqlx::query("UPDATE management.public_collector SET state='ready' WHERE id=$1")
-            .bind(id)
-            .execute(&db)
-            .await
-            .unwrap();
-        for op in ["enable", "disable", "remove"] {
-            assert!(
-                change(&db, "test", &format!("collectors/{op}"), &req)
-                    .await
-                    .is_ok()
-            );
+        assert!(change(&db, "test", "collectors/remove", &req).await.is_ok());
+        assert!(change(&db, "test", "collectors/remove", &req).await.is_err());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM management.public_collector p
+            JOIN management.collector_login l USING(profile)
+            WHERE p.id=$1 AND p.state='removing' AND length(l.sealed)=0 AND l.recipient IS NULL)")
+            .bind(id).fetch_one(&db).await.unwrap());
+        for enabled in [true,false] {
+            assert!(change(&db,"test","sources/enable",&json!({"channel":"startup","enabled":enabled,"reason":"fixture"})).await.is_ok());
         }
+        assert!(change(&db,"test","sources/enable",&json!({"channel":"unknown","enabled":true,"reason":"fixture"})).await.is_err());
         assert!(
             change(&db, "test", "collectors/enable", &req)
                 .await
@@ -100,7 +75,7 @@ mod collector_tests {
 }
 #[cfg(test)]
 #[path = "friendship_tests.rs"]
-mod friendship_tests;
+pub(crate) mod friendship_tests;
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 pub struct Filter {
@@ -134,7 +109,8 @@ pub async fn audit<'a>(
     Ok(())
 }
 const SOURCES:&str="SELECT row_to_json(x)::jsonb FROM (
- SELECT a.channel,a.name,a.site,a.permitted,s.paused,a.attempt,a.checked_at,a.next_check,a.last_error,
+ SELECT a.channel,a.name,a.site,a.permitted,s.paused,a.attempt,a.checked_at,a.next_check,s.heartbeat,
+ coalesce(a.last_error,CASE WHEN a.checked_at<now()-interval '2 days' THEN 'stale' END) last_error,
  coalesce(a.lease_until>now(),false) running,
  (SELECT count(*) FROM campus.feed_visible v WHERE v.channel=a.channel) articles,
  (SELECT count(*) FROM campus.feed_visible v WHERE v.channel=a.channel AND (SELECT body IS NULL FROM campus.feed_article WHERE id=v.id) AND campus.needs_body(channel,publisher,facts)) pending,
@@ -169,15 +145,18 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
     return Ok(json!({"summary":summary,"jobs":jobs,"sources":sources,"audit":audit}))
  }
  "sources"=>sqlx::query_scalar(SOURCES).fetch_all(db).await?,
- "collectors"=>sqlx::query_scalar("SELECT jsonb_build_object('id',id,'alias',alias,'school',school,
- 'sections',jsonb_build_array('rooms','notice','lecture','abroad','disclosure','job','internship','startup','fair'),
- 'automatic',EXISTS(SELECT FROM management.collector_login l WHERE l.profile=p.profile),
- 'waiting',EXISTS(SELECT FROM management.collector_challenge c WHERE c.profile=p.profile AND c.revision=p.revision AND expires>now()),
- 'campus',campus,'section',section,'state',state,'checked_at',checked_at,'last_error',last_error,
- 'running',state='enabled' AND (EXISTS(SELECT FROM campus.feed_source WHERE lease IS NOT NULL AND lease_until>now())
- OR EXISTS(SELECT FROM school_room_run WHERE school='hitwh'
- AND run_date=(now() AT TIME ZONE 'Asia/Shanghai')::date AND state='running')))
- FROM management.public_collector p ORDER BY id").fetch_all(db).await?,
+ "collectors"=>return Ok(sqlx::query_scalar("WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS day)
+    SELECT jsonb_build_object('items',coalesce((SELECT jsonb_agg(jsonb_build_object(
+       'id',id,'alias',alias,'state',CASE WHEN state='removing' THEN 'removing' ELSE 'inactive' END) ORDER BY id)
+       FROM management.public_collector),'[]'::jsonb),
+       'rooms',jsonb_build_object('state',CASE
+          WHEN r.state IN ('running','done','interrupted') THEN r.state
+          WHEN r.state IS NOT NULL THEN 'failed'
+          WHEN EXISTS(SELECT FROM campus.feed_term WHERE school='hitwh' AND today.day BETWEEN starts AND ends) THEN 'waiting'
+          ELSE 'outside_term' END,
+          'checked_at',(SELECT max(checked_at) FROM campus.room_weeks WHERE school='hitwh' AND campus='威海')))
+    FROM today LEFT JOIN school_room_run r ON r.school='hitwh' AND r.run_date=today.day")
+    .fetch_one(db).await?),
  "accounts"=>sqlx::query_scalar("SELECT to_jsonb(x) FROM (SELECT a.id,CASE WHEN password_hash IS NOT NULL THEN username END username,
  CASE WHEN password_hash IS NULL THEN 'school' ELSE 'user' END kind,registered_at,disabled,
  (SELECT count(*) FROM app_session WHERE account_id=a.id AND coalesce(device_until,expires_at)>now()) sessions
@@ -198,6 +177,7 @@ pub async fn read(db: &PgPool, path: &str, q: Filter) -> Result<Value> {
  };
     Ok(json!({"items":items}))
 }
+
 pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<Value> {
     if path.starts_with("notices/") {
         return notices::action(db, actor, path, v).await;
@@ -217,97 +197,21 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
             tx.commit().await?;
             return Ok(result);
         }
-        "collectors/add" => {
-            let alias = field(v, "alias")?;
-            if v["school"] != "hitwh"
-                || v["campus"] != "威海"
-                || v["section"] != "rooms"
-                || alias.len() > 40
-                || !alias.as_bytes()[0].is_ascii_alphabetic()
-                || !alias
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            {
-                return Err(INVALID);
-            }
-            target = format!("{alias} hitwh/rooms");
-            sqlx::query(
-                "INSERT INTO management.public_collector(alias) VALUES($1) ON CONFLICT DO NOTHING",
-            )
-            .bind(alias)
-            .execute(&mut *tx)
-            .await?
-        }
-        "collectors/configure" => {
-            if v["authorized"] != true {
-                return Err(INVALID);
-            }
-            let student = field(v, "student")?;
-            let recipient = field(v, "recipient")?.parse::<i64>().map_err(|_| INVALID)?;
-            let profile:String=sqlx::query_scalar("SELECT profile::text FROM management.public_collector
-                WHERE id=$1 AND state IN ('new','ready') AND EXISTS(SELECT FROM app_account WHERE id=$2 AND NOT disabled)
-                AND NOT EXISTS(SELECT FROM school_identity WHERE school='hitwh' AND student=$3) FOR UPDATE")
-                .bind(id()?).bind(recipient).bind(student).fetch_optional(&mut *tx).await?.ok_or(CONFLICT)?;
-            let sealed =
-                youpu_school::collector::credentials(&profile, student, field(v, "password")?)
-                    .map_err(|_| INVALID)?;
-            sqlx::query("INSERT INTO management.collector_login(profile,recipient,sealed) VALUES($1::uuid,$2,$3)
-                ON CONFLICT(profile) DO UPDATE SET recipient=$2,sealed=$3,verified_at=NULL")
-                .bind(&profile).bind(recipient).bind(sealed).execute(&mut *tx).await?;
-            sqlx::query("UPDATE management.public_collector SET state='verifying',revision=revision+1,changed_at=now(),last_error=NULL WHERE id=$1")
-                .bind(id()?).execute(&mut *tx).await?;
-            audit(
-                &mut *tx,
-                actor,
-                path,
-                &id()?.to_string(),
-                "授权公共采集专用教务账号自动续登",
-                true,
-            )
-            .await?;
-            tx.commit().await?;
-            return Ok(json!({"ok":true}));
-        }
-        "collectors/verify" | "collectors/enable" | "collectors/disable" | "collectors/remove" => {
-            let (from, to) = match path {
-                "collectors/verify" => ("new,ready", "verifying"),
-                "collectors/enable" => ("ready", "enabled"),
-                "collectors/disable" => ("enabled", "ready"),
-                _ => ("new,ready,enabled,verifying", "removing"),
-            };
+        // 旧配置只允许清理。先清空凭据并撤销旧版本，再由服务清理历史浏览器目录。
+        "collectors/remove" => {
             let alias: String = sqlx::query_scalar(
                 "UPDATE management.public_collector
-                SET state=$3,revision=revision+1,changed_at=now(),last_error=NULL
-                WHERE id=$1 AND state=ANY(string_to_array($2,',')) RETURNING alias",
+                 SET state='removing',revision=revision+1,changed_at=now(),last_error=NULL
+                 WHERE id=$1 AND state<>'removing' RETURNING alias",
             )
             .bind(id()?)
-            .bind(from)
-            .bind(to)
             .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| {
-                if e.as_database_error()
-                    .is_some_and(|e| e.is_unique_violation())
-                {
-                    CONFLICT
-                } else {
-                    e.into()
-                }
-            })?
+            .await?
             .ok_or(CONFLICT)?;
-            if to == "removing" {
-                sqlx::query("UPDATE management.collector_login SET sealed=''::bytea,recipient=NULL WHERE profile=(SELECT profile FROM management.public_collector WHERE id=$1)")
-                    .bind(id()?).execute(&mut *tx).await?;
-            }
-            audit(
-                &mut *tx,
-                actor,
-                path,
-                &format!("{alias} hitwh/rooms"),
-                reason,
-                true,
-            )
-            .await?;
+            sqlx::query("UPDATE management.collector_login SET sealed=''::bytea,recipient=NULL
+                WHERE profile=(SELECT profile FROM management.public_collector WHERE id=$1)")
+                .bind(id()?).execute(&mut *tx).await?;
+            audit(&mut *tx, actor, path, &format!("{alias} hitwh/rooms"), reason, true).await?;
             tx.commit().await?;
             return Ok(json!({"ok":true}));
         }
@@ -368,6 +272,15 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
             .bind(session)
             .execute(&mut *tx)
             .await?
+        }
+        "sources/enable" => {
+            let enabled = v["enabled"].as_bool().ok_or(INVALID)?;
+            let ch = field(v, "channel")?;
+            youpu_school::campus::Channel::parse(ch).map_err(|_| INVALID)?;
+            target = format!("{ch} enabled={enabled}");
+            sqlx::query("UPDATE campus.feed_source SET enabled=$2,paused=false,
+              next_check=((now() AT TIME ZONE 'Asia/Shanghai')::date+time '08:00') AT TIME ZONE 'Asia/Shanghai'
+              WHERE channel=$1 AND enabled<>$2").bind(ch).bind(enabled).execute(&mut *tx).await?
         }
         "sources/pause" => {
             let paused = v["paused"].as_bool().ok_or(INVALID)?;

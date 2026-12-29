@@ -170,7 +170,12 @@ pub async fn handle(s: &Service, h: &HeaderMap, path: &str, v: Value) -> Result<
     let mut body = json!({"username":name});
     if !matches!(
         path,
-        "auth/login" | "auth/logout" | "auth/enroll" | "auth/password" | "auth/confirm"
+        "auth/login"
+            | "auth/logout"
+            | "auth/enroll"
+            | "auth/password"
+            | "auth/confirm"
+            | "auth/review-device"
     ) {
         return Err(INVALID);
     }
@@ -184,6 +189,26 @@ pub async fn handle(s: &Service, h: &HeaderMap, path: &str, v: Value) -> Result<
         }
     }
     match path {
+        "auth/review-device" => {
+            let label = field(&v, "label")?.trim();
+            if label.chars().count() > 40 || label.chars().any(char::is_control) {
+                return Err(INVALID);
+            }
+            let code = hex::encode(random::<16>());
+            let mut tx = s.db.begin().await?;
+            let id: String = sqlx::query_scalar(
+                "INSERT INTO management.review_device(actor,label,pair_digest)
+                 VALUES($1,$2,$3) RETURNING id::text",
+            )
+            .bind(&name)
+            .bind(label)
+            .bind(Sha256::digest(&code).to_vec())
+            .fetch_one(&mut *tx)
+            .await?;
+            data::audit(&mut *tx, &name, path, &id, "签发手机审核配对码", true).await?;
+            tx.commit().await?;
+            return Ok(Json(json!({"id":id,"code":code})).into_response());
+        }
         "auth/login" => {
             let raw = hex::encode(random::<32>());
             auth.sessions
@@ -243,6 +268,133 @@ pub async fn handle(s: &Service, h: &HeaderMap, path: &str, v: Value) -> Result<
         );
     }
     Ok(response)
+}
+
+pub async fn devices(db: &PgPool, actor: &str) -> Result<Value> {
+    let items: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',id,'label',label,'created',created,'paired',paired)
+         FROM management.review_device WHERE actor=$1 AND revoked IS NULL
+         AND (paired IS NOT NULL OR created>now()-interval '5 minutes') ORDER BY created DESC",
+    )
+    .bind(actor)
+    .fetch_all(db)
+    .await?;
+    Ok(json!({"items":items}))
+}
+
+pub async fn revoke_device(db: &PgPool, actor: &str, v: &Value) -> Result<Response> {
+    let id = field(v, "id")?;
+    let reason = field(v, "reason")?;
+    if reason.chars().count() > 150 || reason.contains('\0') {
+        return Err(INVALID);
+    }
+    let mut tx = db.begin().await?;
+    let n = sqlx::query(
+        "UPDATE management.review_device SET revoked=now()
+         WHERE id::text=$1 AND actor=$2 AND revoked IS NULL",
+    )
+    .bind(id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await?;
+    if n.rows_affected() != 1 {
+        return Err(CONFLICT);
+    }
+    data::audit(&mut *tx, actor, "review-devices/revoke", id, reason, true).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})).into_response())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn review_device_requires_origin_fresh_password_and_otp_then_revokes() {
+    let db = crate::data::friendship_tests::review_db().await;
+    let name = "review_fixture";
+    let password = hex::encode(random::<16>());
+    let secret = random::<20>();
+    let key = random::<32>();
+    sqlx::query("INSERT INTO management.owner(username,hash,secret) VALUES($1,$2,$3)")
+        .bind(name)
+        .bind(hash(&password).unwrap())
+        .bind(seal(&key, &secret))
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut auth = Auth::default();
+    let raw = hex::encode(random::<32>());
+    auth.sessions
+        .insert(Sha256::digest(&raw).into(), (name.into(), Instant::now()));
+    let s = Arc::new(Service {
+        endpoints: monitor::Endpoints::new(false),
+        db: db.clone(),
+        auth: Mutex::new(auth),
+        key,
+        samples: RwLock::new(Value::Null),
+        last_view: RwLock::new(None),
+        alerts: RwLock::new(Value::Null),
+        http: reqwest::Client::new(),
+        metrics_password: String::new(),
+    });
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, format!("{COOKIE}{raw}").parse().unwrap());
+    let path = || Path("auth/review-device".to_string());
+    let input = |pass: &str| {
+        Json(json!({"label":"审核测试","password":pass,
+        "code":otp(name,secret.to_vec()).generate_current().unwrap()}))
+    };
+    assert!(matches!(
+        write(State(s.clone()), headers.clone(), path(), input(&password)).await,
+        Err(Error(Code::FORBIDDEN, _))
+    ));
+    headers.insert(header::ORIGIN, ORIGIN.parse().unwrap());
+    assert!(matches!(
+        write(State(s.clone()), headers.clone(), path(), input("invalid")).await,
+        Err(Error(Code::FORBIDDEN, _))
+    ));
+    // 避开本机验证密码时恰好跨过动态码窗口，保持与正式入口相同的零容差。
+    let remaining = 30 - chrono::Utc::now().timestamp().rem_euclid(30);
+    if remaining < 6 {
+        tokio::time::sleep(Duration::from_secs(remaining as u64)).await;
+    }
+    let pair = input(&password);
+    let response = write(State(s.clone()), headers.clone(), path(), pair.clone())
+        .await
+        .map_err(|e| e.0)
+        .unwrap();
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    assert!(matches!(
+        write(State(s.clone()), headers.clone(), path(), pair).await,
+        Err(Error(Code::FORBIDDEN, _))
+    ));
+    let bytes = axum::body::to_bytes(response.into_body(), 2048)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let listed = devices(&db, name).await.map_err(|e| e.0).unwrap();
+    assert_eq!(listed["items"][0]["id"], body["id"]);
+    assert!(!listed.to_string().contains(body["code"].as_str().unwrap()));
+    let revoke = Json(json!({"id":body["id"],"reason":"撤销合成手机"}));
+    assert!(
+        write(
+            State(s),
+            headers,
+            Path("review-devices/revoke".into()),
+            revoke
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        devices(&db, name).await.map_err(|e| e.0).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query("DELETE FROM management.owner WHERE username=$1")
+        .bind(name)
+        .execute(&db)
+        .await
+        .unwrap();
 }
 
 #[test]

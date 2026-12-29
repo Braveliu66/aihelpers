@@ -23,7 +23,7 @@ pub(super) async fn read(db: &PgPool, q: &Filter, offset: i64) -> Result<Value> 
         }
         "members"=>sqlx::query_scalar("SELECT jsonb_build_object('id',p.public_id,'nickname',p.nickname,
               'paused',p.paused,'suspended',p.suspended,'eligible',i.account IS NOT NULL)
-              FROM friendship.profile p LEFT JOIN academic.friendship_identity i USING(account)
+              FROM friendship.profile p LEFT JOIN friendship.identity i USING(account)
               WHERE $1='' OR p.public_id::text=$1 OR strpos(p.nickname,$1)>0
               ORDER BY p.suspended DESC,p.public_id LIMIT 20 OFFSET $2")
                 .bind(&q.q).bind(offset).fetch_all(db).await?,
@@ -63,7 +63,11 @@ pub(super) async fn change(tx: &mut Tx<'_>, v: &Value) -> Result<String> {
     }
     let id = field(v, "id")?;
     match action {
-        "approve" | "return" => review(tx, id, action == "approve").await?,
+        "approve" | "return" => {
+            if !crate::review::friendship(tx, id, action == "approve").await? {
+                return Err(CONFLICT);
+            }
+        }
         "suspend" | "restore" => {
             let account: i64 = sqlx::query_scalar(
                 "UPDATE friendship.profile SET suspended=$2
@@ -107,43 +111,6 @@ pub(super) async fn change(tx: &mut Tx<'_>, v: &Value) -> Result<String> {
     Ok(format!("{action} {id}"))
 }
 
-async fn review(tx: &mut Tx<'_>, id: &str, approve: bool) -> Result<()> {
-    // 先锁定资料行，与用户重新提交时的加锁顺序一致。旧审核号不能批准新内容。
-    let kind:String=sqlx::query_scalar("SELECT r.kind FROM friendship.review r
-         JOIN friendship.profile p USING(account) WHERE r.id::text=$1 AND r.state='pending' FOR UPDATE OF p")
-        .bind(id).fetch_optional(&mut **tx).await?.ok_or(CONFLICT)?;
-    if approve {
-        let n=match kind.as_str(){
-            "card"=>sqlx::query("UPDATE friendship.profile p SET nickname=r.content->>'nickname',intro=r.content->>'intro',
-                 avatar=coalesce(r.content->>'avatar',p.avatar)
-                 FROM friendship.review r WHERE p.account=r.account AND r.id::text=$1 AND r.state='pending'
-                 AND p.draft @> r.content").bind(id).execute(&mut **tx).await?,
-            "weekly"=>sqlx::query("UPDATE friendship.registration g SET card=g.card||r.content
-                 FROM friendship.review r WHERE g.account=r.account AND g.round_id=r.round_id
-                 AND r.id::text=$1 AND r.state='pending' AND g.data->'request' @> r.content")
-                 .bind(id).execute(&mut **tx).await?,
-            "notes"=>return finish(tx,id,true).await,
-            _=>return Err(CONFLICT)
-        };
-        if n.rows_affected() != 1 {
-            return Err(CONFLICT);
-        }
-    }
-    finish(tx, id, approve).await
-}
-
-async fn finish(tx: &mut Tx<'_>, id: &str, approve: bool) -> Result<()> {
-    let n =
-        sqlx::query("UPDATE friendship.review SET state=$2 WHERE id::text=$1 AND state='pending'")
-            .bind(id)
-            .bind(if approve { "approved" } else { "returned" })
-            .execute(&mut **tx)
-            .await?;
-    if n.rows_affected() != 1 {
-        return Err(CONFLICT);
-    }
-    Ok(())
-}
 
 fn string(v: &Value, limit: usize) -> bool {
     v.as_str()

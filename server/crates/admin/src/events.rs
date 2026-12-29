@@ -97,36 +97,20 @@ pub(super) async fn change(tx: &mut Tx<'_>, v: &Value, reason: &str) -> Result<S
         return Ok(format!("处理举报 {id} v{version}"));
     }
 
-    // 与作者修改、撤销使用相同的活动行锁。拿锁后的状态校验失败时整个事务回滚。
-    let org: bool =
-        sqlx::query_scalar("SELECT org IS NOT NULL FROM campus.event WHERE id::text=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(CONFLICT)?;
-    let (label, affected) = match action {
-        "approve" | "return" if !org => {
-            let (label, state, note) = if action == "approve" {
-                sqlx::query("UPDATE campus.event_revision SET state='old' WHERE event=$1::text::uuid AND state='published'")
-                    .bind(id).execute(&mut **tx).await?;
-                ("通过投稿", "published", "")
-            } else {
-                ("退回投稿", "rejected", reason)
-            };
-            (
-                label,
-                sqlx::query(
-                    "UPDATE campus.event_revision SET state=$3,note=$4
-                 WHERE event=$1::text::uuid AND version=$2 AND state='pending'",
-                )
-                .bind(id)
-                .bind(version)
-                .bind(state)
-                .bind(note)
-                .execute(&mut **tx)
-                .await?,
-            )
+    if matches!(action, "approve" | "return") {
+        let approve = action == "approve";
+        if !crate::review::event(tx, id, version, approve, reason).await? {
+            return Err(CONFLICT);
         }
+        let label = if approve { "通过投稿" } else { "退回投稿" };
+        return Ok(format!("{label} {id} v{version}"));
+    }
+    sqlx::query("SELECT id FROM campus.event WHERE id::text=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(CONFLICT)?;
+    let (label, affected) = match action {
         "verify" | "unverify" => {
             let verified = action == "verify";
             (
@@ -169,7 +153,6 @@ pub(super) async fn change(tx: &mut Tx<'_>, v: &Value, reason: &str) -> Result<S
                 .await?,
             )
         }
-        "approve" | "return" => return Err(CONFLICT),
         _ => return Err(INVALID),
     };
     if affected.rows_affected() == 0 {

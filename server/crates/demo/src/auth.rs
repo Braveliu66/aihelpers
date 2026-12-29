@@ -157,10 +157,10 @@ pub struct Refresh {
     refresh_token: String,
 }
 
-fn session(token: String, refresh: String, username: String, until: i64, school: bool) -> Reply {
+fn session(token: String, refresh: String, username: String, until: i64, school: bool, profile_version: Option<i32>) -> Reply {
     Ok(Json(
         json!({"token":token,"refreshToken":refresh,"username":username,
-        "expiresAt":until,"schoolLogin":school}),
+        "expiresAt":until,"schoolLogin":school,"authenticated":profile_version.is_some(),"profileVersion":profile_version}),
     ))
 }
 
@@ -190,10 +190,10 @@ async fn issue(
         .execute(&mut *tx)
         .await
         .map_err(|_| SERVER)?;
-    let until = sqlx::query_scalar(
+    let (until, version) = sqlx::query_as(
         "INSERT INTO app_session(digest,account_id,refresh_digest,school_login,school_owner,school_device,school_profile,expires_at,device_until)
          VALUES($1,$2,$3,$4,$5,$6,$7,((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months') AT TIME ZONE 'Asia/Shanghai',((now() AT TIME ZONE 'Asia/Shanghai')+interval '12 months') AT TIME ZONE 'Asia/Shanghai')
-         RETURNING floor(extract(epoch FROM device_until))::bigint")
+         RETURNING floor(extract(epoch FROM device_until))::bigint,academic.profile_version(account_id)")
         .bind(digest(&secret))
         .bind(id)
         .bind(digest(&refresh))
@@ -202,7 +202,7 @@ async fn issue(
         .await
         .map_err(|_| SERVER)?;
     tx.commit().await.map_err(|_| SERVER)?;
-    session(secret, refresh, username, until, school)
+    session(secret, refresh, username, until, school, version)
 }
 
 pub async fn refresh(State(state): State<Accounts>, body: Input<Refresh>) -> Reply {
@@ -212,11 +212,11 @@ pub async fn refresh(State(state): State<Accounts>, body: Input<Refresh>) -> Rep
     }
     let secret = token();
     let refresh = token();
-    let (name, until, school) = sqlx::query_as(
+    let (name, until, school, version) = sqlx::query_as(
         "UPDATE app_session s SET digest=$2, refresh_digest=$3,
          expires_at=least(device_until, ((now() AT TIME ZONE 'Asia/Shanghai')+interval '3 months') AT TIME ZONE 'Asia/Shanghai')
          FROM app_account a WHERE s.account_id=a.id AND NOT a.disabled AND refresh_digest=$1 AND device_until>now()
-         RETURNING a.username,floor(extract(epoch FROM device_until))::bigint,school_login",
+         RETURNING a.username,floor(extract(epoch FROM device_until))::bigint,school_login,academic.profile_version(a.id)",
     )
     .bind(digest(&input.refresh_token))
     .bind(digest(&secret))
@@ -225,7 +225,7 @@ pub async fn refresh(State(state): State<Accounts>, body: Input<Refresh>) -> Rep
     .await
     .map_err(|_| SERVER)?
     .ok_or(DENIED)?;
-    session(secret, refresh, name, until, school)
+    session(secret, refresh, name, until, school, version)
 }
 
 pub async fn school_session(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
@@ -263,9 +263,9 @@ pub async fn school_session(State(state): State<Accounts>, headers: HeaderMap) -
 
 pub async fn me(State(state): State<Accounts>, headers: HeaderMap) -> Reply {
     let key = bearer(&headers)?;
-    let name:String=sqlx::query_scalar("SELECT username FROM app_account JOIN app_session s ON account_id=id WHERE digest=$1 AND NOT disabled AND expires_at>now()")
+    let (name, version):(String, Option<i32>)=sqlx::query_as("SELECT username,academic.profile_version(account_id) FROM app_account JOIN app_session s ON account_id=id WHERE digest=$1 AND NOT disabled AND expires_at>now()")
         .bind(key).fetch_optional(&state.db).await.map_err(|_|SERVER)?.ok_or(DENIED)?;
-    Ok(Json(json!({"username":name})))
+    Ok(Json(json!({"username":name,"authenticated":version.is_some(),"profileVersion":version})))
 }
 
 #[derive(Deserialize)]

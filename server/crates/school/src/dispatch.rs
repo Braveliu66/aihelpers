@@ -13,16 +13,16 @@ const PAUSED: &str = "school_paused";
 struct Lane {
     db: PgPool,
     id: i64,
+    foreground: bool,
 }
 tokio::task_local! { static ACTIVE: Lane; }
 
-// 只在有排队者时考虑第二个窗口。降容不打断已开始的验证。
+// 每 512 MiB 可用内存允许一个窗口，最多四个。降容只限制新准入。
 fn capacity(free: u64, isolated: bool) -> i64 {
-    if !isolated && free >= 2 * 1024 * 1024 * 1024 {
-        2
-    } else {
-        1
+    if isolated {
+        return 1;
     }
+    (free / (512 << 20)).clamp(1, 4) as i64
 }
 
 fn browser_limit() -> i64 {
@@ -32,14 +32,18 @@ fn browser_limit() -> i64 {
         return 1;
     };
     if let Some((at, n)) = *sample
-        && at.elapsed() < Duration::from_secs(10)
+        && at.elapsed() < Duration::from_secs(2)
     {
         return n;
     }
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
+    let available = sys.available_memory();
+    let free = sys
+        .cgroup_limits()
+        .map_or(available, |limit| available.min(limit.free_memory));
     let n = capacity(
-        sys.available_memory(),
+        free,
         std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some(),
     );
     *sample = Some((std::time::Instant::now(), n));
@@ -57,7 +61,7 @@ async fn checked_tx(db: &PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>
 }
 
 impl Lane {
-    // 空主体只用于独占式命令行和定时任务，不能与任何手机配置共用。
+    // 空主体保留独占权，公共采集准备完毕后才开放剩余浏览器名额。
     async fn register(db: &PgPool, student: Option<&str>, priority: i16) -> Result<Self> {
         let mut tx = checked_tx(db).await?;
         sqlx::query("DELETE FROM academic.school_lane WHERE expires<=now()")
@@ -82,7 +86,11 @@ impl Lane {
         let id = sqlx::query_scalar("INSERT INTO academic.school_lane(subject,priority,active,running) VALUES($1,$2,$3,$3) RETURNING id")
             .bind(subject).bind(priority).bind(student.is_none()).fetch_one(&mut *tx).await.map_err(|_|DB)?;
         tx.commit().await.map_err(|_| DB)?;
-        Ok(Self { db: db.clone(), id })
+        Ok(Self {
+            db: db.clone(),
+            id,
+            foreground: student.is_some(),
+        })
     }
 
     async fn admit(&self, limit: i64) -> Result<i64> {
@@ -193,19 +201,48 @@ pub async fn input<T>(rx: &mut tokio::sync::mpsc::Receiver<T>) -> Result<Option<
 
 pub async fn exclusive<T>(db: &PgPool, run: impl Future<Output = Result<T>>) -> Result<T> {
     let lane = Lane::register(db, None, 4).await?;
-    let result = tokio::select! {r=run=>r,r=lane.renew()=>Err(r.err().unwrap_or(LOST))};
+    let result = tokio::select! {r=ACTIVE.scope(lane.clone(),run)=>r,r=lane.renew()=>Err(r.err().unwrap_or(LOST))};
     lane.release().await;
     result
 }
 
-pub async fn mobile<T>(
+// 用虚拟后台任务验证前台登录可以获得下一次校方操作名额。
+#[cfg(test)]
+async fn allow_logins_during_collection() -> Result<()> {
+    let lane = ACTIVE.try_with(Clone::clone).map_err(|_| LOST)?;
+    sqlx::query(
+        "UPDATE academic.school_lane SET subject='public'::bytea
+        WHERE id=$1 AND length(subject)=0 AND running AND expires>now() RETURNING id",
+    )
+    .bind(lane.id)
+    .fetch_optional(&lane.db)
+    .await
+    .map_err(|_| DB)?
+    .ok_or(LOST)?;
+    Ok(())
+}
+
+pub(crate) async fn foreground_waiting(db: &PgPool) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM academic.school_lane WHERE length(subject)=32 AND expires>now())",
+    )
+    .fetch_one(db)
+    .await
+    .map_err(|_| DB)
+}
+
+pub(crate) fn on_mobile() -> bool {
+    ACTIVE.try_with(|lane| lane.foreground).unwrap_or(false)
+}
+
+// 准入只保留浏览器位置。手机取得配置锁、启动浏览器后，首次访问学校前再请求操作名额。
+pub(crate) async fn mobile<T>(
     db: &PgPool,
     student: &str,
-    refresh: bool,
+    priority: i16,
     tx: &tokio::sync::watch::Sender<crate::mobile::Stage>,
     run: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    let priority = if refresh { 2 } else { 1 };
     let lane = Lane::register(db, Some(student), priority).await?;
     let wait = async {
         loop {
@@ -222,11 +259,7 @@ pub async fn mobile<T>(
     let result = match admitted {
         Ok(()) => {
             tx.send_replace(crate::mobile::Stage::Login("browser"));
-            let active = lane.clone();
-            let work = ACTIVE.scope(active, async {
-                tokio::select! {_=tx.closed()=>return Err("cancelled"),r=checkpoint(priority)=>r?}
-                run.await
-            });
+            let work = ACTIVE.scope(lane.clone(), run);
             tokio::select! {r=work=>r,r=lane.renew()=>Err(r.err().unwrap_or(LOST))}
         }
         Err(e) => Err(e),
@@ -280,10 +313,136 @@ pub async fn report(db: &PgPool, error: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires isolated aihelper_test"]
+    async fn public_verification_yields_to_mobile_without_losing_its_browser() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        crate::sync::init(&db).await.unwrap();
+        let (answer, mut inbox) = tokio::sync::mpsc::channel(1);
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let background = exclusive(&db, async {
+            assert!(!on_mobile());
+            allow_logins_during_collection().await?;
+            entered.send(()).unwrap();
+            assert_eq!(input(&mut inbox).await?, Some(1));
+            assert!(!on_mobile());
+            Ok(())
+        });
+        let foreground = async {
+            ready.await.unwrap();
+            for _ in 0..50 {
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM academic.school_lane
+                    WHERE active AND subject='public'::bytea AND NOT running AND requested IS NULL)",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap()
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            let user = Lane::register(&db, Some("login-request"), 1).await.unwrap();
+            assert_eq!(user.admit(4).await.unwrap(), 0);
+            user.give_back(1, true).await.unwrap();
+            assert!(user.claim().await.unwrap());
+            let mut others = vec![];
+            for account in ["second", "third"] {
+                let other = Lane::register(&db, Some(account), 1).await.unwrap();
+                assert_eq!(other.admit(4).await.unwrap(), 0);
+                others.push(other);
+            }
+            let waiting = Lane::register(&db, Some("fourth"), 1).await.unwrap();
+            assert_eq!(waiting.admit(4).await.unwrap(), 1);
+            answer.send(1).await.unwrap();
+            for other in others {
+                other.release().await;
+            }
+            waiting.release().await;
+            user.release().await;
+        };
+        let (result, _) = timeout(Duration::from_secs(8), async {
+            tokio::join!(background, foreground)
+        })
+        .await
+        .unwrap();
+        assert!(result.is_ok());
+        assert!(!foreground_waiting(&db).await.unwrap());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM academic.school_lane")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    #[tokio::test]
+    #[ignore = "requires isolated aihelper_test"]
+    async fn public_batch_allows_late_login_at_next_building() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        crate::sync::init(&db).await.unwrap();
+        let batch = exclusive(&db, async {
+            assert!(!foreground_waiting(&db).await?);
+            let user = Lane::register(&db, Some("late-login"), 1).await?;
+            assert_eq!(user.admit(4).await?, 1);
+            // 进入公共批次后，手机可以准备浏览器，下一栋楼之前交接操作。
+            allow_logins_during_collection().await?;
+            assert_eq!(user.admit(4).await?, 0);
+            user.give_back(1, true).await?;
+            assert!(!user.claim().await?);
+            let phone = async {
+                while !user.claim().await? {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                user.release().await;
+                Result::Ok(())
+            };
+            tokio::try_join!(checkpoint(4), phone)?;
+            Ok(())
+        });
+        assert_eq!(
+            timeout(Duration::from_secs(5), batch).await.unwrap(),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated aihelper_test"]
+    async fn mobile_takes_school_operation_only_after_local_setup() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        crate::sync::init(&db).await.unwrap();
+        let (status, _watcher) = tokio::sync::watch::channel(crate::mobile::Stage::Portal);
+        let running = || {
+            sqlx::query_scalar::<_, bool>("SELECT running FROM academic.school_lane WHERE active")
+                .fetch_one(&db)
+        };
+        let result = mobile(&db, "local-setup", 1, &status, async {
+            assert!(on_mobile());
+            assert!(!running().await.unwrap());
+            checkpoint(1).await?;
+            assert!(running().await.unwrap());
+            Err::<(), _>("cancelled")
+        })
+        .await;
+        assert_eq!(result, Err("cancelled"));
+        assert!(!foreground_waiting(&db).await.unwrap());
+    }
     #[test]
     fn browser_budget_shrinks_without_eviction() {
-        assert_eq!(capacity(3 << 30, false), 2);
-        assert_eq!(capacity(1 << 30, false), 1);
+        assert_eq!(capacity(3 << 30, false), 4);
+        assert_eq!(capacity(1536 << 20, false), 3);
+        assert_eq!(capacity(1 << 30, false), 2);
+        assert_eq!(capacity(768 << 20, false), 1);
         assert_eq!(capacity(4 << 30, true), 1);
     }
     #[tokio::test]

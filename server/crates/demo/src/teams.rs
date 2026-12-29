@@ -43,6 +43,7 @@ type IdentityRow = (
 );
 struct User {
     id: Uuid,
+    account: i64,
     college: String,
     grade: String,
     expires: i64,
@@ -59,6 +60,7 @@ async fn user(db: &PgPool, h: &HeaderMap, alerts_only: bool) -> Result<User, Cod
     let id=match id{Some(id)=>id,None=>sqlx::query_scalar("INSERT INTO teams.person(account,subject) VALUES($1,$2) ON CONFLICT(account,subject) DO UPDATE SET account=excluded.account WHERE NOT teams.person.suspended RETURNING id").bind(account).bind(subject).fetch_optional(db).await.map_err(err)?.ok_or(DENIED)?};
     Ok(User {
         id,
+        account,
         college,
         grade,
         expires,
@@ -82,7 +84,7 @@ fn validate(b: &mut Value) -> Result<(), Code> {
     let op = text(&b["op"], 20)?.to_owned();
     b.as_object_mut().ok_or(BAD)?.remove("evidence");
     b["review"] = json!(false);
-    for field in ["target", "nonce", "id"] {
+    for field in ["target", "nonce", "id", "orgId"] {
         if !b[field].is_null() {
             Uuid::parse_str(text(&b[field], 36)?).map_err(|_| BAD)?;
         }
@@ -92,16 +94,8 @@ fn validate(b: &mut Value) -> Result<(), Code> {
             return Err(BAD);
         }
     }
-    if matches!(op.as_str(), "create" | "apply") {
-        let nick = text(&b["profile"]["nickname"], 20)?.trim();
-        if nick.is_empty() || nick.chars().any(char::is_control) {
-            return Err(BAD);
-        }
-        let avatar = match text(&b["profile"]["avatar"], 40000)? {
-            "" => String::new(),
-            s => crate::friendship::clean_avatar(s)?,
-        };
-        b["profile"] = json!({"nickname":nick,"avatar":avatar});
+    if b.get("profile").is_some() || (op != "create" && !b["orgId"].is_null()) {
+        return Err(BAD);
     }
     match op.as_str() {
         "create" | "edit" => {
@@ -203,15 +197,60 @@ async fn write(State(s): State<Accounts>, h: HeaderMap, Json(mut b): Json<Value>
         sqlx::query("UPDATE teams.member SET seen=$3 WHERE room=$1 AND person=$2 AND seen<$3 AND EXISTS(SELECT FROM teams.post WHERE room=$1 AND seq=$3 AND kind='chat')").bind(r).bind(u.id).bind(seq).execute(&s.db).await.map_err(err)?;
         return Ok(Json(json!({"id":r})));
     }
+    let mut tx = s.db.begin().await.map_err(err)?;
+    let create = b["op"] == "create";
+    if create || b["op"] == "apply" {
+        b["profile"] = sqlx::query_scalar::<_, Value>("SELECT campus.byline($1,NULL)")
+            .bind(u.account)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
+    let org = if b["op"] == "edit" {
+        sqlx::query_scalar::<_, Option<Uuid>>("SELECT org FROM teams.publisher WHERE room=$1")
+            .bind(r)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(err)?
+            .flatten()
+    } else {
+        b["orgId"]
+            .as_str()
+            .map(|s| Uuid::parse_str(s).map_err(|_| BAD))
+            .transpose()?
+    };
+    if let Some(org) = org {
+        sqlx::query(
+            "SELECT id FROM campus.event_org WHERE id=$1 AND account=$2 AND active FOR SHARE",
+        )
+        .bind(org)
+        .bind(u.account)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(err)?
+        .ok_or(DENIED)?;
+        b["review"] = json!(false);
+    }
     let result: Option<Value> = sqlx::query_scalar("SELECT teams.command($1,$2,$3,$4)")
         .bind(u.id)
         .bind(r)
         .bind(b)
         .bind(cipher)
-        .fetch_one(&s.db)
+        .fetch_one(&mut *tx)
         .await
         .map_err(err)?;
-    Ok(Json(result.ok_or(STALE)?))
+    let result = result.ok_or(STALE)?;
+    if create {
+        sqlx::query("INSERT INTO teams.publisher(room,account,org) VALUES ($1::text::uuid,$2,$3)")
+            .bind(result["id"].as_str().ok_or(STALE)?)
+            .bind(u.account)
+            .bind(org)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
+    tx.commit().await.map_err(err)?;
+    Ok(Json(result))
 }
 #[derive(Deserialize, Default, Clone, Debug, Hash, PartialEq, Eq)]
 #[serde(default)]
@@ -228,26 +267,11 @@ struct Filter {
     before: i64,
     after: i64,
 }
-// Only hall cards are shared. Check membership and generation even on cache hits.
 use axum::{
     body::Bytes,
     http::header,
     response::{IntoResponse, Response},
 };
-use sha2::{Digest, Sha256};
-struct Hall {
-    json: Bytes,
-    tag: String,
-    until: u64,
-}
-type Page = std::sync::Arc<tokio::sync::Mutex<Option<Hall>>>;
-static PAGES: std::sync::LazyLock<moka::sync::Cache<(Uuid, String, Filter), Page>> =
-    std::sync::LazyLock::new(|| {
-        moka::sync::Cache::builder()
-            .max_capacity(256)
-            .time_to_live(std::time::Duration::from_secs(15))
-            .build()
-    });
 static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(10);
 
 async fn read(
@@ -261,10 +285,10 @@ async fn read(
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let db = &s.db;
     let u = user(db, &h, f.view == "alerts").await?;
-    if f.id.is_none() && f.view.is_empty() {
-        return hall(db, u, f).await;
+    if f.id.is_none() && (f.view.is_empty() || f.view == "home") {
+        return hall(&s, u, f).await;
     }
-    let mut out = json!({"me":u.id,"expires":u.expires});
+    let mut out = json!({"me":u.id,"expires":u.expires,"college":u.college,"grade":u.grade});
     if let Some(r) = f.id {
         let mut tx = db.begin().await.map_err(err)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -283,13 +307,14 @@ async fn read(
             .ok_or(Code::NOT_FOUND)?;
         if out["team"]["joined"] == true && !matches!(f.view.as_str(), "requests" | "members") {
             let kind = if f.view == "chat" { "chat" } else { "board" };
-            let posts:Vec<(Uuid,Vec<u8>,Value)>=sqlx::query_as("SELECT nonce,body,jsonb_build_object('seq',seq,'name',name,'own',author=$2,'created',p.created,'reply',reply,'kind',kind,'nonce',nonce)
+            let posts:Vec<(Uuid,Vec<u8>,Value)>=sqlx::query_as("SELECT nonce,body,jsonb_build_object('seq',seq,'name',CASE WHEN p.legacy THEN p.name ELSE a.nickname END,
+ 'byline',CASE WHEN NOT p.legacy THEN campus.signature(a,NULL::campus.event_org) END,'own',author=$2,'created',p.created,'reply',reply,'kind',kind,'nonce',nonce)
  FROM (
  (SELECT p.* FROM teams.post p JOIN teams.member m USING(room) WHERE p.room=$1 AND m.person=$2 AND
  kind=$3 AND ($3<>'chat' OR seq>since_seq) AND ($4=0 OR seq<$4) AND seq>$5
  ORDER BY CASE WHEN $5>0 THEN seq END,seq DESC LIMIT 51)
  UNION ALL SELECT p.* FROM teams.post p JOIN teams.room t ON t.pin=p.seq WHERE t.id=$1
- ) p ORDER BY CASE WHEN $5>0 THEN seq END,seq DESC")
+ ) p JOIN teams.person u ON u.id=p.author JOIN campus.appearance a USING(account) ORDER BY CASE WHEN $5>0 THEN seq END,seq DESC")
  .bind(r).bind(u.id).bind(kind).bind(f.before).bind(f.after).fetch_all(&mut *tx).await.map_err(err)?;
             let mut messages = vec![];
             let key = if posts.is_empty() {
@@ -321,14 +346,15 @@ async fn read(
  CASE WHEN a.state<>'pending' THEN a.state WHEN closed OR (info->>'deadline')::bigint<=extract(epoch from now()) THEN 'expired'
  WHEN seats>=(info->>'capacity')::int THEN 'waiting' ELSE 'pending' END) FROM teams.request a JOIN teams.room t ON t.id=a.room WHERE person=$1 AND NOT hidden AND finish>extract(epoch from now())-604800 ORDER BY a.id DESC")
  .bind(u.id).fetch_all(db).await.map_err(err)?);
- sqlx::query_scalar("SELECT teams.card(t)||jsonb_build_object('leader',leader=$1,'draft',CASE WHEN leader=$1 THEN draft END,'pending',version IS NOT NULL,'noteAdmin',note,
+ sqlx::query_scalar("SELECT t.card||jsonb_build_object('leader',leader=$1,'draft',CASE WHEN leader=$1 THEN draft END,'pending',version IS NOT NULL,'noteAdmin',note,
  'unread',(SELECT count(*) FROM teams.post WHERE room=t.id AND kind='chat' AND seq>m.seen AND author<>$1),
  'waiting',CASE WHEN leader=$1 AND NOT closed AND (info->>'deadline')::bigint>extract(epoch from now()) THEN (SELECT count(*) FROM teams.request WHERE room=t.id AND state='pending') ELSE 0 END)
- FROM teams.member m JOIN teams.room t ON t.id=m.room WHERE m.person=$1 AND NOT hidden AND finish>extract(epoch from now())-604800 ORDER BY finish>extract(epoch from now()) DESC,finish")
+ FROM teams.member m JOIN teams.published t ON t.id=m.room WHERE m.person=$1 AND NOT hidden AND finish>extract(epoch from now())-604800 ORDER BY finish>extract(epoch from now()) DESC,finish")
  .bind(u.id).fetch_all(db).await
  }
  "setup"=>{
- out["college"]=json!(u.college);out["grade"]=json!(u.grade);out["templates"]=templates();
+ out["templates"]=templates();
+ out["organizations"]=sqlx::query_scalar::<_,Value>("SELECT coalesce(jsonb_object_agg(id,name),'{}') FROM campus.event_org WHERE active AND account=$1").bind(u.account).fetch_one(db).await.map_err(err)?;
  out["colleges"]=json!(sqlx::query_scalar::<_,String>("SELECT DISTINCT c.name FROM campus.colleges c JOIN campus.campuses s ON s.id=c.campus WHERE s.school='hitwh' ORDER BY 1").fetch_all(db).await.map_err(err)?);
  return Ok(Json(out).into_response())
  }
@@ -338,53 +364,65 @@ async fn read(
     Ok(Json(out).into_response())
 }
 
-async fn hall(db: &PgPool, u: User, f: Filter) -> Result<Response, Code> {
+// 仅按可见范围复用大厅卡片。本人摘要与搜索结果均不进入共享缓存。
+async fn hall(s: &Accounts, u: User, f: Filter) -> Result<Response, Code> {
     if f.q.len() > 240 {
         return Err(BAD);
     }
-    let page = PAGES.get_with(
-        (u.generation, u.college.clone(), f.clone()),
-        Default::default,
+    let db = &s.db;
+    let home = f.view == "home";
+    let key = format!(
+        "teams:{}:{:?}",
+        u.generation,
+        (
+            &u.college, &f.kind, &f.sort, &f.college, f.full, f.until, f.offset
+        )
     );
-    let mut cached = page.lock().await;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    if cached.as_ref().is_none_or(|page| page.until <= now) {
+    let load = async {
         let order = match f.sort.as_str() {
             "new" => "created DESC",
             "start" => "(info->>'start')::bigint",
             _ => "(info->>'deadline')::bigint",
         };
-        let rows:Vec<Value>=sqlx::query_scalar(&format!("SELECT teams.card(t) FROM teams.room t WHERE NOT hidden AND NOT closed AND info IS NOT NULL AND
+        let rows:Vec<Value>=sqlx::query_scalar(&format!("SELECT t.card-'note' FROM teams.published t WHERE NOT hidden AND NOT closed AND info IS NOT NULL AND
  (info->>'deadline')::bigint>floor(extract(epoch from now()))::bigint AND (cardinality(colleges)=0 OR $1=ANY(colleges))
  AND ($2='' OR info->>'kind'=$2) AND ($3='' OR position(lower($3) in lower(info::text))>0)
  AND ($4 OR seats<(info->>'capacity')::int) AND ($5='' OR $5=ANY(colleges))
  AND ($6=0 OR (info->>'start')::bigint<=$6) ORDER BY {order},id LIMIT 21 OFFSET $7"))
- .bind(&u.college).bind(f.kind).bind(f.q).bind(f.full).bind(f.college).bind(f.until).bind(i64::from(f.offset)).fetch_all(db).await.map_err(err)?;
-
+ .bind(&u.college).bind(&f.kind).bind(&f.q).bind(f.full).bind(&f.college).bind(f.until).bind(i64::from(f.offset)).fetch_all(db).await.map_err(err)?;
         let until = rows
             .iter()
-            .filter_map(|v| v["deadline"].as_u64())
+            .filter_map(|v| v["deadline"].as_i64())
             .min()
-            .unwrap_or(u64::MAX);
+            .unwrap_or(4102444800)
+            * 1000;
         let data = json!({"more":rows.len()>20,"items":&rows[..rows.len().min(20)]});
-        let bytes = Bytes::from(data.to_string());
-        let tag = format!(r#""{:x}""#, Sha256::digest(&bytes));
-        *cached = Some(Hall {
-            json: bytes,
-            tag,
-            until,
-        });
+        Ok((Bytes::from(data.to_string()), until))
+    };
+    // 上一页记录截止也会改变后续分页，只有首页能用本页最早截止完整约束有效期。
+    let body = if f.q.is_empty() && f.offset == 0 {
+        s.browse.page(key, load).await?
+    } else {
+        load.await?.0
+    };
+    if !home {
+        return Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response());
     }
-    let page = cached.as_ref().unwrap();
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::ETAG, page.tag.as_str()),
-        ],
-        page.json.clone(),
-    )
-        .into_response())
+    let mut out: Value = serde_json::from_slice(&body).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let (mine,colleges,orgs):(Value,Vec<String>,Value)=sqlx::query_as("SELECT jsonb_build_object(
+        'unread',coalesce(sum((SELECT count(*) FROM teams.post p WHERE p.room=t.id AND p.kind='chat' AND p.seq>m.seen AND p.author<>$1)),0),
+        'waiting',coalesce(sum(CASE WHEN t.leader=$1 AND NOT t.closed AND (t.info->>'deadline')::bigint>extract(epoch from now())
+            THEN (SELECT count(*) FROM teams.request a WHERE a.room=t.id AND a.state='pending') ELSE 0 END),0)),
+        ARRAY(SELECT DISTINCT c.name FROM campus.colleges c JOIN campus.campuses s ON s.id=c.campus WHERE s.school='hitwh' ORDER BY 1),
+        (SELECT coalesce(jsonb_object_agg(id,name),'{}') FROM campus.event_org WHERE active AND account=$2)
+        FROM teams.member m JOIN teams.room t ON t.id=m.room WHERE m.person=$1 AND NOT t.hidden AND t.finish>extract(epoch from now())-604800")
+        .bind(u.id).bind(u.account).fetch_one(db).await.map_err(err)?;
+    out["organizations"] = orgs;
+    out["me"] = json!(u.id);
+    out["templates"] = templates();
+    out["mine"] = mine;
+    out["college"] = json!(u.college);
+    out["grade"] = json!(u.grade);
+    out["colleges"] = json!(colleges);
+    Ok(Json(out).into_response())
 }

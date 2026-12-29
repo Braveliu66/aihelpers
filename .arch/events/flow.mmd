@@ -13,7 +13,7 @@ title: 校园活动 · 来源、场次与个人标记
 %% @platform 鸿蒙 | 浏览、发布与管理，首页个性化推荐待接入
 %% @platform 学生 Web | 按场次跟踪活动，使用本机规则推荐
 %% @topic 奶蛙推荐 | docs/01-产品需求.md#校园活动日历 · Android 与学生 Web 0.25-dev | docs/05-测试与验收.md#校园活动日历 | assistant/flow.mmd | Android 最多三场，预览内容、目标模型和费用后本人确认「仅本次发送」。只发所选活动和匹配结果，不发课表、学籍、学分缺口或聊天记录。失败不自动重试，真实回复待验证。学生 Web 仅本地排序。
-%% @topic 组织认证 | docs/01-产品需求.md#校园活动日历 · Android 与学生 Web 0.25-dev | docs/05-测试与验收.md#公共采集与组织认证 | events/impl/revision.mmd experience/flow.mmd | Android 教务直登，一次性邀请码过期、撤销或已领取均拒绝。组织资料与个人资料分开。服务端重新核验负责人和认证状态后组织活动、经验可直发，编辑保持原署名，个人投稿与求助仍须审核。
+%% @topic 组织认证 | docs/01-产品需求.md#校园活动日历 · Android 与学生 Web 0.25-dev | docs/05-测试与验收.md#公共采集与组织认证 | events/impl/revision.mmd experience/flow.mmd | Android 教务直登，一次性邀请码过期、撤销或已领取均拒绝。组织资料与个人资料分开。服务端重新核验负责人和认证状态后组织可直发，编辑保持原署名。撤销后保留已发内容，禁止新发和编辑。个人活动、经验、求助和组队公开自填文字须审核，个人好物、美食与闲置直发。
 flowchart TD
     Admin["管理员发一次性邀请码"] --> Claim["Android 教务直登，填写组织资料并核验领取"]
     Claim --> Org["认证组织负责人发布"] --> Published["当前公开版本"]
@@ -21,8 +21,9 @@ flowchart TD
     Review -->|通过| Published
     Article["有效校园资讯"] -->|时间明确| Session["形成活动场次"]
     Published --> Session
+    Org -->|认证撤销| Revoked["保留已发署名，禁止再发或编辑"]
     Session --> Scope["核对可见范围、参加资格和各项认定依据"]
-    Scope -->|可查看| Browse["按日期查看场次，按本端偏好筛选"]
+    Scope -->|可查看| Browse["先展示首批场次，再核对报名、历史与冲突"]
     Browse --> Rank["本机规则推荐"]
     Rank -->|Android 可选| Preview["勾选场次，预览匹配结果、模型和费用提示"]
     Preview -->|仅本次发送| Compare["本人配置的模型比较已选场次"]

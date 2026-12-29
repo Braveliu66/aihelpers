@@ -6,6 +6,10 @@ import org.junit.Test
 
 class TeamsTest {
     @Test fun onlyHallPagesCanBeRevalidatedInMemory(){
+        val first=TeamFilter().path(0,100)
+        assertTrue(first.contains("view=home"))
+        assertEquals("teams",contentModule(first))
+        assertTrue(memoryOnly(first))
         val path=TeamFilter(kind="运动",query="A&B",hours=24,full=true).path(20,100)
         assertTrue(path.contains("q=A%26B"))
         assertTrue(path.contains("until=86500&full=true&offset=20"))

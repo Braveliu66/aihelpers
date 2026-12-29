@@ -29,7 +29,7 @@ internal data class TeamFilter(val kind:String="", val query:String="", val sort
     fun path(offset:Int,now:Long):String {
         fun enc(value:String) = URLEncoder.encode(value.trim(),"UTF-8")
         val until = if(hours==0) 0L else now+hours*3600
-        return "teams?kind=${enc(kind)}&q=${enc(query)}&sort=$sort&college=${enc(college)}&until=$until&full=$full&offset=$offset"
+        return "teams?kind=${enc(kind)}&q=${enc(query)}&sort=$sort&college=${enc(college)}&until=$until&full=$full&offset=$offset" + if(offset==0)"&view=home" else ""
     }
 }
 
@@ -46,6 +46,7 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
     var requestOffset by mutableIntStateOf(0)
     var setup by mutableStateOf(JSONObject())
     var mine by mutableStateOf(JSONObject())
+    var summary by mutableStateOf(JSONObject())
     var list by mutableStateOf(listOf<JSONObject>())
     var more by mutableStateOf(false)
     var room by mutableStateOf(JSONObject())
@@ -64,7 +65,6 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
     private var submit:Job?=null
     private var fetch:Job?=null
     private var dirty=false
-    private var expires=0L
     private val pages=object:LinkedHashMap<TeamFilter,List<JSONObject>>(8,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<TeamFilter,List<JSONObject>>) = size>6
     }
@@ -76,14 +76,11 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
         fetch?.cancel();submit?.cancel();sending=false
         busy=false;ready=false
         clearRoom()
-        mine=JSONObject();setup=JSONObject();list=emptyList();pages.clear()
+        mine=JSONObject();summary=JSONObject();setup=JSONObject();list=emptyList();pages.clear()
     }
     fun tick(){
         time=nowTeam()
-        if(expires in 1..time){
-            lock();expires=0
-            error="在读核验已到期，请先补验"
-        } else if(room.has("finish") && time>=room.optLong("finish")+604800){
+        if(room.has("finish") && time>=room.optLong("finish")+604800){
             clearRoom();back()
         }
     }
@@ -94,7 +91,7 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
         if(next!="编辑") clearRoom()
         page=next;id=key;tab="留言板";requestOffset=0;message="";error=""
         busy=false;ready=false
-        if(next!="编辑") load()
+        if(next!="编辑" || !setup.has("templates")) load()
     }
     fun back(){
         when(page){
@@ -106,11 +103,13 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
     private fun failed(e:Exception){
         if(e is CancellationException)throw e
         error=when((e as? ApiError)?.status){
-            401,403 -> {lock();"请先在个人资料核验本校在读身份，或检查组队权限"}
-            404 -> {clearRoom();pages.clear();"队伍不存在、已过期或不在可见范围"}
+            401 -> {lock();"登录已过期，请重新登录"}
+            403 -> {lock();"请使用本校教务账号登录或有效绑定。组织发布还需有效的负责人权限"}
+            404 -> if(page=="详情"){clearRoom();pages.clear();"队伍不存在、已过期或不在可见范围"}
+                else {lock();"组队服务暂未开放"}
             409 -> "名额或队伍状态已变化，请刷新后重试"
             400 -> "请检查日期、人数与填写内容"
-            else -> "暂时无法连接，请重试"
+            else -> "加载失败，请检查网络后重试"
         }
     }
     fun change(value:TeamFilter){
@@ -122,29 +121,28 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
         if(sending || busy)dirty=true else load(delta=true)
     }
     fun load(append:Boolean=false,delta:Boolean=false,debounce:Boolean=false){
-        if(sending || page=="编辑")return
+        if(sending || (page=="编辑" && setup.has("templates")))return
         fetch?.cancel()
         busy=true;error=""
         if(!delta && !append)ready=false
         fetch=scope.launch {
             try {
                 if(debounce)delay(280)
-                if(!setup.has("templates")){
-                    setup=api.request(owner,"teams?view=setup")
-                    expires=setup.getLong("expires")
-                }
                 when(page){
                     "详情" -> detail(append,delta)
+                    "编辑" -> setup=api.request(owner,"teams?view=setup")
                     "我的队伍" -> mine=api.request(owner,"teams?view=mine")
                     else -> {
-                        if(!append && (!debounce || !mine.has("items")))mine=api.request(owner,"teams?view=mine")
-                        if(!delta || list.isEmpty()){
-                            val packet=api.request(owner,filter.path(if(append)list.size else 0,nowTeam()))
-                            val rows=packet.rows("items")
-                            list=if(append)(list+rows).distinctBy{it.str("id")} else experienceRows(list,rows)
-                            if(!append) pages[filter]=list
-                            more=packet.optBoolean("more")
+                        val packet=api.request(owner,filter.path(if(append)list.size else 0,nowTeam()))
+                        currentCoroutineContext().ensureActive()
+                        if(!append){
+                            setup=JSONObject().apply {for(k in listOf("me","templates","colleges","college","grade","organizations"))put(k,packet.opt(k))}
+                            summary=packet.getJSONObject("mine")
                         }
+                        val rows=packet.rows("items")
+                        list=if(append)(list+rows).distinctBy{it.str("id")} else experienceRows(list,rows)
+                        pages[filter]=list
+                        more=packet.optBoolean("more")
                     }
                 }
                 ready=true
@@ -176,7 +174,8 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
             if(tab=="审批" && (!next.optBoolean("leader") || next.optLong("finish")<=time)){
                 tab="留言板";requestOffset=0;return detail(false,false)
             }
-            expires=packet.getLong("expires")
+            if(listOf("me","college","grade").any {setup.str(it)!=packet.str(it)})
+                setup=JSONObject(setup.toString()).put("me",packet.str("me")).put("college",packet.str("college")).put("grade",packet.str("grade"))
             room=next
             pin=packet.optJSONObject("pin")
             val fresh=packet.rows("posts")
@@ -230,11 +229,11 @@ internal fun TeamsScreen(app:Application,owner:String,live:LiveUpdates?,journal:
         .wrapContentWidth().widthIn(max=660.dp).fillMaxWidth().padding(horizontal=12.dp).mintEnter(h.page)){
         MintTopBar(if(h.page=="大厅")"临时组队" else if(h.page=="编辑")if(h.id.isEmpty())"发起组队" else "修改招募" else h.page,::back){
             if(h.page=="大厅"){
-                val waiting=h.mine.rows("items").sumOf{it.optInt("waiting")}
-                val unread=h.mine.rows("items").sumOf{it.optInt("unread")}
+                val waiting=h.summary.optInt("waiting")
+                val unread=h.summary.optInt("unread")
                 TextButton({h.open("我的队伍")}){ Text("我的队伍"+(if(waiting>0)" · 待审$waiting" else "")+(if(unread>0)" · $unread 未读" else "")) }
             }
-            if(h.page!="编辑")TextButton({h.load()},enabled=!h.busy&&!h.sending){Text("刷新")}
+            if(h.page!="编辑" || !h.setup.has("templates"))TextButton({h.load()},enabled=!h.busy&&!h.sending){Text("刷新")}
         }
         AnimatedVisibility(h.busy || h.sending){LinearProgressIndicator(Modifier.fillMaxWidth())}
         if(h.error.isNotBlank())Text(h.error,color=colors.error)
@@ -242,7 +241,7 @@ internal fun TeamsScreen(app:Application,owner:String,live:LiveUpdates?,journal:
         when(h.page){
             "大厅" -> TeamHall(h,scroll)
             "我的队伍" -> MyTeams(h)
-            "编辑" -> TeamForm(h)
+            "编辑" -> if(h.setup.has("templates"))TeamForm(h) else TeamSmall(if(h.busy)"正在读取比赛、课设、运动和拼车模板…" else "请刷新后继续填写")
             else -> if(h.room.has("id")) TeamRoom(h,journal)
         }
     }

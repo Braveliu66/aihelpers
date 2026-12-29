@@ -194,6 +194,15 @@ internal fun EventScreen(board: EventBoard,initialId: String?,close: ()->Unit,op
             if (board.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=4.dp))
             LazyColumn(Modifier.fillMaxSize().mintEnter(index),state=list,
                 contentPadding=PaddingValues(top=10.dp,bottom=36.dp),verticalArrangement=Arrangement.spacedBy(11.dp)) {
+                if (board.loading && board.firstPage.isNotEmpty() && !search && index != 2) {
+                    item { EventCaption("正在核对报名和时间冲突") }
+                    items(board.firstPage) { event ->
+                        EventPanel {
+                            Text(event.title, style = MaterialTheme.typography.titleMedium)
+                            event.sessions.firstOrNull()?.let { Text(it.start.toString().replace('T',' ')) }
+                        }
+                    }
+                }
                 if (board.guest) item { EventCaption("访客预览 · 以下均为虚构活动和示例身份") }
                 if (board.info.isNotBlank()) item { Text(board.info,color=colors.primary) }
                 if (board.error.isNotBlank()) item { EventError(board) }

@@ -14,17 +14,23 @@
 ), page AS MATERIALIZED (
     SELECT w.me, coalesce($2::text::date,w.today) lo, coalesce($3::text::date,w.today+30) hi,
         encode(sha256(convert_to(jsonb_build_array(
-            'calendar-v1',w.account,w.owner,w.me,w.today,$2,$3,$4::uuid,$5::bool,$6::bigint,
+            'calendar-v2',CASE WHEN NOT visibility.shared THEN w.account END,
+            CASE WHEN NOT visibility.shared THEN w.owner END,w.me,w.today,$2,$3,$4::uuid,$5::bool,$6::bigint,
             (SELECT stamp FROM campus.event_epoch),
             (SELECT stamp FROM campus.browse_version WHERE kind='feed'),
             (SELECT min(expires) FROM campus.school_event WHERE expires>now())
         )::text,'utf8')),'hex') AS tag
+        ,visibility.shared
     FROM who w
+    CROSS JOIN LATERAL (SELECT NOT $5 AND $4 IS NULL
+        AND NOT EXISTS (SELECT FROM campus.event WHERE author=w.account)
+        AND NOT EXISTS (SELECT FROM campus.event_org WHERE account=w.account) AS shared) visibility
 )
 SELECT v.account IS NOT NULL,
     CASE WHEN v.account IS NULL THEN NULL
     WHEN p.tag=$7 THEN jsonb_build_object('unchanged',true,'version',p.tag)::text
     WHEN p.tag=$8 THEN ''
+    WHEN p.shared AND $9::bool THEN p.me::text
     ELSE (
         WITH slice AS MATERIALIZED (
             SELECT c.*,d.starts FROM catalog c
@@ -43,12 +49,17 @@ SELECT v.account IS NOT NULL,
         )
         SELECT jsonb_build_object('items',ARRAY(
             SELECT data || jsonb_build_object(
-                'id',id,'version',version,'state',state,'source',source,'owned',owned,
-                'orgIntro',coalesce((SELECT intro FROM campus.event_org o WHERE o.id=slice.org),''),
-                'verified',org IS NOT NULL,'creditVerified',credit_verified,
-                'orgId',coalesce(org::text,''),'nickname',coalesce(org_name,data->>'nickname'),'note',note)
-            FROM slice ORDER BY starts,id LIMIT 60
+                'id',x.id,'version',x.version,'state',state,'source',source,'owned',owned,
+                'orgIntro',coalesce(o.intro,''),'byline',b.byline,
+                'verified',coalesce(o.active,false),'creditVerified',credit_verified,
+                'orgId',coalesce(org::text,''),'nickname',coalesce(b.byline->>'nickname',data->>'nickname'),'note',note)
+            FROM slice x
+            LEFT JOIN campus.appearance a ON a.account=x.author
+            LEFT JOIN campus.event_org o ON o.id=x.org
+            CROSS JOIN LATERAL (SELECT CASE WHEN x.author IS NOT NULL THEN
+                campus.signature(a,o,CASE WHEN x.legacy THEN data->>'nickname' END) END byline) b
+            ORDER BY starts,x.id LIMIT 60
         ),'version',p.tag,'me',p.me,'more',EXISTS(SELECT FROM slice OFFSET 60))
         WHERE $4 IS NULL OR EXISTS(SELECT FROM slice)
-    )::text END,p.tag
+    )::text END,p.tag,coalesce(p.shared,false)
 FROM viewer v LEFT JOIN page p ON true

@@ -138,20 +138,48 @@ fn uuid(v: &Value) -> ResultCode<Uuid> {
 struct Scope {
     scope: String,
 }
-async fn items(State(m): State<Market>, h: HeaderMap, Query(q): Query<Scope>) -> Reply {
+async fn items(
+    State(m): State<Market>,
+    h: HeaderMap,
+    Query(q): Query<Scope>,
+    cache: Option<axum::Extension<std::sync::Arc<crate::browse::Browse>>>,
+) -> Reply {
     let me = session(&m.db, &h).await?;
-    listings::list(&m.db, &me, &q.scope).await
+    listings::list_cached(
+        &m.db,
+        &me,
+        &q.scope,
+        cache.as_ref().map(|ext| ext.0.as_ref()),
+    )
+    .await
 }
-async fn photo(State(m): State<Market>, h: HeaderMap, Path(id): Path<Uuid>) -> Reply {
+async fn photo(
+    State(m): State<Market>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    cache: Option<axum::Extension<std::sync::Arc<crate::browse::Browse>>>,
+) -> crate::appearance::PhotoReply {
     let me = session(&m.db, &h).await?;
-    let data = listings::photo(&m.db, &me, id).await?;
-    Ok(Json(json!({"jpeg":STANDARD.encode(data)})))
+    sqlx::query("SELECT FROM market.visible_items($1,$2) WHERE id=$3")
+        .bind(me.id)
+        .bind(&me.school)
+        .bind(id)
+        .fetch_optional(&m.db)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    crate::appearance::photo_json(
+        cache.as_ref().map(|ext| ext.0.as_ref()),
+        format!("market:{id}"),
+        listings::photo(&m.db, &me, id),
+    )
+    .await
 }
 
 async fn inbox(State(m): State<Market>, h: HeaderMap) -> Reply {
     let me = session(&m.db, &h).await?;
     let DbJson(profile): DbJson<Value> = sqlx::query_scalar(
-        "SELECT market.person(p,school) ||
+        "SELECT market.publisher(p,school,campus.byline(p.account_id,NULL)) ||
       jsonb_build_object('showGender',show_gender,'gender',
         CASE WHEN school IS NOT NULL AND NOT temporary THEN coalesce(gender,'') ELSE '' END)
         FROM market.people p WHERE account_id=$1",
@@ -161,8 +189,9 @@ async fn inbox(State(m): State<Market>, h: HeaderMap) -> Reply {
     .await
     .map_err(db_error)?;
     let relations: Vec<DbJson<Value>> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('peer',market.person(p,$2),'mode',r.mode)
-        FROM market.relation r JOIN market.people p ON p.account_id=r.peer WHERE r.owner=$1",
+        "SELECT jsonb_build_object('peer',market.publisher(p,$2,campus.signature(a,NULL)),'mode',r.mode)
+        FROM market.relation r JOIN market.people p ON p.account_id=r.peer
+        JOIN campus.appearance a ON a.account=p.account_id WHERE r.owner=$1",
     )
     .bind(me.id)
     .bind(&me.school)
@@ -202,14 +231,12 @@ async fn action(
     let op = body["op"].as_str().ok_or(INVALID)?;
     match op {
         "profile" => {
-            let name = body["name"].as_str().ok_or(INVALID)?.trim();
-            let show = body["showGender"].as_bool().ok_or(INVALID)?;
-            if name.is_empty() || name.chars().count() > 20 || name.chars().any(char::is_control) {
+            if body.get("name").is_some() {
                 return Err(INVALID);
             }
-            sqlx::query("UPDATE market.profile SET nickname=$2,show_gender=$3 WHERE public_id=$1")
+            let show = body["showGender"].as_bool().ok_or(INVALID)?;
+            sqlx::query("UPDATE market.profile SET show_gender=$2 WHERE public_id=$1")
                 .bind(me.public_id)
-                .bind(name)
                 .bind(show)
                 .execute(&m.db)
                 .await

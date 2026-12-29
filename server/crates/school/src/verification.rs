@@ -1,99 +1,8 @@
-//! 校园门户学籍报表。本人资料和交友核验复用已核实学号的浏览器会话，按用途限制字段。
-use crate::academic::Result;
-use chromiumoxide::{Browser, Page, cdp::js_protocol::runtime::EvaluateParams};
+//! 仅在收到本人明确授权的在读核验请求后，读取新教务个人信息页上的指定字段。
+use crate::academic::{self, Result};
+use chromiumoxide::Page;
 use serde_json::Value;
 use sqlx::PgPool;
-use tokio::time::{Duration, sleep, timeout};
-
-const HOME: &str = "https://i.hitwh.edu.cn/mhsy/index";
-const ICON: &str = r#"(() => {
-  if (location.origin !== 'https://i.hitwh.edu.cn') return null;
-  const icons = [...document.querySelectorAll('p')].filter(p => p.innerText.trim()==='个人中心' && p.getClientRects().length)
-    .map(p => p.nextElementSibling).filter(a => a?.matches('a') && a.querySelector('img') &&
-      a.origin===location.origin && !a.username && !a.password);
-  return icons.length===1 ? icons[0].href : null;
-})()"#;
-const ENROLLMENT: &str = r#"(() => {
-  if (location.origin !== 'https://i.hitwh.edu.cn') return false;
-  const links = [...document.querySelectorAll('body *')].filter(el => el.innerText?.trim()==='学籍信息' &&
-    el.getClientRects().length && ![...el.children].some(child=>child.innerText?.trim()==='学籍信息'));
-  if (links.length!==1) return false;
-  links[0].click();
-  return true;
-})()"#;
-
-async fn read_report(page: &Page, script: &str) -> Result<Value> {
-    let pause = Duration::from_millis(100);
-    let url = loop {
-        if let Ok(value) = page.evaluate(ICON).await
-            && let Ok(url) = value.into_value::<String>()
-            && url.starts_with("https://i.hitwh.edu.cn/")
-        {
-            break url;
-        }
-        sleep(pause).await;
-    };
-    page.goto(url).await.map_err(|_| "profile_unavailable")?;
-    loop {
-        if let Ok(value) = page.evaluate(ENROLLMENT).await
-            && value.into_value::<bool>().unwrap_or(false)
-        {
-            break;
-        }
-        sleep(pause).await;
-    }
-    let mut ticks = crate::entry::page_checks();
-    loop {
-        ticks.tick().await;
-        if !page
-            .url()
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|u| u.starts_with("https://i.hitwh.edu.cn/"))
-        {
-            return Err("profile_origin");
-        }
-        let mut report = None;
-        for id in page.frames().await.map_err(|_| "report_unavailable")? {
-            if page
-                .frame_url(id.clone())
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|u| u.starts_with("https://fanruan.hitwh.edu.cn/"))
-            {
-                if report.is_some() {
-                    return Err("ambiguous_report");
-                }
-                report = Some(id);
-            }
-        }
-        let Some(id) = report else { continue };
-        let Some(context) = page.frame_execution_context(id).await.ok().flatten() else {
-            continue;
-        };
-        let mut request = EvaluateParams::new(script);
-        request.context_id = Some(context);
-        if let Ok(v) = page.evaluate_expression(request).await
-            && let Ok(data) = v.into_value::<Value>()
-            && data.is_object()
-        {
-            return Ok(data);
-        }
-    }
-}
-
-fn gender_of(data: &Value, student: &str) -> Option<&'static str> {
-    if data["学号"] != student {
-        return None;
-    }
-    match data["性别"].as_str() {
-        Some("男") => Some("男"),
-        Some("女") => Some("女"),
-        _ => None,
-    }
-}
 
 fn fields<'a>(
     data: &'a Value,
@@ -109,48 +18,17 @@ fn fields<'a>(
     }
     (
         true,
-        gender_of(data, student).map(|gender| if gender == "男" { "male" } else { "female" }),
+        match data["性别"].as_str() {
+            Some("男") => Some("male"),
+            Some("女") => Some("female"),
+            _ => None,
+        },
         data["年级"].as_str(),
         data["学院"].as_str(),
     )
 }
 
-const REPORT: &str = include_str!("enrollment.js");
-
-async fn report(browser: &Browser, script: &str) -> Result<Value> {
-    let page = browser
-        .new_page(HOME)
-        .await
-        .map_err(|_| "profile_unavailable")?;
-    let data = timeout(Duration::from_secs(15), read_report(&page, script)).await;
-    let _ = page.close().await;
-    data.map_err(|_| "report_timeout")?
-}
-
-// 独立核对门户学号，不触发交友核验，不采集其余学籍字段。后台标签不抢走应用菜单焦点。
-pub(crate) async fn portal_identity(browser: &Browser, student: &str) -> Result<()> {
-    use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
-    let mut target = CreateTargetParams::new(HOME);
-    target.background = Some(true);
-    let check = async {
-        let page = browser
-            .new_page(target)
-            .await
-            .map_err(|_| "profile_unavailable")?;
-        let script = REPORT.replace("/*identity*/false", "true");
-        let result = read_report(&page, &script).await;
-        let _ = page.close().await;
-        if result?["学号"] != student {
-            return Err("identity_mismatch");
-        }
-        Ok(())
-    };
-    timeout(Duration::from_secs(15), check)
-        .await
-        .map_err(|_| "report_timeout")?
-}
-
-async fn collect(db: &PgPool, browser: &Browser, student: &str) -> Result<()> {
+async fn collect(db: &PgPool, page: &Page, student: &str, on_profile: bool) -> Result<()> {
     let request:Option<(i64,String)>=sqlx::query_as(
       "SELECT account,request_id::text FROM academic.enrollment_verification
        JOIN academic.verification_subject USING(account,subject)
@@ -159,10 +37,25 @@ async fn collect(db: &PgPool, browser: &Browser, student: &str) -> Result<()> {
     let Some((account, id)) = request else {
         return Ok(());
     };
-    let data = report(browser, REPORT).await?;
+    if !on_profile {
+        academic::open(page, "个人信息").await?;
+    }
+    let data = academic::call(
+        page,
+        "profile",
+        Value::Null,
+        &["学号", "性别", "学籍状态", "年级", "学院"],
+    )
+    .await?;
+    if data["学号"] != student {
+        return Err("identity_mismatch");
+    }
+    if data["学籍状态"].as_str().is_none_or(str::is_empty) {
+        return Err("enrollment_unavailable");
+    }
     let (enrolled, gender, grade, college) = fields(&data, student);
     // 写入前重新核对授权版本、时限和绑定。未连接上校方时不得延长既有核验的有效期。
-    sqlx::query("UPDATE academic.enrollment_verification v SET requested_at=NULL,checked_at=now(),
+    sqlx::query("UPDATE academic.enrollment_verification v SET requested_at=NULL,checked_at=now(),source='hitwh.jwts.profile',
                  valid_until=now()+interval '180 days',gender=$3,enrolled=$4,grade=$5,college=$6
                  FROM academic.verification_subject s WHERE s.account=v.account AND s.subject=v.subject
                  AND v.account=$1 AND request_id=$2::uuid AND requested_at>now()-interval '15 minutes'")
@@ -171,31 +64,22 @@ async fn collect(db: &PgPool, browser: &Browser, student: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn refresh_requested(db: &PgPool, browser: &Browser, student: &str) -> bool {
-    // 核验失败不阻塞课表，通知手机流程关窗后清理本次 Cookie。
-    if let Err(reason) = collect(db, browser, student).await {
+pub async fn refresh_requested(db: &PgPool, page: &Page, student: &str, on_profile: bool) -> bool {
+    // 核验与学校登录、课表和交友资格无关。
+    if let Err(reason) = collect(db, page, student, on_profile).await {
         eprintln!("ENROLLMENT {reason}");
         return false;
     }
     true
 }
 
-// 仅在个人信息页未提供性别时补读，交友核验的授权、状态和结果均不参与。
-pub async fn profile_gender(browser: &Browser, student: &str) -> Option<&'static str> {
-    let script = REPORT.replace("/*profile*/false", "true");
-    let data = report(browser, &script).await.ok()?;
-    gender_of(&data, student)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn profile_gender_only_needs_matching_student_and_gender() {
+    fn missing_status_is_not_evidence_of_enrollment() {
         let row = serde_json::json!({"学号":"fixture","性别":"女"});
-        assert_eq!(gender_of(&row, "fixture"), Some("女"));
-        assert_eq!(gender_of(&row, "other"), None);
-        assert!(REPORT.contains("/*profile*/false"));
+        assert_eq!(fields(&row, "fixture"), (false, None, None, None));
     }
     #[test]
     fn exact_student_active_and_gender_only() {

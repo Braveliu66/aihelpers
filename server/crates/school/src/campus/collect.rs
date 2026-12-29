@@ -15,7 +15,6 @@ struct Task<'a> {
     w: Window,
     gap: i32,
     client: Client,
-    permit: Option<(String, i64)>,
 }
 
 impl Task<'_> {
@@ -62,17 +61,11 @@ impl Task<'_> {
 
     // 每次请求前检查授权和任务归属，不在等待学校时持有数据库连接。
     async fn check<'e>(&self, db: impl sqlx::PgExecutor<'e>) -> Result<()> {
-        let (profile, revision) = self
-            .permit
-            .as_ref()
-            .map(|(id, rev)| (Some(id), *rev))
-            .unwrap_or_default();
-        let n=sqlx::query("UPDATE campus.feed_source s SET lease_until=now()+make_interval(secs=>s.request_gap+90)
+        let n=sqlx::query("UPDATE campus.feed_source s SET heartbeat=now(),lease_until=now()+make_interval(secs=>s.request_gap+90)
           FROM campus.feed_access a WHERE a.channel=s.channel AND s.channel=$1 AND s.lease=$2::text::uuid
-          AND a.permitted AND a.starts=$3::text::date AND a.today=$4::text::date
-          AND ($5::text IS NULL OR EXISTS(SELECT FROM management.public_collector WHERE profile=$5::text::uuid AND revision=$6 AND state='enabled'))")
+          AND a.permitted AND NOT s.paused AND a.starts=$3::text::date AND a.today=$4::text::date")
             .bind(self.channel.key()).bind(&self.lease).bind(self.w.start.to_string()).bind(self.w.end.to_string())
-            .bind(profile).bind(revision).execute(db).await.map_err(|_|DB)?.rows_affected();
+            .execute(db).await.map_err(|_|DB)?.rows_affected();
         if n == 1 {
             Ok(())
         } else {
@@ -88,7 +81,7 @@ impl Task<'_> {
         // 列表仍需按页核对，置顶、专场举办日期均不能充当发布时间游标。
         let previous: Option<(i32, i32)> = sqlx::query_as(
             "SELECT last_page,list_total FROM campus.feed_access WHERE channel=$1 AND site='today'
-             AND success_term=starts AND last_page IS NOT NULL AND list_total IS NOT NULL",
+             AND last_page IS NOT NULL AND list_total IS NOT NULL",
         )
         .bind(self.channel.key())
         .fetch_optional(self.db)
@@ -134,7 +127,7 @@ impl Task<'_> {
                 }
                 break;
             }
-            // 今日工大按发布日期倒序。首次命中本学期后再跨两页核实边界，避免扫描历年归档。
+            // 今日工大按发布日期倒序。首次命中窗口后再跨两页核实边界，避免扫描历年归档。
             // 发布顺序不可靠的就业网始终扫描分页元数据。
             if let Some((last, total)) = previous {
                 let extra = page
@@ -149,6 +142,18 @@ impl Task<'_> {
             }
             n += 1;
         }
+        // 列表分页核对完成后才移除下架项。中途超时不能误删上次快照。
+        let mut tx = self.db.begin().await.map_err(|_| DB)?;
+        self.check(&mut *tx).await?;
+        sqlx::query(
+            "DELETE FROM campus.feed_article WHERE channel=$1 AND NOT (external_id=ANY($2))",
+        )
+        .bind(self.channel.key())
+        .bind(seen.into_iter().collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| DB)?;
+        tx.commit().await.map_err(|_| DB)?;
         if self.channel.directory().is_none() {
             let today = self.w.end.to_string();
             items.sort_by_key(|a| active_until(&a.facts).is_some_and(|d| d < today));
@@ -171,10 +176,16 @@ impl Task<'_> {
         Fut: Future<Output = Result<String>>,
     {
         use sha2::{Digest, Sha256};
-        let known: HashMap<String,String>=sqlx::query_as(
-          "SELECT external_id,list_hash FROM campus.feed_article WHERE channel=$1 AND term_start=$2::text::date
-           AND expires>now() AND list_hash IS NOT NULL AND detail_checked>now()-interval '14 days'")
-            .bind(self.channel.key()).bind(self.w.start.to_string()).fetch_all(self.db).await.map_err(|_|DB)?.into_iter().collect();
+        let known: HashMap<String, String> = sqlx::query_as(
+            "SELECT external_id,list_hash FROM campus.feed_article WHERE channel=$1
+           AND expires>now() AND list_hash IS NOT NULL AND detail_checked>now()-interval '14 days'",
+        )
+        .bind(self.channel.key())
+        .fetch_all(self.db)
+        .await
+        .map_err(|_| DB)?
+        .into_iter()
+        .collect();
         let mut reused = Vec::new();
         let mut rows = vec![];
         let mut failures = 0;
@@ -229,7 +240,7 @@ impl Task<'_> {
             };
             match result {
                 Ok(false) => {
-                    sqlx::query("DELETE FROM campus.feed_article a USING campus.feed_source s WHERE a.channel=s.channel AND a.channel=$1 AND a.external_id=$2 AND s.lease=$3::text::uuid")
+                    sqlx::query("DELETE FROM campus.feed_article a USING campus.feed_source s WHERE a.channel=s.channel AND a.channel=$1 AND a.external_id=$2 AND s.lease=$3::text::uuid AND s.enabled AND NOT s.paused")
                     .bind(self.channel.key()).bind(&a.key).bind(&self.lease).execute(self.db).await.map_err(|_|DB)?;
                     continue;
                 }
@@ -275,15 +286,11 @@ impl Task<'_> {
         finish: Option<(usize, usize, Option<&str>)>,
     ) -> Result<(i64, i64)> {
         let mut tx = self.db.begin().await.map_err(|_| DB)?;
-        if let Some((id, revision)) = &self.permit {
-            sqlx::query("SELECT FROM management.public_collector WHERE profile=$1::text::uuid AND revision=$2 AND state='enabled' FOR SHARE")
-                .bind(id).bind(revision).fetch_optional(&mut *tx).await.map_err(|_|DB)?.ok_or("authorization_changed")?;
-        }
         if let Some((last_page, total, error)) = finish {
-            let ok=sqlx::query("UPDATE campus.feed_source s SET checked_at=now(),success_term=a.starts,
+            let ok=sqlx::query("UPDATE campus.feed_source s SET checked_at=CASE WHEN $7::text IS NULL THEN now() ELSE s.checked_at END,heartbeat=now(),
             last_error=$7,lease=NULL,lease_until=NULL,last_page=$5,list_total=$6
             FROM campus.feed_access a WHERE s.channel=a.channel AND s.channel=$1 AND s.lease=$2::text::uuid
-            AND a.permitted AND a.starts=$3::text::date AND a.today=$4::text::date")
+            AND a.permitted AND NOT s.paused AND a.starts=$3::text::date AND a.today=$4::text::date")
             .bind(self.channel.key()).bind(&self.lease).bind(self.w.start.to_string()).bind(self.w.end.to_string())
             .bind(last_page as i32).bind(total as i32).bind(error)
             .execute(&mut *tx).await.map_err(|_|DB)?.rows_affected();
@@ -323,57 +330,80 @@ pub(super) fn same_page(from: &Url, to: &Url) -> bool {
             .is_some_and(|prefix| to.as_str() == format!("{prefix}.psp"))
 }
 
-async fn claim(db: &PgPool, channel: Channel) -> Result<Option<Task<'_>>> {
+async fn reserve<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    channel: Channel,
+) -> Result<Option<(String, String, i32)>> {
     // 每日任务按北京自然日排期，避免今天的耗时导致明天同一时刻尚未到期。
-    let row:Option<(String,String,String,String,i32)>=sqlx::query_as(
-        "UPDATE campus.feed_source s SET attempt=now(),lease=uuidv7(),lease_until=now()+interval '90 seconds',
-           next_check=CASE WHEN s.min_interval=interval '1 day'
-             THEN ((a.today+1)+time '08:00') AT TIME ZONE 'Asia/Shanghai'
-             ELSE now()+s.min_interval END FROM campus.feed_access a
+    sqlx::query_as(
+        "UPDATE campus.feed_source s SET attempt=now(),heartbeat=now(),lease=uuidv7(),lease_until=now()+interval '90 seconds',
+           next_check=((a.today+1)+time '08:00') AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_access a
          WHERE s.channel=$1 AND s.channel=a.channel AND a.permitted AND s.enabled AND NOT s.paused AND s.next_check<=now()
           AND (s.lease IS NULL OR s.lease_until<=now())
-         RETURNING s.lease::text,a.starts::text,a.ends::text,a.today::text,s.request_gap")
-        .bind(channel.key()).fetch_optional(db).await.map_err(|_|DB)?;
-    let Some((lease, start, end, today, gap)) = row else {
+         RETURNING s.lease::text,a.today::text,s.request_gap")
+        .bind(channel.key()).fetch_optional(db).await.map_err(|_|DB)
+}
+
+async fn claim(db: &PgPool, channel: Channel) -> Result<Option<Task<'_>>> {
+    let Some((lease, today, gap)) = reserve(db, channel).await? else {
         return Ok(None);
     };
-    // reqwest 只构造已核对的地址和表单，实际网络请求统一交给专用浏览器。
+    // 每栏复用匿名 HTTPS 连接池，不启动浏览器、不加载教务会话，不自动重试。
     let client = Client::builder()
         .https_only(true)
         .no_proxy()
+        .referer(false)
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if let [from] = attempt.previous()
+                && same_page(from, attempt.url())
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(|_| "http_client")?;
     Ok(Some(Task {
         db,
         channel,
         lease,
-        w: Window::new(&start, &end, &today)?,
+        w: Window::new(&today)?,
         gap,
         client,
-        permit: None,
     }))
 }
 
-async fn collect_public(task: &Task<'_>, key: uuid::Uuid) -> Result<()> {
-    let profile = crate::browser::Profile::for_identity(
-        std::path::Path::new(crate::rooms::PROFILE_ROOT),
-        key,
-    );
-    let session = profile.launch_mobile(false).await?;
-    let result = async {
-        let origin = public_browser::origin(task.channel.directory().is_some());
-        let page = tokio::time::timeout(
-            Duration::from_secs(15),
-            public_browser::open(session.browser(), origin),
-        )
-        .await
-        .map_err(|_| "network")??;
-        task.collect(|req| public_browser::read(&page, req, origin))
-            .await
+async fn fetch(request: RequestBuilder, origin: &str) -> Result<String> {
+    let (client, request) = request.build_split();
+    let request = request.map_err(|_| "network")?;
+    let url = request.url();
+    if url.origin().ascii_serialization() != origin
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || request.headers().contains_key(reqwest::header::COOKIE)
+        || request
+            .headers()
+            .contains_key(reqwest::header::AUTHORIZATION)
+    {
+        return Err("authorization_changed");
     }
-    .await;
-    session.close().await?;
-    result
+    let mut response = client.execute(request).await.map_err(|_| "network")?;
+    match response.status().as_u16() {
+        200 => {}
+        301 | 302 | 303 | 307 | 308 | 401 | 403 => return Err("restricted"),
+        _ => return Err("http_status"),
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
+        if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
+            return Err("oversize");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| "encoding")
 }
 
 async fn cleanup(db: &PgPool) -> Result<()> {
@@ -384,28 +414,8 @@ async fn cleanup(db: &PgPool) -> Result<()> {
     Ok(())
 }
 
-async fn assignment<'a>(
-    db: impl sqlx::PgExecutor<'a>,
-    channel: Channel,
-) -> Result<Option<(String, i64)>> {
-    sqlx::query_as("SELECT p.profile::text,p.revision FROM management.public_collector p
-        JOIN campus.feed_access a ON a.school=p.school JOIN campus.feed_source s ON s.channel=a.channel
-        WHERE p.state='enabled' AND p.registered AND a.channel=$1
-        AND a.permitted AND NOT s.paused AND s.next_check<=now()")
-        .bind(channel.key()).fetch_optional(db).await.map_err(|_|DB)
-}
-
 pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
-    cleanup(db).await?;
-    let permit = assignment(db, channel).await?;
-    let Some((id, revision)) = permit else {
-        return Ok(false);
-    };
-    let key = id.parse().map_err(|_| "invalid_profile")?;
-    let Some(_lock) = crate::collector::lock(key)? else {
-        return Ok(false);
-    };
-    let Some(mut task) = claim(db, channel).await? else {
+    let Some(task) = claim(db, channel).await? else {
         return Ok(false);
     };
     let start = std::time::Instant::now();
@@ -417,8 +427,12 @@ pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
     .execute(db)
     .await
     .map_err(|_| DB)?;
-    task.permit = Some((id, revision));
-    let outcome = collect_public(&task, key).await;
+    let origin = if channel.directory().is_some() {
+        TODAY
+    } else {
+        JOB_ORIGIN
+    };
+    let outcome = task.collect(|request| fetch(request, origin)).await;
     sqlx::query("UPDATE campus.feed_run SET finished=now(),error=$2 WHERE lease=$1::text::uuid")
         .bind(&task.lease)
         .bind(outcome.as_ref().err())
@@ -451,9 +465,9 @@ pub async fn run(db: PgPool) {
         let pool = db.clone();
         tokio::spawn(async move {
             loop {
-                for c in CHANNELS {
-                    if let Err(e) = refresh(&pool, c).await {
-                        eprintln!("campus {} {e}", c.key())
+                for channel in CHANNELS {
+                    if let Err(e) = refresh(&pool, channel).await {
+                        eprintln!("campus {} {e}", channel.key());
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(60)).await;
@@ -461,10 +475,20 @@ pub async fn run(db: PgPool) {
         });
     }
     loop {
-        if let Err(e) = cleanup(&db).await {
-            eprintln!("campus cleanup {e}");
-        }
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        let delay = match cleanup(&db).await {
+            Ok(()) => {
+                let utc = std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs();
+                86400 - (utc + 8 * 3600) % 86400
+            }
+            Err(e) => {
+                eprintln!("campus cleanup {e}");
+                60
+            }
+        };
+        tokio::time::sleep(Duration::from_secs(delay)).await;
     }
 }
 
@@ -473,53 +497,55 @@ mod tests {
     use super::*;
     #[tokio::test]
     #[ignore = "isolated aihelper_test"]
-    async fn public_browser_assignment_requires_both_permissions() {
+    async fn public_feed_requires_only_due_enabled_sources() {
         let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
             .await
             .unwrap();
         assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
         crate::sync::init(&db).await.unwrap();
         let mut tx = db.begin().await.unwrap();
+        // 正算过期零点与反推七个月的边界必须在月末和闰日同时成立。
+        let consistent:bool=sqlx::query_scalar("SELECT bool_and(
+            (expiry::date-interval '7 months')::date>published AND
+            ((expiry::date-1)-interval '7 months')::date<=published)
+            FROM (SELECT d::date published,campus.feed_expiry(d::date) AT TIME ZONE 'Asia/Shanghai' expiry
+                FROM generate_series(timestamp '2023-01-01',timestamp '2027-12-31',interval '1 day') d) dates")
+            .fetch_one(&mut *tx).await.unwrap();
+        assert!(consistent);
         sqlx::raw_sql(
-            "DELETE FROM management.public_collector;
-            UPDATE campus.feed_term SET starts=current_date-20,ends=current_date+20;
-            UPDATE campus.feed_source SET enabled=true,allowed_until=now()+interval '2 days',
-              approval='test',paused=false,next_check=now()-interval '1 minute'",
+            "UPDATE campus.feed_term SET starts='2000-01-01',ends='2001-01-01';
+            UPDATE campus.feed_source SET enabled=true,allowed_until=NULL,
+              approval=NULL,paused=false,next_check=now()-interval '1 minute',lease=NULL,lease_until=NULL",
         )
         .execute(&mut *tx)
         .await
         .unwrap();
-        assert!(assignment(&mut *tx, Channel::Job).await.unwrap().is_none());
-        let id:String=sqlx::query_scalar("INSERT INTO management.public_collector(alias,state,registered) VALUES('public-test','enabled',true) RETURNING profile::text")
-            .fetch_one(&mut *tx).await.unwrap();
-        for channel in CHANNELS {
-            assert_eq!(
-                assignment(&mut *tx, channel).await.unwrap(),
-                Some((id.clone(), 1))
-            );
+        // 不插入任何账号。暂停、未到期和停用均不能被领取。
+        sqlx::raw_sql(
+            "UPDATE campus.feed_source SET paused=true WHERE channel='job';
+             UPDATE campus.feed_source SET next_check=now()+interval '1 day' WHERE channel='lecture';
+             UPDATE campus.feed_source SET enabled=false WHERE channel='notice'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for channel in [Channel::Job, Channel::Lecture, Channel::Notice] {
+            assert!(reserve(&mut *tx, channel).await.unwrap().is_none());
         }
-        sqlx::query("UPDATE campus.feed_source SET paused=true WHERE channel='job'")
+        sqlx::query("UPDATE campus.feed_source SET enabled=true,paused=false,next_check=now()")
             .execute(&mut *tx)
             .await
             .unwrap();
-        assert!(assignment(&mut *tx, Channel::Job).await.unwrap().is_none());
-        sqlx::query("UPDATE management.public_collector SET state='ready',revision=revision+1")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        assert!(
-            assignment(&mut *tx, Channel::Notice)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        for channel in CHANNELS {
+            assert!(reserve(&mut *tx, channel).await.unwrap().is_some());
+            assert!(reserve(&mut *tx, channel).await.unwrap().is_none());
+        }
     }
 
     #[tokio::test]
     async fn response_is_available_before_next_request_slot() {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", server.local_addr().unwrap());
-        // Chrome 可预建空闲连接，只检查实际收到的请求。
 
         let server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -541,6 +567,7 @@ mod tests {
                                 return true
                             } else { assert!(request.starts_with("get /public ")); }
                             assert!(!request.contains("cookie:"));
+                            assert!(!request.contains("authorization:"));
                             conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
                             true
                         });
@@ -550,19 +577,6 @@ mod tests {
             }
         });
         let origin = url.trim_end_matches('/');
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let profile = crate::browser::Profile::fresh(&root);
-        let session = profile.launch_mobile(false).await.unwrap();
-        let page = tokio::time::timeout(
-            Duration::from_secs(10),
-            public_browser::open(session.browser(), origin),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        page.evaluate_expression("document.cookie='school=private'")
-            .await
-            .unwrap();
         let req = Client::builder()
             .no_proxy()
             .build()
@@ -570,11 +584,7 @@ mod tests {
             .get(format!("{origin}/public"));
         let mut gap = crate::RequestGap::new(Duration::from_secs(2));
         gap.before_request().await;
-        let result = tokio::time::timeout(
-            Duration::from_millis(800),
-            public_browser::read(&page, req, origin),
-        )
-        .await;
+        let result = tokio::time::timeout(Duration::from_millis(800), fetch(req, origin)).await;
         assert_eq!(result.unwrap().unwrap(), "ok");
         assert!(
             tokio::time::timeout(Duration::from_millis(10), gap.wait())
@@ -589,22 +599,20 @@ mod tests {
         let form = client
             .post(format!("{origin}/job"))
             .form(&[("info", "公开职位")]);
-        assert_eq!(
-            public_browser::read(&page, form, origin).await.unwrap(),
-            "ok"
-        );
+        assert_eq!(fetch(form, origin).await.unwrap(), "ok");
         let restricted = client.get(format!("{origin}/restricted"));
+        assert_eq!(fetch(restricted, origin).await, Err("restricted"));
         assert_eq!(
-            public_browser::read(&page, restricted, origin).await,
-            Err("restricted")
-        );
-        assert_eq!(
-            public_browser::read(&page, client.get("https://example.invalid/"), origin).await,
+            fetch(client.get("https://example.invalid/"), origin).await,
             Err("authorization_changed")
         );
+        for header in [reqwest::header::COOKIE, reqwest::header::AUTHORIZATION] {
+            let request = client
+                .get(format!("{origin}/public"))
+                .header(header, "private");
+            assert_eq!(fetch(request, origin).await, Err("authorization_changed"));
+        }
         server.await.unwrap();
-        session.close().await.unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -650,8 +658,7 @@ mod tests {
         sqlx::raw_sql(
             "UPDATE campus.feed_term SET starts=(now() AT TIME ZONE 'Asia/Shanghai')::date-20,
           ends=(now() AT TIME ZONE 'Asia/Shanghai')::date+1;
-          UPDATE campus.feed_source SET enabled=true,allowed_until=now()+interval '2 days',
-            min_interval=interval '1 day',approval='test' WHERE channel='fair'",
+          UPDATE campus.feed_source SET enabled=true, next_check=now()-interval '3 days' WHERE channel='fair'",
         )
         .execute(&db)
         .await
@@ -748,6 +755,34 @@ mod tests {
                 .is_err()
         );
         assert_eq!(revision().await.unwrap(), 2);
+        let original:bool=sqlx::query_scalar("UPDATE campus.feed_article SET published=published+interval '1 month' WHERE channel='fair'
+             RETURNING published::date=$1::date AND expires=campus.feed_expiry($1::date)")
+            .bind(&day).fetch_one(&db).await.unwrap();
+        assert!(original);
+        task.collect(|_| {
+            std::future::ready(Ok(
+                json!({"isSuccess":true,"module":{"total":0,"data":[]}}).to_string()
+            ))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM campus.feed_visible WHERE channel='fair'"
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+            0
+        );
+        sqlx::query("UPDATE campus.feed_source SET next_check=now() WHERE channel='fair'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let task = claim(&db, c).await.unwrap().unwrap();
+        sqlx::query("INSERT INTO campus.feed_article(school,site,channel,external_id,published,title,link,facts)
+            SELECT school,site,channel,'disable-me',today,'招聘','https://example.invalid/','{}' FROM campus.feed_access WHERE channel='fair'")
+            .execute(&db).await.unwrap();
         sqlx::query("UPDATE campus.feed_source SET enabled=false WHERE channel='fair'")
             .execute(&db)
             .await
@@ -766,13 +801,10 @@ mod tests {
     }
 
     async fn incremental_notices(db: &PgPool, day: &str) {
-        sqlx::query(
-            "UPDATE campus.feed_source SET enabled=true,allowed_until=now()+interval '2 days',
-            approval='test' WHERE channel='notice'",
-        )
-        .execute(db)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE campus.feed_source SET enabled=true WHERE channel='notice'")
+            .execute(db)
+            .await
+            .unwrap();
         for expected in [5, 4] {
             sqlx::query("UPDATE campus.feed_source SET next_check=now() WHERE channel='notice'")
                 .execute(db)
@@ -837,11 +869,12 @@ mod tests {
             }, crate::RequestGap::new(Duration::ZERO))
             .await;
         assert_eq!(failure, Err("detail_format"));
-        assert!(sqlx::query_scalar::<_,bool>("SELECT title='公开列表标题' AND link LIKE 'https://today.hitwh.edu.cn/%' AND summary IS NULL AND detail_checked IS NULL AND expires=(published::date+interval '6 months') AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_visible WHERE external_id='3'").fetch_one(db).await.unwrap());
-        sqlx::query("UPDATE campus.feed_term SET starts=starts+1")
+        assert!(sqlx::query_scalar::<_,bool>("SELECT title='公开列表标题' AND link LIKE 'https://today.hitwh.edu.cn/%' AND summary IS NULL AND detail_checked IS NULL AND expires=campus.feed_expiry(published::date) FROM campus.feed_visible WHERE external_id='3'").fetch_one(db).await.unwrap());
+        sqlx::query("UPDATE campus.feed_term SET starts='2001-01-01',ends='2001-02-01'")
             .execute(db)
             .await
             .unwrap();
+        sqlx::query("UPDATE campus.feed_article SET verified=now()-interval '4 days' WHERE channel='notice'").execute(db).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM campus.feed_visible WHERE channel='notice'"
@@ -849,9 +882,9 @@ mod tests {
             .fetch_one(db)
             .await
             .unwrap(),
-            0
+            12
         );
-        sqlx::query("UPDATE campus.feed_article SET expires=now() WHERE channel='notice' AND external_id<>'2'").execute(db).await.unwrap();
+        sqlx::query("UPDATE campus.feed_article SET published=now()-interval '8 months' WHERE channel='notice' AND external_id<>'2'").execute(db).await.unwrap();
         cleanup(db).await.unwrap();
         let retained: Vec<String> = sqlx::query_scalar(
             "SELECT external_id FROM campus.feed_article WHERE channel='notice'",

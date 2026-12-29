@@ -83,7 +83,7 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
     var term by remember { mutableStateOf("") }
     var seen by remember { mutableStateOf(emptyMap<String, Int>()) }
     var status by remember { mutableStateOf(emptyMap<String, String>()) }
-    var statusError by remember { mutableStateOf<String?>(null) }
+    var checked by remember { mutableStateOf(emptyMap<String, String>()) }
     var marking by remember { mutableStateOf(false) }
     var rows by remember(filter) { mutableStateOf(emptyList<Article>()) }
     var cursor by remember(filter) { mutableStateOf<String?>(null) }
@@ -95,7 +95,7 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
     var retry by remember { mutableIntStateOf(0) }
     var now by remember { mutableStateOf(Instant.now()) }
     val notices = mapOf("disabled" to "未启用", "pending" to "待采集", "refreshing" to "更新中",
-        "failed" to "部分更新失败", "expired" to "数据已过期")
+        "failed" to "更新失败，显示上次内容", "stale" to "超过两天未更新", "expired" to "数据已过期")
     fun reload() { next = null; refresh++ }
     OnLiveUpdate(model.live, "campus") {
         // 不打断详情阅读、分页或批量标记。回到列表顶部再重新核对筛选结果。
@@ -118,22 +118,21 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
             now = current
         }
     }
-    LaunchedEffect(refresh) {
-        statusError = null
-        try {
-            fun states(info: JSONObject) = info.items().associate { it.getString("channel") to it.getString("state") }
-            if (status.isEmpty()) model.cachedFeed("sources",::states)?.let { status = it }
-            val info = model.feed("sources")
-            status = states(info)
-            val start = info.getString("starts")
-            if (term != start && owner != null) {
-                seen = model.readStore.update(owner, start)
-                term = start
-            }
-        } catch (e: Exception) {
-            statusError = message(e)
-            status = emptyMap()
+    LaunchedEffect(owner) {
+        if (owner != null) {
+            seen = model.readStore.update(owner, "rolling")
+            term = "rolling"
         }
+    }
+    fun showStatus(page: JSONObject) {
+        val items = page.getJSONObject("sources").items()
+        status = items.associate { it.getString("channel") to it.getString("state") }
+        checked = items.mapNotNull { item ->
+            item.optional("checkedAt")?.let { time ->
+                item.getString("channel") to Instant.parse(time).atZone(beijing)
+                    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+            }
+        }.toMap()
     }
     LaunchedEffect(filter) { list.scrollToItem(0) }
     val previous = remember(filter,refresh,next) { if (next == null) emptyList() else rows }
@@ -153,17 +152,24 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
             cacheChecked = true
             if (filter.q.isNotBlank()) delay(300)
             val page = model.feed(path)
+            if (after == null) showStatus(page)
             val result = withContext(Dispatchers.Default) { page.items().map(::Article) }
             rows = reuseArticles(rows,(previous + result).distinctBy { it.id })
             cursor = page.optional("nextCursor")
         } catch (e: Exception) {
             error = message(e)
-            rows = if (e is ApiError && e.status in listOf(401,403,404)) emptyList() else previous
+            if (e is ApiError && e.status in listOf(401,403,404)) {
+                rows = emptyList()
+                status = emptyMap()
+                checked = emptyMap()
+            } else if (!hasPreview) rows = previous
         } finally { if (isActive) loading = false }
     }
     val visible = if (filter.activeOnly) rows.filter { it.until == null || Instant.parse(it.until) > now } else rows
     val warnings = (if (filter.channel.isEmpty()) tabs.filter { it.isNotEmpty() } else listOf(filter.channel)).mapNotNull { key ->
-        notices[status[key]]?.let { channels[key] + " · " + it }
+        notices[status[key]]?.let { notice ->
+            channels[key] + " · " + notice + checked[key]?.let { "（上次更新 $it）" }.orEmpty()
+        }
     }
     Column(Modifier.fillMaxSize().background(if (selected == null) colors.background else colors.surface)
         .safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -220,7 +226,10 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
             PullToRefreshBox(loading && cacheChecked && !hasPreview && rows.isEmpty() && next == null, ::reload, Modifier.weight(1f)) {
                 LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(14.dp, 4.dp, 14.dp, 32.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (statusError != null) item { Feedback(statusError.orEmpty(), ::reload) }
+                    val last = checked[filter.channel]
+                    if (last != null && warnings.isEmpty()) item {
+                        Text("上次更新 $last", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    }
                     if (warnings.isNotEmpty()) item { Text(warnings.joinToString("　"), color = colors.onSurfaceVariant, fontSize = 13.sp) }
                     items(visible, key = { it.id }) { article ->
                         ArticleCard(article, now, isRead(seen[article.id], article.revision)) { selected = article.id }
@@ -229,7 +238,7 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
                         error != null -> item { Feedback(error.orEmpty()) { retry++ } }
                         loading && !hasPreview -> item { if (next != null && rows == previous) LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         !loading && cursor != null -> item { LaunchedEffect(cursor) { next = cursor } }
-                        visible.isEmpty() && warnings.isEmpty() && statusError == null -> item {
+                        visible.isEmpty() && warnings.isEmpty() -> item {
                             Feedback(when {
                                 status[filter.channel] == "empty" -> "这个栏目暂时没有发布内容"
                                 filter.activeOnly -> "暂无符合条件的机会，可关闭「仅看有效」查看往期信息"

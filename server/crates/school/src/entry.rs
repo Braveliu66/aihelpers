@@ -60,27 +60,66 @@ async fn click_academic_app(page: &Page) -> Result<()> {
 }
 
 pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
-    let state = observe(page).await?;
-    if state == "PORTAL_READY" {
-        let links = page
-            .find_xpaths("//a[normalize-space(.)='应用']")
-            .await
-            .map_err(|_| "apps_unavailable")?;
-        let [link] = links.as_slice() else {
-            return Err("check_app_navigation");
-        };
-        // 导航可能先于 CDP 返回点击回执。只点击一次，用目标列表验收。
-        let point = target_point(link).await.ok_or("check_app_navigation")?;
-        let _ = timeout(Duration::from_secs(3), page.click(point)).await;
-    } else if state != "APPS_READY" {
-        return Err("portal_not_confirmed");
-    }
+    // 门户地址先于导航菜单出现。只等待本次页面，不刷新、不重放登录。
+    let state = timeout(Duration::from_secs(15), async {
+        let mut ticks = page_checks();
+        loop {
+            ticks.tick().await;
+            match observe(page).await {
+                Ok(state @ ("PORTAL_READY" | "APPS_READY")) => return Ok(state),
+                Ok("WAITING_LOGIN" | "WAITING_MFA" | "WAITING_DEVICE_TRUST") => {
+                    return Err("verification");
+                }
+                Ok(_) | Err("navigation_pending") => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    })
+    .await
+    .map_err(|_| "portal_navigation_timeout")??;
     let old = browser.pages().await.map_err(|_| "browser_closed")?;
-    click_academic_app(page).await?;
+    let mut direct = false;
+    if state == "PORTAL_READY" {
+        // 桌面导航可能在回跳后被图标首页替换，等待同一个可点击目标稳定。
+        let (x, y, tile) = timeout(Duration::from_secs(8), async {
+            let mut ticks = page_checks();
+            let mut last = None;
+            let mut stable = 0;
+            loop {
+                ticks.tick().await;
+                let current = app_point(page).await;
+                if current == last {
+                    stable += 1;
+                } else {
+                    stable = 0;
+                }
+                if let Some(point) = current
+                    && stable >= 4
+                {
+                    return point;
+                }
+                last = current;
+            }
+        })
+        .await
+        .map_err(|_| "check_app_navigation")?;
+        direct = tile;
+        if direct {
+            println!("PORTAL_ACADEMIC_TILE_READY");
+        } else {
+            println!("PORTAL_APP_LINK_READY");
+        }
+        let point = chromiumoxide::layout::Point::new(x, y);
+        let _ = timeout(Duration::from_secs(3), page.click(point)).await;
+    }
+    if !direct {
+        click_academic_app(page).await?;
+    }
     timeout(Duration::from_secs(10), async {
         loop {
             for tab in browser.pages().await.map_err(|_| "browser_closed")? {
-                if old.iter().any(|p| p.target_id() == tab.target_id()) {
+                let same_tab = direct && tab.target_id() == page.target_id();
+                if !same_tab && old.iter().any(|p| p.target_id() == tab.target_id()) {
                     continue;
                 }
                 // 错误页的文档地址可能是 chrome-error，当前标签的导航目标仍是公开入口。
@@ -93,7 +132,9 @@ pub async fn open_academic_app(browser: &Browser, page: &Page) -> Result<Page> {
                     .map_err(|_| "tab_info_failed")?
                     .result
                     .target_info;
-                if academic_tab(&info.url) && info.opener_id.as_ref() == Some(page.target_id()) {
+                if academic_tab(&info.url)
+                    && (same_tab || info.opener_id.as_ref() == Some(page.target_id()))
+                {
                     tab.bring_to_front()
                         .await
                         .map_err(|_| "jwts_tab_not_confirmed")?;
@@ -245,7 +286,9 @@ async fn check_interstitial(page: &Page) -> Result<()> {
             document.documentURI.startsWith('chrome-error:') ||
             document.querySelector('#main-frame-error,#interstitial-wrapper,body.ssl,body.https-only,body.neterror');
         if (!errorPage) return '';
-        const code=document.querySelector('.error-code,#error-code')?.textContent||'';
+        // 不同 Chromium 版本把错误码放在标题、详情或普通文本中。只返回固定分类。
+        const code=[...document.querySelectorAll('.error-code,#error-code')].map(e=>e.textContent).join(' ')
+            +' '+(document.body?.innerText||'');
         if (/ERR_(CERT_|SSL_|TLS_)/.test(code)) return 'tls';
         if (/ERR_CONNECTION_RESET/.test(code)) return 'reset';
         if (/ERR_CONNECTION_CLOSED/.test(code)) return 'closed';
@@ -257,6 +300,10 @@ async fn check_interstitial(page: &Page) -> Result<()> {
         if (/ERR_HTTPS_ONLY/.test(code) || document.querySelector('body.https-only') ||
             /不支持安全连接|不支持 HTTPS|doesn.t support (?:a secure connection|HTTPS)/i.test(message) ||
             /HTTPS|安全连接|secure connection/i.test(document.querySelector('#main-message,h1,#heading')?.innerText || '')) return 'https';
+        if (/ERR_(EMPTY_RESPONSE|INVALID_RESPONSE|HTTP_RESPONSE_CODE_FAILURE)/.test(code)) return 'response';
+        if (/ERR_(ADDRESS_UNREACHABLE|NETWORK_CHANGED|INTERNET_DISCONNECTED|CONNECTION_FAILED)/.test(code)) return 'unreachable';
+        if (/ERR_TOO_MANY_REDIRECTS/.test(code)) return 'redirect';
+        if (/ERR_(BLOCKED_BY|BLOCKED_PORT|UNSAFE_PORT|ACCESS_DENIED)/.test(code)) return 'blocked';
         return 'browser';
     })()"#;
     let classify = || async {
@@ -271,7 +318,6 @@ async fn check_interstitial(page: &Page) -> Result<()> {
         for _ in 0..8 {
             sleep(Duration::from_millis(100)).await;
             if let Some(code) = classify().await
-                && !code.is_empty()
                 && code != "browser"
             {
                 reason = Some(code);
@@ -288,6 +334,10 @@ async fn check_interstitial(page: &Page) -> Result<()> {
         Some("timeout") => Err("school_network_timeout"),
         Some("dns") => Err("school_dns_error"),
         Some("proxy") => Err("school_proxy_error"),
+        Some("response" | "unreachable" | "redirect" | "blocked") => {
+            println!("JWTS_ERROR {}", reason.as_deref().unwrap_or("browser"));
+            Err("jwts_browser_error")
+        }
         Some("browser") => Err("jwts_browser_error"),
         _ => Ok(()),
     }
@@ -295,8 +345,8 @@ async fn check_interstitial(page: &Page) -> Result<()> {
 
 const JWTS_LOGIN: &str = r#"(() => {
         if (!['https://jwts.hitwh.edu.cn','http://jwts.hitwh.edu.cn'].includes(location.origin)) return 'waiting';
-        if (document.body?.innerText.includes('个人信息') &&
-            [...document.links].some(e=>e.innerText.trim()==='学分绩查询'))return 'student';
+        if ([...document.links].some(e=>e.origin===location.origin &&
+            e.getClientRects().length && e.textContent.replace(/\s/g,'')==='个人信息')) return 'student';
         const links = [...document.links].filter(e => e.getClientRects().length &&
             e.innerText.trim()==='统一身份认证登录' &&
             e.origin===location.origin &&
@@ -338,18 +388,17 @@ async fn student_tab(tab: Page) -> Result<Page> {
         if (location.protocol === 'chrome-error:') return 'JWTS_BROWSER_ERROR';
         if (location.origin === 'https://ids.hit.edu.cn') return 'JWTS_AT_IDS';
         if (!['https://jwts.hitwh.edu.cn','http://jwts.hitwh.edu.cn'].includes(location.origin)) return 'JWTS_UNCONFIRMED';
-        const links = [...document.links].filter(e => e.getClientRects().length && e.innerText.trim()==='学分绩查询');
-        const student=document.body?.innerText.includes('学生') && document.body.innerText.includes('个人信息');
-        return student && links.length===1 && links[0].origin===location.origin &&
-            [...document.querySelectorAll('iframe')].some(f=>f.name && f.name===links[0].target)
-            ? 'JWTS_GRADE_LINK_VISIBLE' : 'JWTS_CHECK_STUDENT_PAGE';
+        const links = [...document.links].filter(e=>e.getClientRects().length && e.textContent.replace(/\s/g,'')==='个人信息');
+        return links.length===1 && links[0].origin===location.origin && !links[0].onclick &&
+            [...document.querySelectorAll('iframe')].filter(f=>f.name && f.name===links[0].target).length===1
+            ? 'JWTS_PROFILE_LINK_VISIBLE' : 'JWTS_CHECK_STUDENT_PAGE';
     })()"#).await else {continue};
         let result = result
             .into_value::<String>()
             .map_err(|_| "jwts_inspection_failed")?;
         match result.as_str() {
-            "JWTS_GRADE_LINK_VISIBLE" => {
-                println!("JWTS_GRADE_LINK_VISIBLE");
+            "JWTS_PROFILE_LINK_VISIBLE" => {
+                println!("JWTS_PROFILE_LINK_VISIBLE");
                 return Ok(tab);
             }
             "JWTS_BROWSER_ERROR" => return Err("jwts_browser_error"),
@@ -466,9 +515,62 @@ pub fn classify(raw: &str, mfa: bool, trust: bool, nav: bool) -> &'static str {
     "CHECK_ORIGIN"
 }
 
+const APP_POINT: &str = r#"(() => {
+    if (location.origin!=='https://i.hitwh.edu.cn' || !location.pathname.startsWith('/mhsy/')) return null;
+    const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility==='visible';
+    const label=e=>e.innerText?.replace(/\s/g,'');
+    const links=[...document.querySelectorAll('a')].filter(e=>visible(e) && label(e)==='应用');
+    let target;
+    if (links.length) {
+        if (location.pathname!=='/mhsy/index' || links.length!==1) return null;
+        target=links[0];
+    } else {
+        const nodes=[...document.querySelectorAll('div')].filter(visible);
+        const labels=new Set(nodes.map(label));
+        if (!['首页','服务','应用','我的'].every(t=>labels.has(t))) return null;
+        // 图标和文字可能包在同名容器中，只取实际显示文字的内层节点。
+        const tiles=nodes.filter(e=>label(e)==='新教务平台' &&
+            ![...e.children].some(c=>visible(c) && label(c)==='新教务平台'));
+        if (tiles.length!==1) return null;
+        target=tiles[0];
+    }
+    target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+    const r=target.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
+    return target.contains(document.elementFromPoint(x,y)) ? [x,y,!links.length] : null;
+})()"#;
+
+async fn app_point(page: &Page) -> Option<(f64, f64, bool)> {
+    page.evaluate(APP_POINT).await.ok()?.into_value().ok()
+}
+
 // 仅在浏览器内匹配可见结构，不提取账号、验证码或带票据的查询串。
 pub async fn observe(page: &Page) -> Result<&'static str> {
-    let (url, mfa, trust, nav) = page.evaluate(r#"(() => {
+    let (url, mfa, trust, nav) = page
+        .evaluate(OBSERVE)
+        .await
+        .map_err(|_| "navigation_pending")?
+        .into_value::<(String, bool, bool, bool)>()
+        .map_err(|_| "navigation_pending")?;
+    match url.as_str() {
+        "HTTP_404" => Err("school_http_404"),
+        "PROXY_ERROR" => Err("school_proxy_error"),
+        "NETWORK_TIMEOUT" => Err("school_network_timeout"),
+        "TLS_ERROR" => Err("school_tls_error"),
+        "DNS_ERROR" => Err("school_dns_error"),
+        "BROWSER_ERROR" => Err("school_browser_error"),
+        _ => {
+            let state = classify(&url, mfa, trust, nav);
+            if matches!(state, "NAVIGATING" | "PORTAL_ARRIVED")
+                && matches!(app_point(page).await, Some((_, _, true)))
+            {
+                return Ok("PORTAL_READY");
+            }
+            Ok(state)
+        }
+    }
+}
+
+const OBSERVE: &str = r#"(() => {
         if (location.protocol === 'chrome-error:') {
             const code = document.querySelector('.error-code, #error-code')?.textContent || '';
             if (/ERR_(?:PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/.test(code)) return ['PROXY_ERROR',false,false,false];
@@ -484,19 +586,10 @@ pub async fn observe(page: &Page) -> Result<&'static str> {
             (labels.has('哈工大APP验证码')||labels.has('短信验证码')) &&
                 [...document.querySelectorAll('input[placeholder="请输入"]')].some(e=>e.getClientRects().length && !e.disabled),
             [...labels].some(t=>t?.startsWith('信任此设备')) || !!document.body?.innerText.replace(/\s/g,'').includes('是否信任此登录设备'),
-            ['首页','服务','应用'].every(s=>labels.has(s))];
-    })()"#).await.map_err(|_| "navigation_pending")?
-        .into_value::<(String,bool,bool,bool)>().map_err(|_| "navigation_pending")?;
-    match url.as_str() {
-        "HTTP_404" => Err("school_http_404"),
-        "PROXY_ERROR" => Err("school_proxy_error"),
-        "NETWORK_TIMEOUT" => Err("school_network_timeout"),
-        "TLS_ERROR" => Err("school_tls_error"),
-        "DNS_ERROR" => Err("school_dns_error"),
-        "BROWSER_ERROR" => Err("school_browser_error"),
-        _ => Ok(classify(&url, mfa, trust, nav)),
-    }
-}
+            [...document.querySelectorAll('a')].filter(e=>e.getClientRects().length &&
+                getComputedStyle(e).visibility==='visible' && e.innerText.replace(/\s/g,'')==='应用').length===1 ||
+                (location.pathname==='/mhsy/yyzx' && !!document.querySelector('[id=yyckdz]'))];
+    })()"#;
 
 pub async fn remember(page: &Page) -> Result<()> {
     let checked = page
@@ -1148,6 +1241,8 @@ mod navigation_tests {
         for (code, expected) in [
             ("NET::ERR_CERT_AUTHORITY_INVALID", "school_tls_error"),
             ("ERR_HTTPS_ONLY", "school_https_warning"),
+            ("ERR_EMPTY_RESPONSE", "jwts_browser_error"),
+            ("ERR_ADDRESS_UNREACHABLE", "jwts_browser_error"),
             ("ERR_CONNECTION_RESET", "jwts_connection_reset"),
             ("ERR_CONNECTION_CLOSED", "jwts_connection_closed"),
             ("ERR_CONNECTION_TIMED_OUT", "school_network_timeout"),
@@ -1160,6 +1255,117 @@ mod navigation_tests {
                 .unwrap()
                 .err();
             assert_eq!(error, Some(expected));
+        }
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn portal_app_link_on_mobile_requires_one_visible_tile_and_navigation() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        let tab = session.browser().new_page("about:blank").await.unwrap();
+        let point = APP_POINT
+            .replace("location.origin", "'https://i.hitwh.edu.cn'")
+            .replace("location.pathname", "'/mhsy/fixture'");
+        let nav = "<div>首页</div><div>服务</div><div>应用</div><div>我的</div>";
+        let tile = r#"<div onclick="window.taps++"><div>新教务平台</div></div>"#;
+        for (html, expected) in [
+            (format!("{nav}{tile}"), true),
+            (format!("{nav}{tile}<div hidden>{tile}</div>"), true),
+            (format!("{nav}{tile}{tile}"), false),
+            (format!("{nav}<div hidden>{tile}</div>"), false),
+            (tile.to_owned(), false),
+        ] {
+            tab.set_content(html).await.unwrap();
+            tab.evaluate("window.taps=0").await.unwrap();
+            let hit = tab
+                .evaluate(point.as_str())
+                .await
+                .unwrap()
+                .into_value::<(f64, f64, bool)>()
+                .ok();
+            assert_eq!(hit.is_some(), expected);
+            assert!(
+                tab.evaluate(APP_POINT)
+                    .await
+                    .unwrap()
+                    .into_value::<(f64, f64, bool)>()
+                    .is_err()
+            );
+            if let Some((x, y, direct)) = hit {
+                assert!(direct);
+                tab.click(chromiumoxide::layout::Point::new(x, y))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    tab.evaluate("window.taps")
+                        .await
+                        .unwrap()
+                        .into_value::<u32>()
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "local Chromium only"]
+    async fn portal_app_link_does_not_require_the_service_menu() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
+        let tab = session.browser().new_page("about:blank").await.unwrap();
+        let script = OBSERVE.replace(
+            "location.origin+location.pathname",
+            "'https://i.hitwh.edu.cn/mhsy/index'",
+        );
+        for (html, expected) in [
+            ("<a hidden>应用</a>", "PORTAL_ARRIVED"),
+            ("<a>应 用</a>", "PORTAL_READY"),
+            ("<a><span hidden>菜单</span>应 用</a>", "PORTAL_READY"),
+            ("<a>应用</a><a>应用</a>", "PORTAL_ARRIVED"),
+            ("<div>应用</div>", "PORTAL_ARRIVED"),
+        ] {
+            tab.set_content(html).await.unwrap();
+            let (url, mfa, trust, nav) = tab
+                .evaluate(script.as_str())
+                .await
+                .unwrap()
+                .into_value::<(String, bool, bool, bool)>()
+                .unwrap();
+            assert_eq!(classify(&url, mfa, trust, nav), expected);
+            let point = APP_POINT
+                .replace("location.origin", "'https://i.hitwh.edu.cn'")
+                .replace("location.pathname", "'/mhsy/index'");
+            assert_eq!(
+                tab.evaluate(point)
+                    .await
+                    .unwrap()
+                    .into_value::<(f64, f64, bool)>()
+                    .is_ok_and(|(_, _, tile)| !tile),
+                expected == "PORTAL_READY"
+            );
+            assert!(
+                tab.evaluate(APP_POINT)
+                    .await
+                    .unwrap()
+                    .into_value::<(f64, f64, bool)>()
+                    .is_err()
+            );
+            assert_eq!(
+                classify("https://other.invalid/mhsy/index", mfa, trust, nav),
+                "CHECK_ORIGIN"
+            );
         }
         session.close().await.unwrap();
         std::fs::remove_dir_all(root).unwrap();
@@ -1181,7 +1387,7 @@ mod navigation_tests {
             window.clicks=0;
             document.addEventListener("click",e=>{
                 e.preventDefault(); clicks++;
-                document.body.insertAdjacentHTML("beforeend",'<div>个人信息</div><a href="/grades">学分绩查询</a>');
+                document.body.insertAdjacentHTML("beforeend",'<div>学生</div><a href="/profile" target="form">个人信息</a><iframe name="form"></iframe>');
             });
             </script>"#).await.unwrap();
         let run = async |script: &str| {

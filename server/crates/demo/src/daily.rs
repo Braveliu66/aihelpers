@@ -22,19 +22,45 @@ async fn account(db: &PgPool, headers: &HeaderMap) -> Result<i64, StatusCode> {
         .ok_or(StatusCode::UNAUTHORIZED)
 }
 
+// Only the scheduler may contact the upstream. A due or failed issue is not
+// served as current while its revalidation is in progress.
+pub async fn run(db: PgPool) {
+    loop {
+        let due = sqlx::query_scalar::<_, bool>(
+            "SELECT enabled AND next_check<=now() AND
+             (now() AT TIME ZONE 'Asia/Shanghai')::time>=time '08:30' FROM ai_daily_source",
+        )
+        .fetch_one(&db)
+        .await;
+        if matches!(due, Ok(true)) {
+            let _ = youpu_school::daily::latest(&db).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+    }
+}
+
+async fn snapshot(db: &PgPool) -> Result<Value, StatusCode> {
+    let data: sqlx::types::Json<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('state',state,'report',CASE WHEN state='ready' THEN report END)
+           FROM (SELECT CASE WHEN NOT enabled THEN 'disabled'
+             WHEN last_error IS NOT NULL THEN 'failed'
+             WHEN checked_at IS NULL OR next_check<=now() OR report IS NULL
+               OR issue_date IS DISTINCT FROM (now() AT TIME ZONE 'Asia/Shanghai')::date THEN 'pending'
+             ELSE 'ready' END state,report FROM ai_daily_source) snapshot",
+    ).fetch_one(db).await.map_err(|_| ERROR)?;
+    Ok(data.0)
+}
+
 pub async fn latest(State(s): State<Accounts>, headers: HeaderMap) -> Reply {
     account(&s.db, &headers).await?;
-    youpu_school::daily::latest(&s.db)
-        .await
-        .map(Json)
-        .map_err(|_| ERROR)
+    snapshot(&s.db).await.map(Json)
 }
 
 async fn reader(db: &PgPool, id: i64) -> Reply {
     let raw: String = sqlx::query_scalar(
         "SELECT jsonb_build_object('subscribed',coalesce(r.subscribed,false),
          'readDate',r.read_date,'date',d.issue_date,'ready',d.issue_date IS NOT NULL)::text
-         FROM (SELECT CASE WHEN enabled AND last_error IS NULL AND checked_at IS NOT NULL
+         FROM (SELECT CASE WHEN enabled AND last_error IS NULL AND checked_at IS NOT NULL AND next_check>now() AND report IS NOT NULL
              AND issue_date=(now() AT TIME ZONE 'Asia/Shanghai')::date THEN issue_date END AS issue_date
              FROM ai_daily_source) d LEFT JOIN ai_daily_reader r ON r.account_id=$1",
     )
@@ -47,20 +73,7 @@ async fn reader(db: &PgPool, id: i64) -> Reply {
 
 pub async fn subscription(State(s): State<Accounts>, headers: HeaderMap) -> Reply {
     let id = account(&s.db, &headers).await?;
-    let info = reader(&s.db, id).await?;
-    // Only a candidate for an unread notification needs a live revalidation.
-    if info["subscribed"] == true && (info["ready"] != true || info["date"] != info["readDate"]) {
-        let current = youpu_school::daily::latest(&s.db)
-            .await
-            .map_err(|_| ERROR)?;
-        let mut checked = reader(&s.db, id).await?;
-        if current["state"] != "ready" || current["report"]["date"] != checked["date"] {
-            checked["ready"] = false.into();
-            checked["date"] = Value::Null;
-        }
-        return Ok(checked);
-    }
-    Ok(info)
+    reader(&s.db, id).await
 }
 
 #[derive(Deserialize)]
@@ -135,15 +148,14 @@ pub async fn save(
     Path(item): Path<String>,
 ) -> Reply {
     let id = account(&s.db, &headers).await?;
-    let current = youpu_school::daily::latest(&s.db)
-        .await
-        .map_err(|_| ERROR)?;
+    let current = snapshot(&s.db).await?;
     if current["report"].is_null() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     // Lock the published version while copying its bookmark, never accept links from clients.
     let exists:bool=sqlx::query_scalar("WITH edition AS (
-        SELECT issue_date, report FROM ai_daily_source WHERE enabled AND last_error IS NULL FOR SHARE
+        SELECT issue_date, report FROM ai_daily_source WHERE enabled AND last_error IS NULL
+          AND next_check>now() AND issue_date=(now() AT TIME ZONE 'Asia/Shanghai')::date FOR SHARE
     ), selected AS (
         SELECT issue_date,it FROM edition CROSS JOIN LATERAL jsonb_array_elements(report->'items') it
         WHERE it->>'id'=$2 LIMIT 1

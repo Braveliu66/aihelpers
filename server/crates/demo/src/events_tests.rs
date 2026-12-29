@@ -286,7 +286,7 @@ async fn organization_handover_scope_revocation_and_competing_edits() {
     .unwrap();
     let mut draft = sample();
     draft["orgId"] = json!(org);
-    draft["avatar"] = json!(jpeg());
+    draft["poster"] = json!(jpeg());
     draft["visible"] = json!({"colleges":["合成学院"],"grades":["2032"]});
     call(&app, &reader, "", Some(draft.clone()), 403).await;
     let response = call(&app, &author, "", Some(draft.clone()), 200).await;
@@ -298,7 +298,7 @@ async fn organization_handover_scope_revocation_and_competing_edits() {
     assert_eq!(entry["nickname"], "合成活动社");
     assert_eq!(entry["verified"], true);
     assert_eq!(entry["creditVerified"], false);
-    let avatar = format!("/photos/{}", entry["avatar"].as_str().unwrap());
+    let avatar = format!("/photos/{}", entry["poster"].as_str().unwrap());
     call(&app, &reader, &path, None, 404).await;
     call(&app, &reader, &avatar, None, 404).await;
     let mark = json!({"op":"mark","id":id,"session":"b","followed":true,"registered":false});
@@ -339,7 +339,7 @@ async fn organization_handover_scope_revocation_and_competing_edits() {
         .unwrap();
     draft["id"] = json!(id);
     draft["version"] = json!(1);
-    draft["avatar"] = json!("");
+    draft["poster"] = json!("");
     call(&app, &author, "", Some(draft.clone()), 403).await;
     call(&app, &author, &avatar, None, 404).await;
     let (first, second) = tokio::join!(
@@ -352,20 +352,28 @@ async fn organization_handover_scope_revocation_and_competing_edits() {
     call(&app, &next, &avatar, None, 404).await;
     let newest = call(&app, &next, &path, None, 200).await;
     assert_eq!(newest["items"][0]["version"], 2);
-    assert_eq!(newest["items"][0]["avatar"], "");
+    assert_eq!(newest["items"][0]["poster"], "");
     sqlx::query("UPDATE campus.event_org SET active=false WHERE id=$1")
         .bind(org)
         .execute(&db)
         .await
         .unwrap();
-    call(
+    let revoked = call(
         &app,
         &next,
         &format!("{path}&version={}", newest["version"].as_str().unwrap()),
         None,
-        404,
+        200,
     )
     .await;
+    assert_eq!(revoked["items"][0]["nickname"], "合成活动社");
+    assert_eq!(revoked["items"][0]["byline"]["orgVerified"], false);
+    let mut stale = sample();
+    stale["orgId"] = json!(org);
+    call(&app, &next, "", Some(stale.clone()), 403).await;
+    stale["id"] = json!(id);
+    stale["version"] = json!(2);
+    call(&app, &next, "", Some(stale), 403).await;
     call(
         &app,
         &next,
@@ -453,6 +461,10 @@ async fn organization_invitation_is_single_use_and_controls_avatar() {
             .unwrap();
     }
     call(&app, &ordinary, path, None, 403).await;
+    assert_eq!(
+        call(&app, &ordinary, "/organizations?options=true", None, 200).await["items"],
+        json!([])
+    );
     let check = json!({"op":"check","code":code});
     assert_eq!(
         call(&app, &first, path, Some(check.clone()), 200).await["name"],
@@ -482,7 +494,9 @@ async fn organization_invitation_is_single_use_and_controls_avatar() {
     );
     let mut draft = sample();
     draft["orgId"] = result["id"].clone();
-    draft["avatar"] = json!(jpeg());
+    let mut forged = draft.clone();
+    forged["avatar"] = json!(jpeg());
+    call(&app, &first, "", Some(forged), 400).await;
     call(&app, &second, "", Some(draft.clone()), 403).await;
     let post = call(&app, &first, "", Some(draft), 200).await;
     assert_eq!(post["state"], "published");
@@ -497,8 +511,12 @@ async fn organization_invitation_is_single_use_and_controls_avatar() {
     let row = &data["items"][0];
     assert_eq!(row["orgIntro"], "活动组织");
     assert_eq!(row["nickname"], "模拟新社团");
-    let same:bool=sqlx::query_scalar("SELECT bytes=decode(split_part(avatar,',',2),'base64') FROM campus.event_photo,campus.event_org o WHERE event_photo.id=$1 AND o.id=$2")
-        .bind(Uuid::parse_str(row["avatar"].as_str().unwrap()).unwrap()).bind(Uuid::parse_str(result["id"].as_str().unwrap()).unwrap())
-        .fetch_one(&db).await.unwrap();
+    let same: bool =
+        sqlx::query_scalar("SELECT avatar_version=$1 FROM campus.event_org WHERE id=$2")
+            .bind(Uuid::parse_str(row["byline"]["avatarVersion"].as_str().unwrap()).unwrap())
+            .bind(Uuid::parse_str(result["id"].as_str().unwrap()).unwrap())
+            .fetch_one(&db)
+            .await
+            .unwrap();
     assert!(same);
 }

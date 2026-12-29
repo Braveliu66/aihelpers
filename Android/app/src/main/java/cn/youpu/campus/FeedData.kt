@@ -130,7 +130,8 @@ internal class ReadStore(context: Context) : SQLiteOpenHelper(context, "feed-rea
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("seen", "owner=? AND term<>?", arrayOf(owner, term))
+            // 文章 UUID 跨学期唯一。迁移已有标记，滚动窗口每天前移时保留阅读进度。
+            db.execSQL("UPDATE OR REPLACE seen SET term=? WHERE owner=? AND term<>?", arrayOf(term, owner, term))
             for ((id, revision) in entries) {
                 db.execSQL("INSERT OR REPLACE INTO seen VALUES(?,?,?,?)", arrayOf<Any>(owner, term, id, revision))
             }

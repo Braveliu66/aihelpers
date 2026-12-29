@@ -46,8 +46,14 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
         }
     }
 
-    internal suspend fun content(path: String, token: String, cached: ContentPage?, received: (String) -> Unit) =
-        raw(path, token = token, cached = cached, received = received)
+    internal suspend fun content(path: String, token: String, cached: ContentPage?, received: (String) -> Unit): String {
+        suspend fun read() = raw(path, token = token, cached = cached, received = received)
+        return try { read() } catch (error: java.io.IOException) {
+            if (error !is java.net.SocketException && error !is java.io.EOFException) throw error
+            kotlinx.coroutines.delay(180)
+            read()
+        }
+    }
 
     internal suspend fun authenticated(path: String, method: String, body: JSONObject?, token: String) =
         JSONObject(raw(path, body, token, method))

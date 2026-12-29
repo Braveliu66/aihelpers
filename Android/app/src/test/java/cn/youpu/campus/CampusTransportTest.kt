@@ -78,9 +78,24 @@ class CampusTransportTest {
                     params.setSSLParameters(ssl.defaultSSLParameters.apply { needClientAuth = true })
                 }
             }
+            val delayMs = java.util.concurrent.atomic.AtomicInteger()
+            val hits = java.util.concurrent.atomic.AtomicInteger()
+            val ports = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+            val protocols = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             server.createContext("/api/v1/") { request ->
+                if (request.requestURI.path.endsWith("/probe")) {
+                    ports.add(request.remoteAddress.port)
+                    protocols.add(request.protocol + "/" + (request as com.sun.net.httpserver.HttpsExchange).sslSession.protocol)
+                }
                 request.use {
-                    val bytes = """{"ok":true}""".toByteArray()
+                    val bytes = if (it.requestURI.path.endsWith("/campus/articles")) {
+                        hits.incrementAndGet()
+                        Thread.sleep(delayMs.get().toLong())
+                        val cards = (1..20).joinToString(",") { id ->
+                            """{"id":$id,"title":"校招信息","summary":"${"摘".repeat(100)}"}"""
+                        }
+                        """{"items":[$cards],"sources":{"items":[]},"nextCursor":null}""".toByteArray()
+                    } else """{"ok":true}""".toByteArray()
                     it.sendResponseHeaders(if (it.requestHeaders.getFirst("Authorization") == "Bearer sample") 200 else 401, bytes.size.toLong())
                     it.responseBody.write(bytes)
                 }
@@ -101,6 +116,26 @@ class CampusTransportTest {
             assertTrue(runBlocking { CampusApi(lazyOf(unified)).authenticated("me", "GET", null, "sample").getBoolean("ok") })
             val api = CampusApi(lazyOf(CampusTransport(endpoint, ca, identity)))
             assertTrue(runBlocking { api.authenticated("me", "GET", null, "sample").getBoolean("ok") })
+            runBlocking {
+                repeat(10) { assertTrue(api.authenticated("probe", "GET", null, "sample").getBoolean("ok")) }
+            }
+            println("Local HTTPS reads=10 connections="+ports.size+" protocols="+protocols)
+            assertTrue(ports.size < 10)
+            // Optional latency matrix for the same synthetic page on a warmed local connection.
+            if (System.getenv("YOUPU_DELAY_PROBE") == "1") runBlocking {
+                for (delay in listOf(50,300,800)) {
+                    delayMs.set(delay)
+                    val before = hits.get()
+                    val samples = List(30) {
+                        val start = System.nanoTime()
+                        val page = api.content("campus/articles?site=employment","sample",null) {}
+                        assertEquals(20, org.json.JSONObject(page).getJSONArray("items").length())
+                        (System.nanoTime() - start) / 1_000_000
+                    }.sorted()
+                    assertEquals(30, hits.get() - before)
+                    println("Local feed delay_ms=$delay n=30 p50_ms=${samples[14]} p95_ms=${samples[28]}")
+                }
+            }
             val events = api.liveEvents("sample")
             try {
                 assertFalse(events.instanceFollowRedirects)

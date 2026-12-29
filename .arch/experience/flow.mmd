@@ -1,21 +1,24 @@
 ---
 title: 经验与求助 · 版本审核与已解决问题的转帖
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/experience.rs server/crates/admin/src/experience.sql Android/app/src/main/java/cn/youpu/campus/ExperienceBoard.kt Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/migrations/016_experience.sql server/migrations/035_organization.sql
+%% 核对依据（仓库根目录） server/crates/demo/src/experience.rs server/crates/admin/src/experience.sql Android/app/src/main/java/cn/youpu/campus/ExperienceBoard.kt Android/app/src/main/java/cn/youpu/campus/ExperienceScreen.kt Android/app/src/main/java/cn/youpu/campus/ExperienceStore.kt server/migrations/016_experience.sql server/migrations/035_organization.sql server/migrations/039_appearance.sql server/crates/demo/src/experience_feed.sql server/crates/demo/src/public_cards.rs server/crates/demo/src/appearance.rs
 %% @test server/crates/demo/src/experience_tests.rs | temporary_experience_is_account_scoped_and_expires | 临时参与权限受账号和有效期限制
 %% @pattern 版本审核 | 求助转经验需原设备核对讨论快照，讨论变化不直接删除原帖
-%% @test server/crates/demo/src/experience_tests.rs | verified_organization_story_has_a_fixed_publisher | 组织经验发布需核验负责人，署名不可替换
+%% @test server/crates/demo/src/experience_tests.rs | verified_organization_story_has_a_fixed_publisher | 组织经验与求助核验负责人，撤销后原帖可读，署名不可替换
 %% @test Android/app/src/test/java/cn/youpu/campus/ExperienceTest.kt | publisherIsExplicitAndEditingKeepsTheOriginalOrganization | 发布时明确选择身份，编辑沿用原组织
 %% @adr docs/decisions/ADR-0013-校园活动日历.md
 flowchart TD
     Enter["核对账号与学校、学院可见范围"] --> Draft["起草经验或求助"]
-    Draft -->|个人投稿与求助| Review["提交当前版本审核"]
-    Draft -->|组织经验| Verify["核对当前组织负责人及认证状态"]
+    Draft -->|个人经验或求助| Review["提交当前版本审核"]
+    Draft -->|组织经验或求助| Verify["提交事务内核对负责人和认证状态，编辑固定原身份"]
+    Verify -->|撤销| Denied["拒绝新发、编辑和转帖，旧帖保留原署名与发布时认证标识"]
     Verify -->|通过| Post
     Review -->|需修改| Draft
     Review -->|通过| Post["按获准范围发布"]
+    Post --> List["一次核对学院范围，分页批量获取公开署名与图片引用"]
+    List --> Shared["复用校级已发布卡片，学院限定内容与审核稿不进共享列表缓存"]
     Post -->|经验| Discuss["评论与互动"]
     Post -->|求助| Answer["回答、追问和采纳"]
     Answer --> Solved["标为已解决"]
     Solved -->|作者选择转换| Archive["提交设备归档并核对讨论版本"]
-    Archive -->|审核和归档条件齐备| Convert["发布新经验并移除原求助"]
+    Archive -->|审核或组织发布资格有效，且归档完成| Convert["发布新经验并移除原求助"]

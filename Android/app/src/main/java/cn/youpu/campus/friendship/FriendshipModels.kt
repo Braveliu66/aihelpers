@@ -48,3 +48,8 @@ internal fun JSONObject.trait(key: String) = if (key == "interests") strings(key
 
 internal fun shouldNotifyFriend(kind: String, ref: String?, thread: String?, visible: Boolean) =
     kind != "message" || thread == null || ref != thread || !visible
+
+internal fun enoughFriendAnswers(items:List<JSONObject>,answers:JSONObject):Boolean {
+    val answered=items.filter{!answers.isNull(it.getString("id"))}
+    return answered.size>=4 && answered.map{it.getString("dimension")}.distinct().size>=2
+}

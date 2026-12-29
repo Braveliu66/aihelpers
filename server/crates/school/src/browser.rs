@@ -1,5 +1,4 @@
 use chromiumoxide::cdp::browser_protocol::browser::{PermissionSetting, SetPermissionParams};
-use chromiumoxide::handler::viewport::Viewport;
 use chromiumoxide::{Browser, BrowserConfig};
 use futures_util::StreamExt;
 use std::{
@@ -156,6 +155,10 @@ impl Profile {
                 .arg(("profile-directory", "Default"))
                 .disable_https_first();
         }
+        // 校方按 Accept-Language 返回登录表单。旧配置会保留首次启动时的英语偏好。
+        if matches!(mode, Mode::Mobile | Mode::Walk) {
+            config = config.arg(("accept-lang", "zh-CN,zh"));
+        }
         config = match mode {
             // 手机登录沿用浏览器的系统代理、证书校验和跳转行为。
             Mode::Mobile => config.respect_https_errors().args([
@@ -192,21 +195,16 @@ impl Profile {
         if visible {
             config = config.arg("start-maximized");
         }
-        // 可见窗口和弹出的新标签跟随系统 DPI，避免默认 800×600 视口裁切正文。
+        // 同时设置虚拟屏幕和窗口。单设窗口仍会报告 800×600，驱动的显式视口还会启用触摸模拟。
         config = if visible {
-            config.with_head().viewport(None)
+            config.with_head()
         } else {
-            let (width, height) = (2520, 1680);
             config
                 .new_headless_mode()
-                .window_size(width, height)
-                .viewport(Viewport {
-                    width,
-                    height,
-                    is_landscape: true,
-                    ..Default::default()
-                })
-        };
+                .arg(("screen-info", "{1680x1120}"))
+                .window_size(1680, 1120)
+        }
+        .viewport(None);
         let (browser, mut events) =
             Browser::launch(config.build().map_err(|_| "browser_not_found")?)
                 .await
@@ -362,6 +360,34 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Chromium"]
+    async fn mobile_login_uses_chinese_even_with_a_saved_english_profile() {
+        if std::env::var_os("YOUPU_CHROMIUM").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let profile = Profile::fresh(&root);
+        let default = profile.root.join("Default");
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::write(
+            default.join("Preferences"),
+            r#"{"intl":{"accept_languages":"en-US,en","selected_languages":"en-US,en"}}"#,
+        )
+        .unwrap();
+        let session = profile.launch_mobile(false).await.unwrap();
+        let tab = session.browser().new_page("about:blank").await.unwrap();
+        let locale = tab
+            .evaluate("navigator.language")
+            .await
+            .unwrap()
+            .into_value::<String>()
+            .unwrap();
+        session.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(locale, "zh-CN");
     }
 
     #[tokio::test]

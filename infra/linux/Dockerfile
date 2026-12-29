@@ -15,6 +15,6 @@ ENV YOUPU_CONTAINER=1 YOUPU_CHROMIUM=/ms-playwright/chromium-1194/chrome-linux/c
 COPY --from=build /out/ /usr/local/bin/
 COPY server/crates/admin/web/ server/crates/admin/web/
 COPY --chmod=755 infra/linux/start.sh /usr/local/bin/start
-RUN mkdir -p .local/school-mobile .local/school-rooms .local/school-walk .local/admin && chown -R pwuser:pwuser .local
+RUN mkdir -p .local/school-mobile .local/school-rooms .local/school-walk .local/admin .local/collector-keys && chmod 700 .local/collector-keys && chown -R pwuser:pwuser .local
 USER pwuser
 ENTRYPOINT ["start"]

@@ -91,7 +91,7 @@ internal fun AccountAppearanceEditor(initial: AccountAppearance, fallback: Strin
                     },
                     supportingText = { Text(if (valid) "最多 20 个字，留空使用默认名称" else "请输入 20 个字以内的单行昵称") })
                 Text(if (temporary) "头像会居中裁剪。体验模式下仅在本次会话中显示。"
-                    else "头像会居中裁剪。资料保存在本机，用于奶蛙对话展示。交友卡和集市可手动带入，另行保存。",
+                    else "头像会居中裁剪。确认后上传昵称和头像缩略图。审核通过后用于校园发帖、评论、组队和交友。审核期间保留原署名，首次通过前显示「校园同学」。请勿填写姓名、学号或登录名。",
                     color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(it, color = colors.error) }
@@ -106,12 +106,14 @@ internal fun AccountAppearanceEditor(initial: AccountAppearance, fallback: Strin
                         onDismiss()
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: ApiError) {
+                        error = if (e.status == 400) "请检查昵称和头像，避免填写本人身份信息。" else "资料可能已变化，请返回「我的」刷新后确认。"
                     } catch (_: Exception) {
-                        error = "保存失败，请重试。"
+                        error = "提交结果未知，请返回「我的」核对状态。"
                     } finally {
                         saving = false
                     }
                 }
-            }, Modifier.mintPress(), enabled = ready && valid) { Text(if (saving) "保存中…" else "保存") }
+            }, Modifier.mintPress(), enabled = ready && valid) { Text(if (saving) "保存中…" else if (temporary) "保存" else "确认并提交审核") }
         }, dismissButton = { TextButton(onDismiss, enabled = !saving) { Text("取消") } })
 }

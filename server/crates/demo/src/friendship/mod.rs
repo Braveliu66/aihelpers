@@ -157,10 +157,17 @@ async fn session(db: &PgPool, h: &HeaderMap) -> Api<i64> {
 }
 async fn member(db: &PgPool, h: &HeaderMap) -> Api<i64> {
     let id = account(db, h).await?;
-    sqlx::query("INSERT INTO friendship.profile(account) SELECT account FROM academic.friendship_identity WHERE account=$1 ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO friendship.profile(account) SELECT account FROM friendship.identity WHERE account=$1 ON CONFLICT DO NOTHING")
     .bind(id).execute(db).await.map_err(db_error)?;
-    sqlx::query_scalar("SELECT p.account FROM friendship.profile p JOIN academic.friendship_identity USING(account)
-      WHERE account=$1 AND NOT suspended").bind(id).fetch_optional(db).await.map_err(db_error)?.ok_or(FORBIDDEN)
+    sqlx::query_scalar(
+        "SELECT p.account FROM friendship.profile p JOIN friendship.identity USING(account)
+      WHERE account=$1 AND NOT suspended",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .map_err(db_error)?
+    .ok_or(FORBIDDEN)
 }
 fn field<'a>(v: &'a Value, key: &str, max: usize) -> Api<&'a str> {
     v[key]

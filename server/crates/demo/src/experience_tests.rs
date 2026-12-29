@@ -279,7 +279,10 @@ async fn verified_organization_story_has_a_fixed_publisher() {
     call(&db, x, Some(draft.clone()), &peer, 403).await;
     let mut help = draft.clone();
     help["kind"] = json!("help");
-    call(&db, x, Some(help), &owner, 400).await;
+    assert_eq!(
+        call(&db, x, Some(help), &owner, 200).await["state"],
+        "published"
+    );
     let published = call(&db, x, Some(draft.clone()), &owner, 200).await;
     assert_eq!(published["state"], "published");
     let path = format!("experiences?id={}", published["id"].as_str().unwrap());
@@ -312,5 +315,17 @@ async fn verified_organization_story_has_a_fixed_publisher() {
         .await
         .unwrap();
     call(&db, x, Some(draft), &owner, 403).await;
-    call(&db, &path, None, &peer, 404).await;
+    let post = &call(&db, &path, None, &peer, 200).await["items"][0];
+    assert_eq!(post["author"], "模拟公益社");
+    assert_eq!(post["byline"]["orgVerified"], false);
+    let feed = call(&db, "experiences?kind=story", None, &peer, 200).await;
+    let card = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == published["id"])
+        .unwrap();
+    assert_eq!(card["body"], "组织修订");
+    assert_eq!(card["byline"]["orgVerified"], false);
+    assert!(card.get("_card").is_none());
 }

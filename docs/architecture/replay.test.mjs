@@ -23,17 +23,17 @@ const scenarios = [
   },
   {
     name:'教务采集', graphs:['academic/flow.mmd','academic/impl/login.mmd','academic/impl/sync.mmd'],
-    decision:[product,'普通登录不触发教务采集','AI 读取需另行授权','空教室仅使用独立查询账号'],
+    decision:[product,'普通登录不触发教务采集','AI 读取需另行授权','空教室复用当天首个进入新教务学生端的手机会话','公共库仅存校区快照','当期整批数据缺失时'],
     code:['server/crates/school/src/sync.rs','school_job(owner,section,scope)'],
     check:'a failed reread after revocation cannot redisplay the old school records',
-    limits:[/普通登录不触发教务采集/,/直登.*授权.*身份核实/,/AI\s*读取另行授权/,/失败.*保留/,/撤权.*停止.*隐藏/,/Web.*只读/,/空教室.*独立/]
+    limits:[/普通登录不触发教务采集/,/直登.*授权.*身份核实/,/AI\s*读取另行授权/,/失败.*保留/,/撤权.*停止.*隐藏/,/Web.*只读/,/空教室.*当天首个.*新教务.*手机会话/,/公共库仅存校区快照/]
   },
   {
     name:'组织认证', graphs:['events/flow.mmd','experience/flow.mmd'],
-    decision:[product,'发放一次性邀请码','组织署名由服务端核验','个人投稿和求助仍经管理员审核','保持原身份'],
+    decision:[product,'发放一次性邀请码','组织署名由服务端核验','个人活动、经验、求助、组队公开自填文字仍送审','编辑保持原署名','认证撤销后保留历史展示','禁止继续以该组织发布或编辑'],
     code:['server/crates/demo/src/organizations.rs','NOT revoked AND claimed IS NULL AND expires>now() FOR UPDATE'],
     check:'organization_invitation_is_single_use_and_controls_avatar',
-    limits:[/教务直登/,/一次性邀请码.*过期.*撤销.*已领取.*拒绝/,/资料.*分开/,/服务端.*核验.*认证.*直发/,/原署名/,/个人.*求助.*审核/]
+    limits:[/教务直登/,/一次性邀请码.*过期.*撤销.*已领取.*拒绝/,/资料.*分开/,/服务端.*核验.*认证.*直发/,/原署名/,/撤销后保留.*禁止新发和编辑/,/个人.*求助.*组队.*审核/,/个人好物.*美食.*闲置直发/]
   },
   {
     name:'跨端待办', graphs:['tasks/impl/merge.mmd','tasks/flow.mmd'],

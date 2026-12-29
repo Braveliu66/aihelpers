@@ -136,6 +136,8 @@ class CampusEventsTest {
 
     @Test fun editRetainsSessionKeyOmitsUnchangedImagesAndSendsNoAuthorityFlags() {
         val e = event.copy(version=9,verified=true,creditVerified=true,poster="old",nickname="小明")
+        assertFalse(e.submit(mapOf("avatar" to "private")).has("avatar"))
+        assertFalse(e.submit(emptyMap()).has("nickname"))
         val body = e.submit(mapOf("qr" to ""))
         assertEquals(9,body.getInt("version"))
         assertFalse(body.has("poster") || body.has("verified") || body.has("creditVerified"))

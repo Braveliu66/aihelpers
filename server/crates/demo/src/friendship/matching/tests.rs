@@ -59,7 +59,7 @@ fn best_activity_first_and_distinct_fixed_dates() {
     assert!(pair(&a, &b).is_none());
     b.data["activities"][0]["slots"] = json!(["6:afternoon"]);
     b.data["activities"][0]["desiredLevel"] = json!(1);
-    let extra = json!({"id":"study","slots":["any"],"level":2,"desiredLevel":0,"frequency":2,"goal":"高效"});
+    let extra = json!({"id":"study","confirmed":true,"slots":["1:morning"],"level":2,"desiredLevel":0,"frequency":2,"goal":"高效"});
     for p in [&mut a, &mut b] {
         p.data["activities"]
             .as_array_mut()
@@ -80,7 +80,9 @@ const REVEAL: i64 = 1798804800000;
 
 fn config() -> Value {
     json!({
-         "items":[{"id":"q1","dimension":"values"},{"id":"q2","dimension":"communication"}],
+         "items":[{"id":"q1","dimension":"values"},{"id":"q2","dimension":"communication"},
+         {"id":"q3","dimension":"expectations"},{"id":"q4","dimension":"pace"},
+         {"id":"q5","dimension":"values"},{"id":"q6","dimension":"values"},{"id":"q7","dimension":"values"},{"id":"q8","dimension":"values"}],
          "activities":[{"id":"ball","name":"羽毛球"},{"id":"study","name":"自习"}]
     })
 }
@@ -91,8 +93,8 @@ fn person(account: i64, mode: &str) -> Candidate {
         data: json!({
             "mode":mode,"targetGender":"any","allowLowerScore":false,
             "profile":{"interests":["未公开兴趣"],"showInterests":false},
-            "answers":{"q1":0,"q2":account%2},
-            "activities":[{"id":"ball","slots":["6:afternoon"],"goal":"健身","level":2,"desiredLevel":0,"frequency":2,"longTerm":true,"note":"私人备注"}]
+            "answers":{"q1":0,"q2":2,"q3":0,"q4":0,"q5":0,"q6":0,"q7":0,"q8":0},
+            "activities":[{"id":"ball","confirmed":true,"slots":["6:afternoon"],"goal":"健身","level":2,"desiredLevel":0,"frequency":2,"longTerm":true,"note":"私人备注"}]
         }),
     }
 }
@@ -153,7 +155,7 @@ fn reciprocal_shortlists_respect_actual_count_and_consent() {
 }
 
 #[test]
-fn combined_before_single_and_bilateral_gender() {
+fn combined_and_bilateral_gender() {
     let mut users = [
         person(1, "combined"),
         person(2, "partner"),
@@ -231,13 +233,73 @@ fn missing_data_normalizes_and_lower_threshold_requires_both() {
     b.data["profile"] = json!({});
     a.data["answers"] = json!({"q1":0});
     b.data["answers"] = json!({"q1":0});
-    assert_eq!(pair(&a, &b).unwrap()["scores"]["friendship"], 100);
-    b.data["answers"] = json!({"q1":1});
     assert!(pair(&a, &b).is_none());
     a.data["allowLowerScore"] = json!(true);
+    b.data["allowLowerScore"] = json!(true);
+    for answers in [
+        json!({"q1":0,"q2":2,"q3":0}),
+        json!({"q1":0,"q5":0,"q6":0,"q7":0}),
+    ] {
+        a.data["answers"] = answers.clone();
+        b.data["answers"] = answers;
+        assert!(pair(&a, &b).is_none());
+    }
+    a.data["answers"] = json!({"q1":0,"q2":2,"q3":0,"q4":0});
+    b.data["answers"] = a.data["answers"].clone();
+    assert_eq!(pair(&a, &b).unwrap()["scores"]["friendship"], 75);
+    a.data["answers"] = json!({"q1":0,"q5":0,"q3":0,"q4":0});
+    b.data["answers"] = json!({"q1":1,"q5":1,"q3":1,"q4":1});
+    b.data["allowLowerScore"] = json!(false);
     assert!(pair(&a, &b).is_none());
     b.data["allowLowerScore"] = json!(true);
-    assert_eq!(pair(&a, &b).unwrap()["scores"]["friendship"], 50);
+    let result = pair(&a, &b).unwrap();
+    assert_eq!(result["scores"]["friendship"], 50);
+    assert_eq!(result["relaxed"], true);
+    b.data["answers"]["q1"] = json!(2);
+    assert!(pair(&a, &b).is_none());
+}
+
+#[test]
+fn flexible_requires_a_concrete_peer_and_confirmed_preferences() {
+    let mut a = person(1, "partner");
+    let mut b = person(2, "partner");
+    a.data["activities"][0]["slots"] = json!(["any"]);
+    assert!(pair(&a, &b).is_some());
+    b.data["activities"][0]["slots"] = json!(["any"]);
+    assert!(pair(&a, &b).is_none());
+    b.data["activities"][0]["slots"] = json!(["6:evening"]);
+    b.data["activities"][0]["confirmed"] = json!(false);
+    assert!(pair(&a, &b).is_none());
+    b.data["activities"][0] =
+        json!({"id":"ball","slots":["6:evening"],"confirmed":true,"goal":"健身"});
+    b.data["answers"] = json!({});
+    assert!(pair(&a, &b).is_none());
+}
+
+#[test]
+fn relaxed_never_displaces_standard_or_fills_both_sides() {
+    let mut users = (1..=5)
+        .map(|id| person(id, "friendship"))
+        .collect::<Vec<_>>();
+    for (i, u) in users.iter_mut().enumerate() {
+        u.data["request"]["confirmThree"] = json!(true);
+        u.data["allowLowerScore"] = json!(true);
+        u.data["profile"] = json!({});
+        let v = if i < 2 { 0 } else { 1 };
+        u.data["answers"] = json!({"q1":v,"q5":v,"q3":v,"q4":v});
+    }
+    let pairs = allocate(&users, &HashSet::new(), &config(), REVEAL);
+    assert_eq!(pairs.len(), 4);
+    assert!(pairs.iter().all(|p| p.2["relaxed"] == false));
+    let pairs = allocate(&users, &HashSet::from([(3, 5), (4, 5)]), &config(), REVEAL);
+    assert_eq!(pairs.len(), 3);
+    assert_eq!(
+        pairs
+            .iter()
+            .filter(|p| p.2["relaxed"] == true && p.1 == 5)
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -255,4 +317,64 @@ fn scoring_tracks_actual_sources() {
     assert!(!result.to_string().contains("invalid"));
     assert!(!result.to_string().contains("私人"));
     assert!(result["sourceB"].to_string().contains("focus"));
+}
+
+// 八道共同题只在两个维度计分，第一维度满分，第二维度零分。
+// 调整各自权重即可构造精确边界，避免只验证展示时的整数分。
+#[test]
+fn score_boundaries_use_unrounded_points_and_both_modes() {
+    let mut c = config();
+    c["items"] = json!(
+        (1..=8)
+            .map(
+                |n| json!({"id":format!("a{n}"),"dimension":if n<=4{"values"}else{"expectations"}})
+            )
+            .collect::<Vec<_>>()
+    );
+    let mut users = [person(1, "combined"), person(2, "combined")];
+    for (i, u) in users.iter_mut().enumerate() {
+        u.data["allowLowerScore"] = json!(true);
+        for n in 1..=8 {
+            u.data["answers"][format!("a{n}")] = json!(if n <= 4 { 0 } else { i * 2 });
+        }
+    }
+    for (numerator, other, expected) in [
+        (49, 51, None),
+        (99, 100, None),
+        (50, 50, Some(true)),
+        (69, 31, Some(true)),
+        (30, 13, Some(true)),
+        (70, 30, Some(false)),
+    ] {
+        c["friendWeights"] = json!([numerator, 0, other, 0, 0]);
+        let result = allocate(&users, &HashSet::new(), &c, REVEAL);
+        assert_eq!(
+            result.first().map(|p| p.2["relaxed"] == true),
+            expected,
+            "weights {numerator}, {other}"
+        );
+    }
+    users[0].data["allowLowerScore"] = json!(false);
+    c["friendWeights"] = json!([30, 0, 13, 0, 0]);
+    assert!(allocate(&users, &HashSet::new(), &c, REVEAL).is_empty());
+    c["friendWeights"] = json!([70, 0, 30, 0, 0]);
+    assert_eq!(allocate(&users, &HashSet::new(), &c, REVEAL).len(), 1);
+}
+
+#[test]
+fn sparse_first_cards_beat_extra_high_score_cards() {
+    // 少数活动当中，只有一个人有时间与 5 号同学配对。
+    let mut users = (1..=5).map(|id| person(id, "partner")).collect::<Vec<_>>();
+    for u in &mut users {
+        u.data["request"]["confirmThree"] = json!(true);
+    }
+    users[4].data["activities"][0]["goal"] = json!("娱乐");
+    let pairs = allocate(
+        &users,
+        &HashSet::from([(2, 5), (3, 5), (4, 5)]),
+        &config(),
+        REVEAL,
+    );
+    assert!(pairs.iter().any(|p| (p.0, p.1) == (1, 5)));
+    assert!((1..=5).all(|id| pairs.iter().any(|p| p.0 == id || p.1 == id)));
 }

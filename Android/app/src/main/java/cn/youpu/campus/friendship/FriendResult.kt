@@ -90,12 +90,13 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, chat: (String)
                 if (cards.size > 1) {
                     FriendChips(cards.mapIndexed { index, card ->
                         card.getString("matchId") to "${index + 1} · ${card.obj("peer").field("nickname")}" +
-                            if (card == chosen) "（已选）" else ""
+                            (if (card.optBoolean("relaxed")) " · 放宽" else "") + (if (card == chosen) "（已选）" else "")
                     }.toMap(), listOf(id)) { viewing = it }
                 }
             }
             FriendPanel(accent = true) {
                 FriendHint("$round · ${friendModes[value.field("resultMode")]}")
+                if(value.optBoolean("relaxed")) FriendTitle("双方允许放宽 · 补充推荐")
                 FriendIdentity(peer)
                 if (peer.field("intro").isNotBlank()) Text(peer.field("intro"))
                 if (peer.strings("interests").isNotEmpty()) Text(peer.strings("interests").joinToString(" · "))

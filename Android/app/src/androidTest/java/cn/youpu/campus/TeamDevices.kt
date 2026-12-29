@@ -36,13 +36,12 @@ internal fun Instrumentation.verifyTeamDevices(role:String){
                     delay(600)
                 }
             }
-            val profile=AccountAppearance(if(role=="captain")"队长甲" else "同学乙").encode()
             if(role=="captain"){
                 val at=nowTeam()+3600
                 val info=JSONObject().put("kind","运动").put("capacity",2).put("custom","").put("note","")
                     .put("deadline",at-600).put("start",at).put("end",at+3600)
                     .put("fields",JSONArray(listOf("羽毛球","体育馆","进阶","休闲","自带装备")))
-                id=send("create"){put("colleges",JSONArray());put("info",info);put("profile",profile)}.getString("id")
+                id=send("create"){put("colleges",JSONArray());put("info",info)}.getString("id")
                 send("chat"){put("nonce",UUID.randomUUID().toString());put("body","入队前")}
                 send("pin"){put("nonce",UUID.randomUUID().toString());put("body","虚构集合点")}
                 val req=waitFor("?id=$id&view=requests"){it.getJSONObject("team").rows("requests").isNotEmpty()}
@@ -55,7 +54,7 @@ internal fun Instrumentation.verifyTeamDevices(role:String){
             }else{
                 id=waitFor("?kind=%E8%BF%90%E5%8A%A8"){it.rows("items").isNotEmpty()}.rows("items").first().getString("id")
                 check(!get("?id=$id").has("pin"))
-                send("apply"){put("profile",profile);put("consent",true);put("role","队友");put("experience","第一次参加");put("note","")}
+                send("apply"){put("consent",true);put("role","队友");put("experience","第一次参加");put("note","")}
                 val pkt=waitFor("?id=$id&view=chat"){it.getJSONObject("team").optBoolean("joined")}
                 check(pkt.getJSONObject("pin").getString("body")=="虚构集合点"&&pkt.rows("posts").isEmpty())
                 val key=UUID.randomUUID().toString()

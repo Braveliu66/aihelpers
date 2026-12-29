@@ -56,8 +56,8 @@ pub(super) async fn exit(State(s): State<Market>, h: HeaderMap) -> Reply {
 }
 pub(super) async fn blocks(State(s): State<Market>, h: HeaderMap) -> Reply {
     let id = account(&s.db, &h).await?;
-    let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('publicId',p.public_id,'nickname',p.nickname) FROM friendship.block b
-        JOIN friendship.profile p ON b.peer=p.account WHERE b.account=$1").bind(id).fetch_all(&s.db).await.map_err(db_error)?;
+    let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('publicId',p.public_id,'nickname',coalesce(a.nickname,'已退出')) FROM friendship.block b
+        JOIN friendship.profile p ON b.peer=p.account LEFT JOIN friendship.people a ON a.account=p.account WHERE b.account=$1").bind(id).fetch_all(&s.db).await.map_err(db_error)?;
     Ok(Json(json!({"items":items})))
 }
 async fn known(db: &PgPool, id: i64, peer: Uuid) -> Api<i64> {

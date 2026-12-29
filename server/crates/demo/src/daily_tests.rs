@@ -124,6 +124,13 @@ async fn subscription_finished_and_favorites_follow_account() {
     assert_eq!(saved["items"][0]["title"], "Paper");
     change(&db, b, "DELETE", "favorites/A123", Value::Null, 200).await;
     assert_eq!(call(&db, favs, None, a, 200).await["items"], json!([]));
+    // A due issue must never start a source fetch in the request handler.
+    sqlx::query("UPDATE ai_daily_source SET next_check=now()-interval '1 minute'")
+        .execute(&db).await.unwrap();
+    assert_eq!(call(&db, state, None, a, 200).await["ready"], false);
+    assert_eq!(call(&db, "ai-daily/latest", None, a, 200).await["state"], "pending");
+    assert!(sqlx::query_scalar::<_,bool>("SELECT next_check<now() FROM ai_daily_source")
+        .fetch_one(&db).await.unwrap());
     sqlx::query("UPDATE ai_daily_source SET enabled=false")
         .execute(&db)
         .await

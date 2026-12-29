@@ -63,9 +63,14 @@ async fn student(db: &PgPool) -> (i64, String) {
         .execute(db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO academic.enrollment_verification(account,subject,gender,enrolled,checked_at,valid_until)
-    VALUES ($1,$2,'male',true,now(),now()+interval '1 day')")
-    .bind(id).bind(&digest).execute(db).await.unwrap();
+    sqlx::query("UPDATE app_account SET school_subject=NULL WHERE id=$1")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query("WITH i AS (INSERT INTO school_identity(school,student,profile_id,account_id) VALUES('hitwh',uuidv7()::text,uuidv7(),$1) RETURNING id)
+       INSERT INTO academic.students(owner,scope,item,data) SELECT id,'profile','profile',jsonb_build_object('性别','男') FROM i")
+        .bind(id).execute(db).await.unwrap();
     sqlx::query("INSERT INTO friendship.profile(account) VALUES($1)")
         .bind(id)
         .execute(db)
@@ -208,7 +213,7 @@ async fn mutual_delivery_expiry_permissions_and_events() {
     let blocked = call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await;
     assert_eq!(blocked["messages"], json!([]));
     assert_eq!(blocked["expired"], json!([]));
-    sqlx::query("UPDATE academic.enrollment_verification SET enrolled=false WHERE account=$1")
+    sqlx::query("UPDATE school_identity SET active=false WHERE account_id=$1")
         .bind(a)
         .execute(&db)
         .await

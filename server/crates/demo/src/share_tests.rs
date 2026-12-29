@@ -196,6 +196,33 @@ async fn sharing_filters_ownership_and_interactions() {
     let mut draft = json!({"tab":"food","category":"校园周边","title":"小店","priceType":"person","cents":1999,"place":"西门","link":"","body":"rice","tried":true,"photos":["invalid"]});
     call(&db, "shares", Some(draft.clone()), &alice, 400).await;
     draft["photos"] = json!([picture()]);
+    let org: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO campus.event_org(account,name) VALUES($1,'模拟分享组织') RETURNING id",
+    )
+    .bind(a)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let mut food = draft.clone();
+    food["orgId"] = json!(org);
+    food.as_object_mut().unwrap().remove("place");
+    food.as_object_mut().unwrap().remove("link");
+    call(&db, "shares", Some(food.clone()), &bob, 403).await;
+    let made = call(&db, "shares", Some(food.clone()), &alice, 200).await;
+    let url = format!("/{}", made["id"].as_str().unwrap());
+    request(&db, &alice, "PUT", &url, draft.clone(), 404).await;
+    request(&db, &alice, "PUT", &url, food.clone(), 200).await;
+    sqlx::query("UPDATE campus.event_org SET active=false WHERE id=$1")
+        .bind(org)
+        .execute(&db)
+        .await
+        .unwrap();
+    request(&db, &alice, "PUT", &url, food.clone(), 403).await;
+    call(&db, "shares", Some(food), &alice, 403).await;
+    let revoked = request(&db, &bob, "GET", &url, Value::Null, 200).await;
+    assert_eq!(revoked["author"], "模拟分享组织");
+    assert_eq!(revoked["byline"]["orgVerified"], false);
+    request(&db, &alice, "DELETE", &url, Value::Null, 200).await;
     let created = call(&db, "shares", Some(draft.clone()), &alice, 200).await;
     let id = created["id"].as_str().unwrap();
     let path = format!("/{id}");
@@ -247,8 +274,13 @@ async fn sharing_filters_ownership_and_interactions() {
     }
     draft["photos"] = original["photos"].clone();
     draft["cents"] = 2000.into();
+    draft["title"] = json!("更新后的小店");
     request(&db, &bob, "PUT", &path, draft.clone(), 404).await;
     request(&db, &alice, "PUT", &path, draft, 200).await;
+    let updated = &call(&db, "shares?tab=food", None, &bob, 200).await["items"][0];
+    assert_eq!(updated["title"], "更新后的小店");
+    assert_eq!(updated["cents"], 2000);
+    assert!(updated.get("_card").is_none());
     for _ in 0..2 {
         for action in ["like", "favorite"] {
             request(

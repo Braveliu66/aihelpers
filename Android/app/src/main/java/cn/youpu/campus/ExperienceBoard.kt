@@ -6,6 +6,7 @@ import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -30,7 +31,7 @@ internal fun conversionLabel(owned: Boolean, solved: Boolean, state: String): St
 
 internal class ExperienceDraft(val kind: String, val base: JSONObject? = null, val source: JSONObject? = null) {
     private val initial = base ?: source
-    var orgId by mutableStateOf(base?.optString("orgId").orEmpty())
+    var orgId by mutableStateOf(initial?.optString("orgId").orEmpty())
     var title by mutableStateOf(initial?.optString("title").orEmpty())
     var body by mutableStateOf(initial?.optString("body").orEmpty())
     var topics by mutableStateOf(initial?.strings("categories").orEmpty().toSet())
@@ -102,11 +103,11 @@ internal class ExperienceBoard(app: Application, owner: String, private val scop
         }
     }
 
-    suspend fun load(append: Boolean = false) {
+    suspend fun load(append: Boolean = false) = coroutineScope {
         if (mine == "local") {
             items = store.local()
             more = false
-            return
+            return@coroutineScope
         }
         val list = mine != "inbox" && mine != "menu"
         fun page(offset: Int) = if (mine.isEmpty()) filters[tab].path(offset) else "?mine=$mine&offset=$offset"
@@ -118,21 +119,23 @@ internal class ExperienceBoard(app: Application, owner: String, private val scop
                     previewing = true
                 }
             }
-            val profile = store.get("/me")
-            if (me.toString() != profile.toString()) me = profile
-            denied = false
-            try {
-                if (store.reconcile(me)) me = store.get("/me")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ApiError) {
-                if (e.status == 401 || e.status == 403) throw e
-                message = "转帖进度已变化，请刷新后确认"
-            } catch (_: Exception) {
-                message = "尚未确认最新讨论，请检查本机存储并刷新"
+            launch {
+                val profile = store.get("/me")
+                if (me.toString() != profile.toString()) me = profile
+                denied = false
+                try {
+                    if (store.reconcile(me)) me = store.get("/me")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiError) {
+                    if (e.status == 401 || e.status == 403) throw e
+                    message = "转帖进度已变化，请刷新后确认"
+                } catch (_: Exception) {
+                    message = "尚未确认最新讨论，请检查本机存储并刷新"
+                }
             }
         }
-        if (!list) return
+        if (!list) return@coroutineScope
         val incoming = if (append) items.toMutableList() else mutableListOf<JSONObject>()
         do {
             val data = store.get(page(incoming.size))

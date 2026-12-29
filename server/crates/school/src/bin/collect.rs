@@ -123,7 +123,7 @@ async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
             Err(e) => return Err(e),
         };
         println!("STUDENT_READY");
-        let user = youpu_school::academic::profile(&tab).await?;
+        let user = youpu_school::academic::student_identity(&tab).await?;
         let account = if let Some(digest) = school_account {
             Some(
                 sqlx::query_scalar::<_, i64>(
@@ -144,7 +144,6 @@ async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
         logged_in = true;
         let worker = Worker {
             db: &db,
-            browser: session.browser(),
             page: &tab,
             id: owner,
             mobile_week: None,
@@ -154,7 +153,18 @@ async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
                 first(&db, owner).await?;
                 println!("HOME_READY");
             }
-            "link" => return Ok(()),
+            "link" => {
+                if !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM academic.students WHERE owner=$1)",
+                )
+                .bind(owner)
+                .fetch_one(&db)
+                .await
+                .map_err(|_| "profile_read")?
+                {
+                    enqueue(&db, owner, "profile", "all").await?;
+                }
+            }
             "pending" => {
                 // 仅由本人重新验证后恢复尚未被同范围新任务替代的查询。
                 sqlx::query("UPDATE school_job j SET state='queued',reason=NULL,updated_at=now()
@@ -164,8 +174,18 @@ async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
                   .bind(owner).execute(&db).await.map_err(|_|"resume_jobs")?;
             }
             "refresh" => {
-                for s in ["exams", "scores", "gpa"] {
-                    enqueue(&db, owner, s, "refresh").await?;
+                for s in ["exams", "scores", "gpa", "innovation"] {
+                    enqueue(
+                        &db,
+                        owner,
+                        s,
+                        if matches!(s, "exams" | "innovation") {
+                            "all"
+                        } else {
+                            "refresh"
+                        },
+                    )
+                    .await?;
                 }
             }
             s if SECTIONS.contains(&s) => {
@@ -183,12 +203,8 @@ async fn collect(db: PgPool, alias: &str, mode: &str) -> Result<()> {
             }
             _ => return Err("unknown_section"),
         }
-        youpu_school::verification::refresh_requested(
-            &db,
-            session.browser(),
-            string(&user["学号"])?,
-        )
-        .await;
+        youpu_school::verification::refresh_requested(&db, &tab, string(&user["学号"])?, true)
+            .await;
         drain(&worker, &user).await?;
         Ok(())
     };

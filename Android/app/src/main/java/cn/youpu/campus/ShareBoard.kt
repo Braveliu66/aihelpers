@@ -40,6 +40,7 @@ private fun message(e: Exception): String {
     if (e is CancellationException) throw e
     return when ((e as? ApiError)?.status) {
         400, 422 -> "请检查分享内容、图片或筛选条件"
+        403 -> "发布身份已失效，请核对当前组织权限"
         404 -> "分享已删除或不可见"
         413 -> "图片过大，请更换后重试"
         429 -> "操作太频繁，请稍后重试"
@@ -67,6 +68,7 @@ internal class ShareBoard(app: Application, private val owner: String, private v
         try {
             return withContext(Dispatchers.IO) { session.request(owner, path, method, body) }
         } catch (e: ApiError) {
+            if (e.status == 403 && body?.has("orgId") == true) throw e
             if (e.status == 401 || e.status == 403) {
                 denied = if (e.status == 403) "好物分享仅限本校同学，请先关联学校身份。" else "请重新登录问小懂。"
                 pages.values.forEach { it.reset() }
@@ -89,7 +91,8 @@ internal class ShareBoard(app: Application, private val owner: String, private v
 
     fun fetch(p: SharePage, refresh: Boolean = false) {
         if ((!p.more && !refresh) || p.job?.isActive == true) return
-        val offset = if (refresh) 0 else p.offset
+        // 返回列表只复核当前可见页。已加载页留在对应位置，继续向下滚动再取下一页。
+        val offset = if (refresh) (p.grid.firstVisibleItemIndex.coerceAtMost((p.offset - 1).coerceAtLeast(0)) / 20) * 20 else p.offset
         val path = p.filter.path(offset)
         p.error = null
         p.job = scope.launch {
@@ -101,20 +104,19 @@ internal class ShareBoard(app: Application, private val owner: String, private v
                     p.previewing = cached != null
                 }
                 val previous = p.rows.associateBy { it.id }
-                val incoming = mutableListOf<SharePost>()
-                var more: Boolean
-                do {
-                    val result = request(p.filter.path(offset + incoming.size))
-                    val rows = result.rows("items")
-                    rows.mapTo(incoming) { row ->
-                        val next = SharePost(row)
-                        previous[next.id]?.takeIf { it.same(next) } ?: next
-                    }
-                    more = result.getBoolean("hasMore") && rows.isNotEmpty()
-                } while (refresh && more && incoming.size < p.offset)
-                p.rows = (if (offset == 0) incoming else p.rows + incoming).distinctBy { it.id }
-                p.offset = offset + incoming.size
-                p.more = more
+                val result = request(path)
+                val incoming = result.rows("items").map { row ->
+                    val next = SharePost(row)
+                    previous[next.id]?.takeIf { it.same(next) } ?: next
+                }
+                val more = result.getBoolean("hasMore") && incoming.isNotEmpty()
+                val tail = if (refresh && more) p.rows.drop(offset + incoming.size) else emptyList()
+                val ids = incoming.mapTo(hashSetOf()) { it.id }
+                p.rows = (p.rows.take(offset).filterNot { it.id in ids } + incoming + tail).distinctBy { it.id }
+                if (tail.isEmpty()) {
+                    p.offset = offset + incoming.size
+                    p.more = more
+                }
             } catch (e: Exception) {
                 if (isActive && (p.previewing || e is ApiError && e.status == 404)) {
                     p.rows = emptyList()

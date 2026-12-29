@@ -4,7 +4,8 @@
     const text=e=>e?.innerText?.trim()??'', label=e=>e?.textContent?.replace(/\s/g,'')??'';
     const unique=xs=>xs.length===1?xs[0]:null;
     const link=(doc,n)=>unique([...doc.links].filter(a=>label(a)===n && a.getClientRects().length));
-    const anchor=link(document,'学分绩查询');
+    const anchor=link(document,'个人信息');
+    if(!anchor||anchor.origin!==location.origin||anchor.onclick)return 'verification';
     const f=unique([...document.querySelectorAll('iframe')].filter(e=>e.name&&e.name===anchor?.target));
     if(!f)return 'verification';
     const d=f.contentDocument;
@@ -23,6 +24,7 @@
     };
     if(op==='open'){
         const a=link(document,arg);
+        if(arg==='个人课表查询'&&!a&&![...document.links].some(e=>label(e)===arg))return 'no_schedule';
         if(!a||a.target!==f.name||a.origin!==location.origin||a.onclick)return 'menu_changed';
         return click(a);
     }
@@ -90,13 +92,14 @@
     }
     if(op==='profile'){
         const row={};
+        const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility==='visible';
+        const headers=[...d.querySelectorAll('th')].filter(visible);
         for(const key of fields){
-            const node=unique([...d.querySelectorAll('th')].filter(th=>label(th)===key+'：'));
-            if(!node?.nextElementSibling?.matches('td')){
-                if(key==='性别')continue;
-                return 'profile_changed';
-            }
-            row[key]=text(node.nextElementSibling);
+            const nodes=headers.filter(th=>label(th)===key+'：');
+            if(!nodes.length && key==='性别')continue;
+            const cell=unique(nodes)?.nextElementSibling;
+            if(!cell?.matches('td') || !visible(cell))return 'profile_changed';
+            row[key]=text(cell);
         }
         return row;
     }
@@ -106,6 +109,7 @@
     }
     if(op==='schedule'){
         const t=tables[1];
+        if(select('zc')?.options.length===0)return 'no_schedule';
         if(t?.rows.length!==7||!select('xnxq'))return 'schedule_changed';
         const title=select('zc')&&unique([...d.querySelectorAll('div')].filter(e=>
             label(e).includes('周课表') && [...e.childNodes].some(n=>n.nodeType===3 && n.nodeValue.includes('/'))));

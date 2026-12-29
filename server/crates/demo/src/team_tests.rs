@@ -29,15 +29,19 @@ async fn teams_lifecycle() {
             .execute(&db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO school_identity(school,student,profile_id,account_id) VALUES('hitwh',$1,uuidv7(),$2)").bind(&user).bind(id).execute(&db).await.unwrap();
         call(&db, "teams", None, &token, 403).await;
-        sqlx::query("INSERT INTO academic.enrollment_verification(account,subject,checked_at,valid_until,enrolled,college,grade) SELECT account,subject,now(),now()+interval '1 hour',true,$2,'2025' FROM academic.verification_subject WHERE account=$1").bind(id).bind(if i==3{"丙"}else{"甲"}).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO school_identity(school,student,profile_id,account_id) VALUES('hitwh',$1,uuidv7(),$2)").bind(&user).bind(id).execute(&db).await.unwrap();
+        let home = call(&db, "teams?view=home", None, &token, 200).await;
+        assert_eq!(home["templates"].as_object().unwrap().len(), 4);
+        assert_eq!(home["mine"]["waiting"], 0);
+        assert!(home.get("posts").is_none() && home.get("requests").is_none());
+        sqlx::query("INSERT INTO academic.students(owner,scope,item,data) SELECT id,'profile','profile',jsonb_build_object('学院',$2::text,'年级','2025') FROM school_identity WHERE account_id=$1")
+            .bind(id).bind(if i==3{"组队丙"}else{"组队甲"}).execute(&db).await.unwrap();
         tokens.push(token)
     }
     let x = "teams";
     let captain = &tokens[0];
-    let profile = json!({"nickname":"小树","avatar":""});
-    let make = json!({"op":"create","colleges":[],"profile":profile,"info":{"kind":"运动","fields":["羽毛球","体育馆","进阶","休闲","自带装备"],"capacity":2,"start":2100000000,"deadline":2099999000,"end":2100003000,"custom":"","note":""}});
+    let make = json!({"op":"create","colleges":[],"info":{"kind":"运动","fields":["羽毛球","体育馆","进阶","休闲","自带装备"],"capacity":2,"start":2100000000,"deadline":2099999000,"end":2100003000,"custom":"","note":""}});
     let team = call(&db, x, Some(make.clone()), captain, 200).await;
     let id = &team["id"];
     let path = format!("teams?id={}", id.as_str().unwrap());
@@ -48,13 +52,21 @@ async fn teams_lifecycle() {
             call(&db, x, Some(msg.clone()), captain, 200).await;
         }
     }
-    let apply = json!({"op":"apply","id":id,"profile":profile,"consent":true,"role":"接应","experience":"有","note":"准备好了"});
+    let apply = json!({"op":"apply","id":id,"consent":true,"role":"接应","experience":"有","note":"准备好了"});
     for token in &tokens[1..3] {
         let view = call(&db, &path, None, token, 200).await;
         assert!(view["team"]["members"].is_null() && view["pin"].is_null());
         call(&db, x, Some(apply.clone()), token, 200).await;
         call(&db, x, Some(apply.clone()), token, 409).await;
     }
+    let home = call(&db, "teams?view=home", None, captain, 200).await;
+    assert_eq!(home["mine"]["waiting"], 2);
+    assert_eq!(home["items"][0]["byline"]["nickname"], "校园同学");
+    assert!(home["items"][0].get("captain").is_none());
+    assert!(!home.to_string().contains("集合地点"));
+    let other = call(&db, "teams?view=home", None, &tokens[1], 200).await;
+    assert_eq!(other["mine"]["waiting"], 0);
+    assert_eq!(home["items"], other["items"]);
     let view = call(&db, &path, None, captain, 200).await;
     let queue = call(
         &db,
@@ -96,9 +108,10 @@ async fn teams_lifecycle() {
     let who = &tokens[win];
     assert_eq!(call(&db, &chat, None, who, 200).await["posts"], json!([]));
     let members = call(&db, &format!("{path}&view=members"), None, who, 200).await;
-    assert_eq!(members["team"]["members"][0]["nickname"], "小树");
+    assert_eq!(members["team"]["members"][0]["nickname"], "校园同学");
     let board = call(&db, &path, None, who, 200).await;
     assert_eq!(board["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(board["posts"][0]["byline"]["nickname"], "校园同学");
     assert_eq!(board["pin"]["body"], "集合地点");
     call(
         &db,
@@ -137,7 +150,32 @@ async fn teams_lifecycle() {
     call(&db, "teams?view=setup", None, captain, 200).await;
     call(&db, "teams?view=alerts", None, captain, 200).await;
     custom["info"]["note"] = json!("周末约球");
+    let org:uuid::Uuid=sqlx::query_scalar("INSERT INTO campus.event_org(name,account) SELECT '组队测试组织',id FROM app_account WHERE username='fixture-team-0' RETURNING id").fetch_one(&db).await.unwrap();
+    let mut official = custom.clone();
+    official["orgId"] = json!(org);
+    call(&db, x, Some(official.clone()), who, 403).await;
+    let posted = call(&db, x, Some(official.clone()), captain, 200).await;
+    assert_eq!(posted["pending"], false);
+    let org_url = format!("teams?id={}", posted["id"].as_str().unwrap());
+    assert_eq!(
+        call(&db, &org_url, None, who, 200).await["team"]["byline"]["orgVerified"],
+        true
+    );
+    sqlx::query("UPDATE campus.event_org SET active=false WHERE id=$1")
+        .bind(org)
+        .execute(&db)
+        .await
+        .unwrap();
+    call(&db, x, Some(official.clone()), captain, 403).await;
+    official["op"] = json!("edit");
+    official["id"] = posted["id"].clone();
+    official.as_object_mut().unwrap().remove("orgId");
+    call(&db, x, Some(official), captain, 403).await;
+    let old = call(&db, &org_url, None, who, 200).await;
+    assert_eq!(old["team"]["byline"]["nickname"], "组队测试组织");
+    assert_eq!(old["team"]["byline"]["orgVerified"], false);
     let pending = call(&db, x, Some(custom), captain, 200).await;
+    assert_eq!(pending["pending"], true);
     let url = format!("teams?id={}", pending["id"].as_str().unwrap());
     call(&db, &url, None, who, 404).await;
     let ok: bool = sqlx::query_scalar(
@@ -150,10 +188,9 @@ async fn teams_lifecycle() {
     assert!(ok);
     call(&db, &url, None, who, 200).await;
     let team_id = pending["id"].as_str().unwrap();
-    let mut course = json!({"op":"create","colleges":["组队甲","组队乙"],"profile":profile,"info":{"kind":"课设","fields":["软件工程","前端","线上协作","不限专业"],"capacity":3,"deadline":2099900000,"start":2100000000,"end":2100001000,"note":"","custom":""}});
-    sqlx::raw_sql("WITH sc AS (INSERT INTO campus.campuses(school,name) VALUES('hitwh','组队测试校区') RETURNING id)
-      INSERT INTO campus.colleges(campus,name) SELECT id,unnest(ARRAY['组队甲','组队乙']) FROM sc;
-      UPDATE academic.enrollment_verification v SET college=CASE WHEN a.username='fixture-team-3' THEN '组队丙' ELSE '组队甲' END FROM app_account a WHERE a.id=v.account AND a.username LIKE 'fixture-team-%';")
+    let mut course = json!({"op":"create","colleges":["组队甲","组队乙"],"info":{"kind":"课设","fields":["软件工程","前端","线上协作","不限专业"],"capacity":3,"deadline":2099900000,"start":2100000000,"end":2100001000,"note":"","custom":""}});
+    sqlx::raw_sql("INSERT INTO campus.schools(code,name) VALUES('hitwh','哈尔滨工业大学（威海）') ON CONFLICT DO NOTHING; WITH sc AS (INSERT INTO campus.campuses(school,name) VALUES('hitwh','组队测试校区') RETURNING id)
+      INSERT INTO campus.colleges(campus,name) SELECT id,unnest(ARRAY['组队甲','组队乙']) FROM sc;")
       .execute(&db).await.unwrap();
     let scoped = call(&db, x, Some(course.clone()), captain, 200).await;
     let room = scoped["id"].as_str().unwrap();
@@ -282,7 +319,7 @@ async fn teams_lifecycle() {
         .unwrap();
     assert!(ok);
     call(&db, &ride_url, None, who, 404).await;
-    sqlx::query("UPDATE academic.enrollment_verification SET valid_until=now() WHERE account=(SELECT account_id FROM app_session WHERE digest=$1)").bind(crate::auth::digest(who)).execute(&db).await.unwrap();
+    sqlx::query("UPDATE school_identity SET active=false WHERE account_id=(SELECT account_id FROM app_session WHERE digest=$1)").bind(crate::auth::digest(who)).execute(&db).await.unwrap();
     call(&db, &lookup, None, who, 403).await;
     call(&db, &format!("teams?id={team_id}"), None, who, 403).await;
 }

@@ -13,3 +13,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Youpu"
 include(":app")
+include(":admin")

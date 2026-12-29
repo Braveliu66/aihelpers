@@ -19,7 +19,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -269,7 +268,7 @@ private fun ShareGrid(board: ShareBoard, p: SharePage, publish: Boolean) {
                                 lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
                             PriceLabel(item.price, if (d.tried) "亲测" else "")
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                AuthorName(item.author, Modifier.weight(1f))
+                                PublishedBy(item.byline, Modifier.weight(1f))
                                 ShareReaction(Art.mint_heart, "点赞", item.likes, item.liked, !board.busy && !p.previewing, small = true) {
                                     board.react(item, true)
                                 }
@@ -304,23 +303,5 @@ private fun ShareGrid(board: ShareBoard, p: SharePage, publish: Boolean) {
         }, Modifier.align(Alignment.BottomEnd).padding(12.dp).mintPress(), shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary) {
             Glyph(Art.mint_plus, "发布分享", MaterialTheme.colorScheme.onPrimary, 24)
         }
-    }
-}
-
-@Composable
-internal fun AuthorName(author: String, modifier: Modifier, large: Boolean = false) {
-    val (badge, ink) = when (Math.floorMod(author.hashCode(), 4)) {
-        0 -> Color(0xffffdcd7) to Color(0xff973e39)
-        1 -> Color(0xffd8eaff) to Color(0xff316798)
-        2 -> Color(0xffffebc7) to Color(0xff955416)
-        else -> Color(0xffd4f6ec) to Color(0xff08765f)
-    }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(if (large) 32.dp else 21.dp).background(badge, CircleShape), contentAlignment = Alignment.Center) {
-            Text(author.take(1), fontSize = if (large) 14.sp else 11.sp, lineHeight = 16.sp,
-                fontWeight = FontWeight.Bold, color = ink, maxLines = 1)
-        }
-        Text(author, Modifier.padding(start = if (large) 8.dp else 4.dp), fontSize = if (large) 15.sp else 12.sp,
-            fontWeight = if (large) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
