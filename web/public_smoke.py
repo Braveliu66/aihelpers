@@ -10,7 +10,7 @@ health = origin + '/student/api/v1/health'
 with sync_playwright() as p, p.chromium.launch(channel='msedge') as browser:
     page = browser.new_page(viewport={'width': 1440, 'height': 960})
     seen, errors = [], []
-    page.on('request', lambda r: seen.append((r.method, r.url)))
+    page.on('request', lambda r: seen.append(r))
     page.on('pageerror', lambda err: errors.append(err.name))
     with page.expect_response(health, timeout=25000) as result:
         page.goto(origin)
@@ -40,8 +40,16 @@ with sync_playwright() as p, p.chromium.launch(channel='msedge') as browser:
         page.get_by_role('button', name=mode, exact=True).click()
         expect(page.locator('.continue')).to_be_enabled(enabled=res.ok)
     assert not errors, errors
-    assert all(method=='GET' and url.startswith(origin+'/') and
-               (url==health or urlsplit(url).path=='/' or '/assets/' in url) for method,url in seen)
+    for request in seen:
+        url = request.url
+        assert request.method == 'GET'
+        # The edge can inject a beacon. Accept only an explicit browser CSP rejection.
+        if hosted and url.startswith('https://static.cloudflareinsights.com/beacon.min.js/'):
+            assert request.failure == 'csp' and request.response() is None
+            continue
+        assert url.startswith(origin + '/') and (
+            url == health or urlsplit(url).path == '/' or urlsplit(url).path.startswith('/assets/')
+        )
     print(f'Login checks passed. Student health at {origin}: {res.status}')
     if not res.ok:
         raise SystemExit('Public sign-in unavailable. No credentials submitted.')
