@@ -259,7 +259,9 @@ pub async fn refresh(
     Json(input): Json<Refresh>,
 ) -> Result<(StatusCode, Json<Value>), StatusCode> {
     if let Some(device_key) = input.device_key {
-        if !sync::SECTIONS.contains(&section.as_str()) || input.term.is_some() {
+        if (section != "rooms" && !sync::SECTIONS.contains(&section.as_str()))
+            || input.term.is_some()
+        {
             return Err(StatusCode::BAD_REQUEST);
         }
         let key = bearer(&headers)?;

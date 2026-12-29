@@ -5,11 +5,19 @@ import org.junit.Test
 
 class FriendshipTest {
     @Test fun cachedFriendPreviewCannotSurviveAnAccessChange() {
-        assertTrue(canPreviewFriend(null,3,3))
+        assertFalse(canPreviewFriend(null,3,3))
         assertTrue(canPreviewFriend(friendJson("eligible" to true),3,3))
         assertFalse(canPreviewFriend(friendJson("eligible" to false),3,3))
         assertFalse(canPreviewFriend(friendJson("eligible" to true,"paused" to true),3,3))
         assertFalse(canPreviewFriend(null,3,4))
+    }
+
+    @Test fun registrationNeedsFourAnswersAcrossTwoDimensions() {
+        val items=(1..5).map{friendJson("id" to "q$it","dimension" to if(it==5)"pace" else "values")}
+        val answers=friendJson("q1" to 0,"q2" to 0,"q3" to 1)
+        assertFalse(enoughFriendAnswers(items,answers))
+        assertFalse(enoughFriendAnswers(items,answers.put("q4",2)))
+        assertTrue(enoughFriendAnswers(items,answers.put("q5",1)))
     }
 
     @Test fun onlyRetryTransientFailuresInForeground() {

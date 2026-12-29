@@ -19,6 +19,7 @@ const DB: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 pub(crate) async fn authorize(
     state: &Accounts,
     h: &HeaderMap,
+    home: bool,
 ) -> Result<(uuid::Uuid, i64), StatusCode> {
     let key = bearer(h)?;
     let school = mobile::schedule_owner(state, &key);
@@ -27,10 +28,11 @@ pub(crate) async fn authorize(
          (SELECT EXISTS (SELECT FROM academic.verification_subject v WHERE v.account=a.id) AS ok
          FROM app_session s JOIN app_account a ON a.id=s.account_id
          WHERE s.digest=$1 AND s.expires_at>now() AND NOT a.disabled
-         UNION ALL SELECT active AND school='hitwh' FROM school_identity WHERE id=$2) auth WHERE kind='feed'",
+         UNION ALL SELECT active AND school='hitwh' FROM school_identity WHERE id=$2) auth WHERE kind=$3",
     )
     .bind(key)
     .bind(school)
+    .bind(if home { "feed-home" } else { "feed" })
     .fetch_optional(&state.db)
     .await
     .map_err(|_| DB)?;
@@ -41,30 +43,30 @@ pub(crate) async fn authorize(
     }
 }
 
-pub async fn sources(State(s): State<Accounts>, h: HeaderMap) -> Reply {
-    authorize(&s, &h).await?;
-    let raw: String = sqlx::query_scalar(
-        "SELECT jsonb_build_object('starts',min(starts),'ends',min(ends),
+const SOURCES: &str = "SELECT jsonb_build_object('starts',min(starts),'ends',min(ends),
         'items',jsonb_agg(jsonb_build_object('channel',channel,'site',site,'name',name,
         'attemptedAt',attempt,'checkedAt',checked_at,'state',CASE
          WHEN NOT enabled THEN 'disabled'
          WHEN NOT permitted THEN 'expired'
          WHEN lease_until>now() THEN 'refreshing'
          WHEN last_error IS NOT NULL OR lease IS NOT NULL THEN 'failed'
-         WHEN checked_at IS NULL OR success_term<>starts THEN 'pending'
-         WHEN checked_at+retention<=now() THEN 'expired'
+         WHEN checked_at IS NULL THEN 'pending'
+         WHEN checked_at+interval '2 days'<=now() THEN 'stale'
          WHEN EXISTS(SELECT FROM campus.feed_visible v WHERE v.channel=a.channel) THEN 'ready'
          WHEN had_items THEN 'expired'
-         ELSE 'empty' END) ORDER BY channel))::text FROM campus.feed_access a",
-    )
-    .fetch_one(&s.db)
-    .await
-    .map_err(|_| DB)?;
+         ELSE 'empty' END) ORDER BY channel)) FROM campus.feed_access a";
+
+pub async fn sources(State(s): State<Accounts>, h: HeaderMap) -> Reply {
+    authorize(&s, &h, false).await?;
+    let raw: String = sqlx::query_scalar(&format!("SELECT ({SOURCES})::text"))
+        .fetch_one(&s.db)
+        .await
+        .map_err(|_| DB)?;
     Ok(Json(serde_json::from_str(&raw).map_err(|_| DB)?))
 }
 
 pub async fn job_options(State(s): State<Accounts>, h: HeaderMap) -> Reply {
-    authorize(&s, &h).await?;
+    authorize(&s, &h, false).await?;
     // 从当前可见记录派生，不维护另一份可能过期的选项表。长段落仍支持关键词匹配。
     let rows: Vec<(String, String)> = sqlx::query_as(
         "WITH options AS (
@@ -120,7 +122,7 @@ fn day(s: &str) -> Result<chrono::NaiveDate, StatusCode> {
 // SQL 只投影客户端允许读取的字段。日期与时间均使用北京时间。
 const ARTICLE: &str = "json_build_object('id',id,'channel',channel,'site',site,'title',title,
     'publisher',publisher,'publishedAt',published AT TIME ZONE 'Asia/Shanghai','link',link,
-    'summary',summary,'facts',facts,'revision',revision,'verifiedAt',verified,
+    'summary',summary,'facts',facts,'revision',revision,
     'activeUntil',active_until AT TIME ZONE 'Asia/Shanghai')";
 
 fn response(raw: String) -> Response {
@@ -153,7 +155,7 @@ async fn list(
     f: Filter,
     versions: bool,
 ) -> Result<Response, StatusCode> {
-    authorize(&s, &h).await?;
+    authorize(&s, &h, false).await?;
     let limit = f.limit.unwrap_or(20);
     let from = f.from.as_deref().map(day).transpose()?;
     let to = f.to.as_deref().map(day).transpose()?;
@@ -178,6 +180,11 @@ async fn list(
                 .map_err(|_| INVALID)
         })
         .transpose()?;
+    let sources = if !versions && cursor.is_none() {
+        format!("'sources',({SOURCES}),")
+    } else {
+        String::new()
+    };
     let fields = if versions {
         "json_build_object('id',id,'revision',revision,'channel',channel)"
     } else {
@@ -203,7 +210,7 @@ async fn list(
             FROM jsonb_array_elements_text(jsonb_path_query_array(facts,'$.majors[*]')) AS t(m)
             WHERE btrim(m) NOT IN ('','-','未知','未注明','暂无')),true))
         ORDER BY published DESC,id DESC LIMIT ($7::bigint+1))
-        SELECT json_build_object('items',coalesce(json_agg({fields} ORDER BY published DESC,id DESC),'[]'),
+        SELECT json_build_object({sources}'items',coalesce(json_agg({fields} ORDER BY published DESC,id DESC),'[]'),
         'nextCursor',CASE WHEN (SELECT count(*) FROM page)>$7 THEN
         (SELECT id FROM page ORDER BY published DESC,id DESC OFFSET ($7-1) LIMIT 1) END)::text
         FROM (SELECT * FROM page ORDER BY published DESC,id DESC LIMIT $7) selected");
@@ -230,7 +237,7 @@ pub async fn article(
     h: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, StatusCode> {
-    authorize(&s, &h).await?;
+    authorize(&s, &h, false).await?;
     let id = uuid::Uuid::parse_str(&id).map_err(|_| INVALID)?;
     let row: Option<String> = sqlx::query_scalar(&format!(
         "SELECT (SELECT ({ARTICLE}::jsonb || jsonb_build_object('body',

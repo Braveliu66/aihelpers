@@ -2,7 +2,7 @@ use serde_json::json;
 use youpu_school::campus::{Channel, Window, jobs, today};
 
 fn term() -> Window {
-    Window::new("2026-08-31", "2027-01-10", "2026-12-24").unwrap()
+    Window::new("2026-12-24").unwrap()
 }
 
 #[test]
@@ -57,22 +57,32 @@ fn employment_public_detail_only_and_precise_end() {
 #[test]
 fn publication_in_shanghai_controls_inclusion() {
     let w = term();
-    assert!(w.contains("2026-07-31").unwrap());
-    assert!(!w.contains("2026-07-30 23:59:59").unwrap());
+    assert!(w.contains("2026-05-24").unwrap());
+    assert!(!w.contains("2026-05-23 23:59:59").unwrap());
     assert!(w.contains("2026-08-31").unwrap());
     assert!(w.contains("2026-12-24 12:01:00").unwrap());
     assert!(!w.contains("2026-12-25").unwrap());
     assert!(w.contains("2026-02-30").is_err());
-    let w = Window::new("2026-08-31", "2027-01-10", "2027-01-10").unwrap();
+    let w = Window::new("2027-01-10").unwrap();
     assert!(w.contains("2027-01-10 23:59:59").unwrap());
     assert!(!w.contains("2027-01-11").unwrap());
+    for (today, first, old) in [
+        ("2026-12-29", "2026-05-29", "2026-05-28"),
+        ("2024-09-30", "2024-02-29", "2024-02-28"),
+        ("2025-09-30", "2025-02-28", "2025-02-27"),
+        ("2024-10-01", "2024-03-01", "2024-02-29"),
+    ] {
+        let w = Window::new(today).unwrap();
+        assert!(w.contains(first).unwrap());
+        assert!(!w.contains(old).unwrap());
+    }
 }
 
 #[test]
 fn current_job_after_old_row_and_no_contacts() {
     let row = json!({"id":"abcd","fbsj":"2026-12-17 14:31:02","zphrq":"2027-01-20","zphjtsj":"16:00-18:00",
         "zphcd":"大学生活动中心","zczphmc":"2027招聘","lxr":"private","lxrsj":"13800000000"});
-    let raw = json!({"isSuccess":true,"module":{"total":2,"data":[{"fbsj":"2026-07-30"},row]}})
+    let raw = json!({"isSuccess":true,"module":{"total":2,"data":[{"fbsj":"2026-05-23"},row]}})
         .to_string();
     let page = jobs(Channel::Fair, &raw, &term(), 1).unwrap();
     assert_eq!(page.items.len(), 1);

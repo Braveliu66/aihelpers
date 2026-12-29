@@ -1,0 +1,314 @@
+package cn.youpu.admin
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.random.Random
+
+private val Green = Color(0xFF12684F)
+private val Mint = Color(0xFFE3F4E8)
+private val Ink = Color(0xFF14382D)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary=Green, secondaryContainer=Mint,
+                background=Color(0xFFF5F8F5), onBackground=Ink, surface=Color.White)) {
+                Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) {
+                    val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+                    if (phase.isAtLeast(Lifecycle.State.STARTED)) {
+                        ReviewApp(remember { Device(applicationContext) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewApp(device: Device) {
+    val context = LocalContext.current
+    var ready by remember { mutableStateOf(false) }
+    var token by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf("") }
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) notice = "系统通知未开启，前台仍会显示新增待审。"
+    }
+    DisposableEffect(Unit) {
+        foreground = true
+        context.getSystemService(NotificationManager::class.java).cancelAll()
+        onDispose { foreground = false }
+    }
+    LaunchedEffect(Unit) {
+        try { token = withContext(Dispatchers.IO) { device.load() } }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { notice = "无法读取本机授权，请重新配对。" }
+        ready = true
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp)) {
+        if (!ready) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
+        val current = token
+        if (current == null) {
+            PairPhone(notice) { code ->
+                val newToken = request("pair",data=JSONObject().put("code",code)).getString("token")
+                withContext(Dispatchers.IO) { device.save(newToken) }
+                token = newToken
+                notice = ""
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        } else {
+            LaunchedEffect(current) { device.schedule() }
+            Inbox(device, current, notice, { notice = it }) {
+                token = null
+                notice = "本机授权已失效，请在管理后台重新配对。"
+                withContext(NonCancellable + Dispatchers.IO) { device.clear() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairPhone(notice: String, pair: suspend (String) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var problem by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(top=64.dp),
+        verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        Text("有谱审核",style=MaterialTheme.typography.headlineLarge, fontWeight=FontWeight.Bold)
+        Text("在电脑管理后台打开「安全设置 → 配对审核手机」，核验密码与动态码后，将一次性配对码输入下方。")
+        OutlinedTextField(code,{ code=it.lowercase().filter { c -> c in "0123456789abcdef" }.take(32) },
+            Modifier.fillMaxWidth(),label={ Text("32 位配对码") }, supportingText={ Text("5 分钟内有效    "+code.length+"/32") },
+            visualTransformation=PasswordVisualTransformation(),singleLine=true,enabled=!busy)
+        Button(enabled=!busy && code.length==32, modifier=Modifier.fillMaxWidth().height(52.dp), onClick={
+            busy=true
+            scope.launch {
+                try { pair(code) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    problem = when ((e as? ResponseError)?.status) {
+                        401 -> "配对码无效、已使用或已过期。"
+                        404 -> "手机审核服务尚未开放。"
+                        else -> "未能确认配对。请先在电脑查看设备状态，已配对时撤销后重新签发。"
+                    }
+                } finally { busy=false }
+            }
+        }) { Text(if (busy) "正在配对…" else "配对这部手机") }
+        Text(problem.ifEmpty { notice },color=MaterialTheme.colorScheme.error)
+        Text("仅可审核投稿。待审原文和图片不会保存在手机上。",style=MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say: (String) -> Unit,
+                              revoked: suspend () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var queue by remember { mutableStateOf(Queue()) }
+    var connection by remember { mutableStateOf("正在连接…") }
+    var online by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var detail by remember { mutableStateOf<Pair<Item,JSONObject>?>(null) }
+    var results by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    fun perform(block: suspend () -> Unit) {
+        if (!online || busy) return
+        busy=true
+        say("")
+        scope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                when ((e as? ResponseError)?.status) {
+                    401 -> revoked()
+                    409 -> { detail=null; say("这份稿件已经变更或处理。") }
+                    else -> say("未能读取最新状态，请稍后重试。")
+                }
+            } finally { busy=false }
+        }
+    }
+    LaunchedEffect(refresh) {
+        var backoff=1000L
+        while (isActive) {
+            try {
+                updates(token).collect { event ->
+                    val fresh = queue.update(event)
+                    val added = device.remember(fresh)
+                    queue=fresh
+                    online=true
+                    connection="实时更新"
+                    backoff=1000L
+                    if (added>0) say("新增 $added 条待审内容")
+                    if (detail?.first?.let { it.key !in fresh.keys } == true) detail=null
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                online=false
+                detail=null
+                results=null
+                when ((e as? ResponseError)?.status) {
+                    401 -> { revoked(); return@LaunchedEffect }
+                    404 -> { connection="手机审核服务尚未开放"; return@LaunchedEffect }
+                    else -> connection="连接中断，正在重连…"
+                }
+                delay(backoff + Random.nextLong(500))
+                backoff=(backoff*2).coerceAtMost(30_000L)
+            }
+        }
+    }
+    val selected=detail
+    val history=results
+    val home=selected==null && history==null
+    fun back() { detail=null; results=null }
+    BackHandler(!home) { if (!busy) back() }
+    Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
+        if (!home) TextButton(onClick={back()},enabled=!busy) { Text("返回") }
+        Text(when { selected!=null -> categories.getValue(selected.first.kind)
+            history!=null -> "处理结果"; else -> "有谱审核" },
+            style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+        if (home) {
+            if (!online) TextButton({ refresh++ }) { Text("重连") }
+            else TextButton({ perform { results=request("results",token).getJSONArray("items").rows() } },
+                enabled=!busy) { Text("处理结果") }
+        }
+    }
+    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (notice.isNotBlank()) Surface(Modifier.fillMaxWidth().padding(bottom=10.dp),
+        shape=RoundedCornerShape(12.dp),color=Mint) {
+        Text(notice,Modifier.padding(12.dp),color=Ink)
+    }
+    when {
+        selected!=null && online -> key(selected.first.key) {
+            val item=selected.first
+            Detail(selected.second,busy) { action, reason -> perform {
+                val decision = item.request().put("action",action).put("reason",reason)
+                val completed = try {
+                    request("decision",token,decision).getString("action")
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (e is ResponseError && e.status in 400..499) throw e
+                    // 连接中断时只查处理记录，不重放提交。
+                    detail=null
+                    say("提交结果待确认，请查看处理结果。")
+                    val recent = try { request("results",token) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (e is ResponseError && e.status==401) throw e
+                        return@perform
+                    }
+                    recent.getJSONArray("items").rows().find { Item(it).key==item.key }
+                        ?.getString("action") ?: return@perform
+                }
+                queue=queue.remove(item)
+                detail=null
+                say(if (completed=="approve") "已通过审核" else "已退回修改")
+            } }
+        }
+        history!=null && online -> Results(history)
+        else -> Pending(queue,connection,online && !busy) { item -> perform {
+            val content=request("detail",token,item.request())
+            if (online && item.key in queue.keys) detail=item to content
+        } }
+    }
+}
+
+@Composable
+private fun Pending(queue: Queue, connection: String, enabled: Boolean, open:(Item)->Unit) {
+    var filter by remember { mutableStateOf("") }
+    var now by remember { mutableLongStateOf(Instant.now().epochSecond) }
+    LaunchedEffect(Unit) { while(isActive) { delay(30_000); now=Instant.now().epochSecond } }
+    val counts=queue.items.groupingBy { it.kind }.eachCount()
+    val visible = queue.items.filter { filter.isEmpty() || it.kind==filter }
+    Surface(shape=RoundedCornerShape(22.dp),color=Ink) {
+        Row(Modifier.fillMaxWidth().padding(22.dp),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("待审核",color=Mint)
+                Text(queue.items.size.toString(),style=MaterialTheme.typography.displaySmall,
+                    color=Color.White,fontWeight=FontWeight.Bold)
+            }
+            Text(connection,color=Mint,style=MaterialTheme.typography.bodySmall)
+        }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical=8.dp),
+        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        (mapOf("" to "全部")+categories).forEach { (kind,label) ->
+            FilterChip(filter==kind,{filter=kind},{ Text(if(kind.isEmpty()) label else "$label ${counts[kind] ?: 0}") })
+        }
+    }
+    LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        if (visible.isEmpty()) item { Text(if (enabled) "暂无待审内容" else connection,Modifier.padding(16.dp)) }
+        items(visible,key={it.key}) { item ->
+            val minutes=((now-item.created)/60).coerceAtLeast(0)
+            val wait=when { minutes<1 -> "刚刚提交"; minutes<60 -> "等待 $minutes 分钟"
+                else -> "等待 ${minutes/60} 小时 ${minutes%60} 分钟" }
+            Surface(onClick={open(item)},enabled=enabled,shape=RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(18.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(categories.getValue(item.kind),fontWeight=FontWeight.SemiBold)
+                        Text("#${item.id.takeLast(6)}  ·  ${item.version.takeLast(8)}",
+                            style=MaterialTheme.typography.bodySmall,color=Color.DarkGray)
+                    }
+                    Text("$wait   ›",color=Green,style=MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Results(records: List<JSONObject>) {
+    val format = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()) }
+    Text("本机最近 50 条操作",style=MaterialTheme.typography.bodySmall)
+    LazyColumn(Modifier.padding(top=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        if (records.isEmpty()) item { Text("暂无处理记录") }
+        items(records) { row ->
+            val item=Item(row)
+            val action=if (row.getString("action")=="approve") "已通过" else "已退回"
+            Surface(shape=RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("${categories[item.kind]}  #${item.id.takeLast(6)}  ·  $action",fontWeight=FontWeight.SemiBold)
+                    Text(format.format(Instant.ofEpochSecond(row.getLong("at"))) + "    版本 " +
+                        item.version.takeLast(8),style=MaterialTheme.typography.bodySmall)
+                    row.optString("reason").takeIf { it.isNotBlank() }?.let { Text(it) }
+                }
+            }
+        }
+    }
+}

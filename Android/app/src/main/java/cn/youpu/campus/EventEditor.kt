@@ -101,11 +101,8 @@ private fun EventSessionForm(s: EventSession,change: (EventSession)->Unit) {
 
 @Composable
 internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,back: ()->Unit) {
-    val profile = LocalAccountAppearance.current
     val me = board.page?.me ?: EventIdentity()
     var draft by remember(initial) { mutableStateOf(initial) }
-    var personalName by remember(initial) { mutableStateOf(initial.nickname) }
-    var personalAvatar by remember(initial) { mutableStateOf<String?>(null) }
     var images by remember(initial) { mutableStateOf(emptyMap<String,String>()) }
     var picking by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -118,8 +115,7 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
         if (uri!=null) scope.launch {
             loading=true
             try {
-                val payload = if (picking=="avatar") requireNotNull(friendPhotoPayload(resolver.readAvatarThumbnail(uri)))
-                    else encodeSharePhoto(resolver,uri)
+                val payload = encodeSharePhoto(resolver,uri)
                 images=images+(picking to payload)
                 warning=""
             } catch (e: CancellationException) { throw e }
@@ -131,26 +127,10 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
         EventHeading(if (editing) "编辑活动" else "发布活动",back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             EventPanel {
-                Text("发布身份",style=MaterialTheme.typography.titleMedium)
-                if (editing) Text(if (draft.orgId.isEmpty()) "个人" else draft.nickname)
+                if (editing) EventAuthor(board,initial)
                 else if (me.orgs.isNotEmpty()) {
-                    PublisherChoice(me.orgs, draft.orgId) { id ->
-                        if (draft.orgId.isEmpty()) {
-                            personalName = draft.nickname
-                            personalAvatar = images["avatar"]
-                        }
-                        draft = draft.copy(orgId = id, nickname = me.orgs[id] ?: personalName)
-                        images = if (id.isEmpty() && personalAvatar != null) images + ("avatar" to personalAvatar.orEmpty())
-                            else images - "avatar"
-                    }
-                }
-                if (draft.orgId.isEmpty()) {
-                    EventField("公开昵称",draft.nickname,30) { draft=draft.copy(nickname=it) }
-                    if (profile.nickname.isNotEmpty() || profile.avatar.isNotEmpty()) TextButton({
-                        if (profile.nickname.isNotEmpty()) draft=draft.copy(nickname=profile.nickname)
-                        friendPhotoPayload(profile.avatar)?.let { images=images+("avatar" to it) }
-                    }) { Text("带入本机昵称和头像") }
-                }
+                    PublisherChoice(me.orgs, draft.orgId) { id -> draft = draft.copy(orgId = id) }
+                } else Text("个人发布 · 使用「我的」公开资料")
                 EventCaption(if (draft.orgId.isBlank()) "个人投稿审核后发布。修改待审期间保留原发布版本。" else "使用组织名称和头像直接发布。")
             }
             EventPanel {
@@ -166,9 +146,7 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
             EventPanel {
                 Text("活动图片",style=MaterialTheme.typography.titleMedium)
                 EventCaption("只上传所选图片的压缩副本，不保留原图定位信息。")
-                for ((key,label,original) in listOf(Triple("avatar","头像",initial.avatar),
-                    Triple("poster","海报",initial.poster),Triple("qr","报名二维码",initial.qr))) {
-                    if (key == "avatar" && draft.orgId.isNotEmpty()) continue
+                for ((key,label,original) in listOf(Triple("poster","海报",initial.poster),Triple("qr","报名二维码",initial.qr))) {
                     val chosen = images[key]
                     val has = (chosen ?: original).isNotBlank()
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -233,7 +211,7 @@ internal fun EventEditor(board: EventBoard,initial: CampusEvent,frame: Modifier,
         }
     }
     if (confirm) AlertDialog(onDismissRequest={ confirm=false },title={ Text(draft.title) },
-        text={ Text("以「${draft.nickname}」发布 ${draft.sessions.size} 个场次。\n可见范围 · ${draft.visible.label}\n请确认公开内容和图片可分享。") },
+        text={ Text("以「${me.orgs[draft.orgId] ?: "个人身份"}」发布 ${draft.sessions.size} 个场次。\n可见范围 · ${draft.visible.label}\n请确认公开内容和图片可分享。") },
         confirmButton={
             TextButton({
                 confirm=false

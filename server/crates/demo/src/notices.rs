@@ -26,29 +26,10 @@ pub fn routes() -> Router<Accounts> {
         .layer(DefaultBodyLimit::max(48 * 1024))
 }
 
-#[derive(Deserialize)]
-struct Verification {
-    notice: Uuid,
-    step: Option<String>,
-    answer: Option<String>,
-}
-async fn collector(State(s): State<Accounts>, h: HeaderMap, Json(v): Json<Verification>) -> Reply {
-    let owner = account(&s.db, &h).await?;
-    let response = match (v.step.as_deref(), v.answer.as_deref()) {
-        (Some(step), Some(answer)) => Some((step, answer)),
-        (None, None) => None,
-        _ => return Err(INVALID),
-    };
-    youpu_school::collector::challenge(&s.db, owner, v.notice, response)
-        .await
-        .map(Json)
-        .map_err(|e| {
-            if e == "permission_changed" {
-                StatusCode::CONFLICT
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
-        })
+// 历史通知只报告已关闭，服务不再接收公共采集的校方验证码。
+async fn collector(State(s): State<Accounts>, h: HeaderMap) -> Reply {
+    account(&s.db, &h).await?;
+    Ok(Json(json!({"state":"closed"})))
 }
 
 async fn inbox(State(s): State<Accounts>, h: HeaderMap) -> Reply {
@@ -68,7 +49,7 @@ async fn inbox(State(s): State<Accounts>, h: HeaderMap) -> Reply {
     .map_err(db_error)?;
     let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',notice,'created',floor(extract(epoch FROM created)*1000)::bigint,
     'title',CASE WHEN deleted THEN '' ELSE title END,'body',CASE WHEN deleted THEN '' ELSE body END,
-    'collector',EXISTS(SELECT FROM management.collector_challenge c WHERE c.notice=v.notice AND c.expires>now()),
+    'collector',false,
     'read',opened IS NOT NULL,'delivered',delivered IS NOT NULL,'deleted',deleted,'favorite',favorite)
     FROM management.notice_visible v WHERE account=$1 ORDER BY created DESC, notice DESC")
     .bind(owner).fetch_all(&mut *tx).await.map_err(db_error)?;

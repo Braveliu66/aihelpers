@@ -1,5 +1,6 @@
 package cn.youpu.campus
 
+import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -9,12 +10,24 @@ import org.junit.rules.TemporaryFolder
 class ContentCacheTest {
     @get:Rule val temp = TemporaryFolder()
 
-    @Test fun campusRequiresBindingEvenOnLegacyServers() {
-        requireCampusBinding(JSONObject().put("bound", true).put("verified", false))
-        for (status in listOf(JSONObject(), JSONObject().put("bound", false).put("authorized", true))) {
-            val error = assertThrows(ApiError::class.java) { requireCampusBinding(status) }
-            assertEquals(403, error.status)
+    @Test fun oneFlightPerVersionAndCallerCancellationIsLocal() = runBlocking {
+        val flights = InFlightReads()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            flights.get("a:v1") { started.complete(Unit); gate.await(); ContentPage("v1", "{}") }
         }
+        started.await()
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            flights.get("a:v1") { error("duplicate") }
+        }
+        first.cancelAndJoin()
+        assertEquals("v2", flights.get("a:v2") { ContentPage("v2","{}") }.tag)
+        gate.complete(Unit)
+        assertEquals("v1", second.await().tag)
+        assertEquals("v3", flights.get("a:v1") { ContentPage("v3","{}") }.tag)
+        assertEquals("teams", contentModule("teams?view=home"))
+        assertTrue(memoryOnly("teams?view=home"))
     }
 
     @Test fun previewNeedsVisitAndOnlineCheckInTheSameSession() {
@@ -28,6 +41,7 @@ class ContentCacheTest {
         assertEquals("{}",cache.visit("a",path,page,11))
         assertNull(cache.visit("b",path,page,11))
         assertNull(cache.visit("a",path,page.copy(),11)) // disk reload
+        assertNull(cache.visit("a",path,page,16 * 3_600_000L)) // 北京零点
         assertNull(cache.visit("a",path,page,expiresAt(path,10)))
         cache.reset()
         assertNull(cache.visit("a",path,page,11))
@@ -128,12 +142,51 @@ class ContentCacheTest {
         assertTrue(personal.exists())
     }
 
-    @Test fun absoluteExpiryAndMonthEnd() {
+    @Test fun visitOnDaySixRenewsButBackgroundChecksDoNot() {
+        val path = "campus/articles/abc"
+        val day = 86400000L
+        val created = ContentPage("v", "{}", 0)
+        val renewed = created.use(path, 6 * day, true)
+        assertTrue(renewed.valid(path, 8 * day))
+        assertFalse(renewed.valid(path, 13 * day))
+        assertFalse(created.use(path, 6 * day, false).valid(path, 8 * day))
+        assertFalse(created.use(path, 8 * day, true).valid(path, 8 * day))
+        val session = SessionPages()
+        val initial = session.version("shares")
+        session.changed("campus")
+        assertEquals(initial, session.version("shares"))
+        assertNotEquals(initial, session.version("campus"))
+        session.reset()
+        assertNotEquals(initial, session.version("shares"))
+    }
+
+    @Test fun tenReadersMakeOneRequest() = runBlocking {
+        val flights = InFlightReads()
+        val gate = CompletableDeferred<Unit>()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val readers = List(10) {
+            async(start = CoroutineStart.UNDISPATCHED) {
+                val page = flights.get("shared") {
+                    calls.incrementAndGet()
+                    gate.await()
+                    ContentPage("v1", "{}")
+                }
+                JSONObject(page.body)
+            }
+        }
+        gate.complete(Unit)
+        val results = readers.awaitAll()
+        assertEquals(1,calls.get())
+        results.first().put("local", true)
+        assertFalse(results.last().has("local"))
+    }
+
+    @Test fun idleExpiryAndBusinessDeadlines() {
         val start = java.time.Instant.parse("2028-01-31T02:00:00Z").toEpochMilli()
         val page = ContentPage("\"v1\"", "{}", start)
         for ((route, days) in mapOf("campus/articles?limit=5" to 7, "shares/1" to 7,
             "experiences" to 7, "market/photo/1" to 7, "friendship/history" to 7,
-            "campus/articles/abc" to 3, "school/rooms" to 1, "campus/job-options" to 29)) {
+            "campus/articles/abc" to 7, "school/rooms" to 1, "campus/job-options" to 7)) {
             val end = start + days * 86400000L
             assertTrue(page.valid(route, end - 1))
             assertFalse(ContentPage.decode(page.encode()).valid(route, end))

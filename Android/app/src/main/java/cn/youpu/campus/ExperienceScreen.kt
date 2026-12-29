@@ -123,7 +123,7 @@ internal fun ExperienceScreen(app: Application, owner: String, live: LiveUpdates
                 TextButton({ b.show("local") }) { Text("查看本机转帖记录") }
             }
             mine == "menu" -> MarketPanel(Modifier.verticalScroll(rememberScrollState())) {
-                AuthorName(b.me.optString("alias"), Modifier.fillMaxWidth(), large = true)
+                PublishedBy(publicAuthor(b.me.optJSONObject("byline"),b.me.optString("alias")), Modifier.fillMaxWidth(), large = true)
                 for (key in listOf("posts","answers","favorites","local","inbox")) {
                     TextButton({ b.show(key) },Modifier.fillMaxWidth()) { Text(names.getValue(key)) }
                 }
@@ -226,17 +226,7 @@ private fun Picks(options:Map<String,String>,selected:Set<String>,onSelect:(Stri
 
 @Composable
 private fun PostAuthor(post: JSONObject, modifier: Modifier, large: Boolean = false) {
-    val name = post.getString("author")
-    if (post.optString("orgId").isBlank()) {
-        AuthorName(name, modifier, large)
-        return
-    }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OrganizationAvatar(post.optString("orgAvatar"), name, if (large) 36 else 26)
-        Text(name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontWeight = FontWeight.SemiBold)
-        Text("认证组织", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-    }
+    PublishedBy(publicAuthor(post.optJSONObject("byline"),post.getString("author")), modifier, large)
 }
 
 @Composable
@@ -294,13 +284,12 @@ private fun WriteExperience(b:ExperienceBoard,d:ExperienceDraft) {
         }
     }
     MarketPanel(Modifier.verticalScroll(rememberScrollState())) {
-        if (d.kind == "story") {
-            val orgs = b.me.rows("orgs").associate { it.getString("id") to it.getString("name") }
-            if (d.base == null && orgs.isNotEmpty()) {
-                PublisherChoice(orgs, d.orgId) { d.orgId = it }
-            } else if (d.orgId.isNotBlank()) Text("组织身份 · " + d.base?.optString("author").orEmpty())
-            if (d.orgId.isNotEmpty()) AgentCaption("使用组织名称和头像，直接发布。")
-        }
+        val orgs = b.me.rows("orgs").associate { it.getString("id") to it.getString("name") }
+        val initial = d.base ?: d.source
+        if (initial == null && orgs.isNotEmpty()) {
+            PublisherChoice(orgs, d.orgId) { d.orgId = it }
+        } else if (initial != null) PostAuthor(initial,Modifier.fillMaxWidth())
+        if (d.orgId.isNotEmpty()) AgentCaption("使用组织名称和头像，直接发布。")
         if(d.source!=null) Text("经验发布后服务器删除原求助和讨论，完整记录仅保留在本机。请用自己的话补充解决办法。")
         d.base?.optString("reason")?.takeIf{it.isNotBlank()}?.let { Text("退回原因 · $it") }
         OutlinedTextField(d.title,{d.title=it.take(120)},Modifier.fillMaxWidth(),label={Text("标题")},singleLine=true)
@@ -375,7 +364,8 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
                         if(!mine) TextButton({ask("report")}){Text("举报")}
                     }
                     if(mine) {
-                        if(conversion==null&&(public||p.optString("state")=="returned")) TextButton({
+                        if(conversion==null && !publicAuthor(p.optJSONObject("byline"),"").revoked &&
+                            (public||p.optString("state")=="returned")) TextButton({
                             val linked=b.me.rows("archives").find{ it.getString("story")==id && !it.getBoolean("finished") }
                             if(linked==null) b.draft=ExperienceDraft(p.getString("kind"),p)
                             else b.run{b.draft=ExperienceDraft("story",p,b.store.detail(linked.getString("source")))}
@@ -396,7 +386,8 @@ private fun ColumnScope.ExperienceDetail(b:ExperienceBoard,p:JSONObject) {
         val byId = replies.associateBy { it.getString("id") }
         DiscussionSheet(replies.map {
             DiscussionRow(it.getString("id"),if (it.isNull("parent")) null else it.getString("parent"),
-                it.getString("author"),it.getString("body"),it.time(),it.getString("id") == accepted)
+                it.getString("author"),it.getString("body"),it.time(),it.getString("id") == accepted,
+                publicAuthor(it.optJSONObject("byline"),it.getString("author")))
         },b.busy,5000,{ discussion = false },help,local || b.previewing,actions = { rid ->
             val r = byId.getValue(rid)
             if (help && r.isNull("parent")) {

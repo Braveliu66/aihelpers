@@ -39,16 +39,25 @@ pub(super) async fn status(State(s): State<Market>, h: HeaderMap) -> Reply {
     let id = account(&s.db, &h).await?;
     let round = current(&s.db).await?;
     let mut v:Value=sqlx::query_scalar("SELECT jsonb_build_object(
+    'authenticated',EXISTS(SELECT FROM academic.verification_subject WHERE account=$1),
     'eligible',i.account IS NOT NULL AND NOT coalesce(p.suspended,false),
     'paused',coalesce(p.paused,false),'gender',i.gender,'grade',i.grade,'college',i.college,
     'serverTime',floor(extract(epoch FROM now())*1000)::bigint,'roundId',r.id::text,
     'cutoffAt',(extract(epoch FROM r.cutoff)*1000)::bigint,'revealAt',(extract(epoch FROM r.reveal_at)*1000)::bigint,
-    'registered',EXISTS(SELECT FROM friendship.registration WHERE round_id=r.id AND account=$1),
+    'registered',g.account IS NOT NULL,'registration',CASE WHEN i.account IS NOT NULL AND NOT coalesce(p.suspended,false) THEN g.data->'request' END,
+    'resultRoundId',last.id::text,'resultState',CASE WHEN last.id IS NULL THEN 'none'
+        WHEN last.state<>'revealed' OR last.reveal_at>now() THEN 'computing' END,
     'unread',CASE WHEN EXISTS(SELECT FROM friendship.delivery d WHERE d.recipient=$1
         AND NOT d.seen AND d.status IN ('waiting','purge','done')) THEN NULL ELSE 0 END)
     FROM friendship.round r LEFT JOIN LATERAL (SELECT account,gender,grade,college
-        FROM academic.friendship_identity WHERE account=$1 LIMIT 1) i ON true
-    LEFT JOIN friendship.profile p ON p.account=$1 WHERE r.id=$2::text::date")
+        FROM friendship.identity WHERE account=$1 LIMIT 1) i ON true
+    LEFT JOIN friendship.registration g ON g.account=$1 AND g.round_id=r.id
+    LEFT JOIN friendship.profile p ON p.account=$1
+    LEFT JOIN LATERAL (SELECT past.id,past.state,past.reveal_at FROM friendship.round past
+        JOIN friendship.registration prior ON prior.round_id=past.id
+        WHERE prior.account=$1 AND past.cutoff<=now() ORDER BY past.id DESC LIMIT 1) last
+        ON i.account IS NOT NULL AND NOT coalesce(p.suspended,false)
+    WHERE r.id=$2::text::date")
     .bind(id).bind(round).fetch_one(&s.db).await.map_err(db_error)?;
     // Avoid planning the active-thread view on every idle poll. When there is
     // pending mail the same authorization predicate must still filter the count.
@@ -64,20 +73,19 @@ pub(super) async fn status(State(s): State<Market>, h: HeaderMap) -> Reply {
         .map_err(db_error)?;
         v["unread"] = json!(count);
     }
-    let last = if v["eligible"] == true {
-        sqlx::query_scalar::<_, Value>(&format!("{HISTORY} LIMIT 1"))
+    // 尚未揭晓时不需要查询候选、关系和会话。匹配计算中可独立返回本轮状态。
+    if v["resultState"].is_null() {
+        let last = sqlx::query_scalar::<_, Value>(&format!("{HISTORY} LIMIT 1"))
             .bind(id)
             .fetch_optional(&s.db)
             .await
-            .map_err(db_error)?
-    } else {
-        None
-    };
-    v["resultState"] = last
-        .as_ref()
-        .map(|a| a["state"].clone())
-        .unwrap_or(json!("none"));
-    v["resultRoundId"] = last.map(|a| a["roundId"].clone()).unwrap_or(Value::Null);
+            .map_err(db_error)?;
+        v["resultState"] = last
+            .as_ref()
+            .map(|a| a["state"].clone())
+            .unwrap_or(json!("none"));
+        v["resultRoundId"] = last.map(|a| a["roundId"].clone()).unwrap_or(Value::Null);
+    }
     v["provider"] = json!(portrait::provider());
     Ok(Json(v))
 }
@@ -163,7 +171,7 @@ pub(super) async fn register(
     let config = open_round(&mut tx, &r).await?;
     let row:Value=sqlx::query_scalar("SELECT jsonb_build_object('rev',p.revision,'draft',p.draft,
       'portrait',coalesce(o.data,'{}'),'portraitRev',coalesce(o.revision,0),'answers',coalesce(a.answers,'{}'),
-      'activities',coalesce(f.activities,'[]'),'card',jsonb_build_object('nickname',p.nickname,'intro',p.intro),
+      'activities',coalesce(f.activities,'[]'),'card',jsonb_build_object('intro',p.intro),
       'notes',(SELECT content FROM friendship.review WHERE account=$1 AND state='approved' AND kind='notes' LIMIT 1))
       FROM friendship.profile p JOIN friendship.people i USING(account)
       LEFT JOIN friendship.answer a ON a.account=p.account AND a.version=$2
@@ -180,7 +188,7 @@ pub(super) async fn register(
             .as_array()
             .ok_or(INVALID)?
             .iter()
-            .filter(|x| requested.contains(&x["id"]))
+            .filter(|x| x["confirmed"] == true && requested.contains(&x["id"]))
             .cloned()
         {
             item.as_object_mut().ok_or(INVALID)?.remove("note");
@@ -191,12 +199,20 @@ pub(super) async fn register(
         }
     }
     let draft = &row["draft"];
-    if mode != "partner"
-        && row["answers"] == json!({})
-        && !draft["interests"].as_array().is_some_and(|i| !i.is_empty())
-        && !portrait::has_traits(&row["portrait"], true)
-    {
-        return Err(INVALID);
+    if mode != "partner" {
+        let answered: Vec<_> = config["items"]
+            .as_array()
+            .ok_or(CONFLICT)?
+            .iter()
+            .filter(|q| row["answers"][q["id"].as_str().unwrap_or_default()].is_number())
+            .collect();
+        if answered.len() < 4
+            || !answered
+                .iter()
+                .any(|q| q["dimension"] != answered[0]["dimension"])
+        {
+            return Err(INVALID);
+        }
     }
     let mut card = row["card"].clone();
     if draft["showInterests"] == true {
@@ -253,7 +269,7 @@ pub(super) async fn candidates(
 async fn cards(db: &PgPool, id: i64, r: &str) -> Api<Vec<Value>> {
     date(r)?;
     let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('matchId',m.id,'result',m.result,'first',m.a=$1,
-      'card',g.card||jsonb_build_object('avatar',p.avatar),'publicId',p.public_id,'gender',p.gender,
+      'card',(g.card-'avatar')||jsonb_build_object('avatarVersion',p.avatar_version,'nickname',p.nickname),'publicId',p.public_id,'gender',p.gender,
       'college',CASE WHEN current_card.draft->'showCollege'='true'::jsonb THEN p.college END,
       'grade',CASE WHEN current_card.draft->'showGrade'='true'::jsonb THEN p.grade END,
       'decision',mm.decision,'weeklyQuestion',r.config->'weeklyQuestion',
@@ -277,7 +293,11 @@ async fn cards(db: &PgPool, id: i64, r: &str) -> Api<Vec<Value>> {
         let scores = &c["scores"];
         let a = scores["friendship"].as_u64().unwrap_or(0);
         let b = scores["partner"].as_u64().unwrap_or(0);
-        std::cmp::Reverse((a.min(b), a.max(b)))
+        std::cmp::Reverse((
+            c["relaxed"] != true,
+            if a == 0 || b == 0 { a.max(b) } else { a.min(b) },
+            a.max(b),
+        ))
     });
     Ok(cards)
 }
@@ -286,7 +306,7 @@ fn public_card(row: Value) -> Value {
     let mut card = row["card"].clone();
     card["publicId"] = row["publicId"].clone();
     card["gender"] = row["gender"].clone();
-    card["verifiedStudent"] = json!(true);
+    card["authenticated"] = json!(true);
     if card["showGrade"] == true {
         card["grade"] = row["grade"].clone();
     }
@@ -302,7 +322,7 @@ fn public_card(row: Value) -> Value {
     }
     let first = row["first"] == true;
     let m = &row["result"];
-    json!({"matchId":row["matchId"],"resultMode":m["resultMode"],"scores":m["scores"],"reasons":m["reasons"],
+    json!({"matchId":row["matchId"],"resultMode":m["resultMode"],"scores":m["scores"],"relaxed":m["relaxed"]==true,"reasons":m["reasons"],
        "peer":card,"commonActivities":m["commonActivities"],"weeklyQuestion":row["weeklyQuestion"],
        "decision":row["decision"],"decisionUntil":row["decisionUntil"],"state":row["state"],
        "sourceCategories":m[if first{"sourceB"}else{"sourceA"}],"mySourceCategories":m[if first{"sourceA"}else{"sourceB"}]})
@@ -372,30 +392,21 @@ pub(super) async fn decide(
     ok()
 }
 
-// 当轮独占的锁只占一个连接。候选计算移出异步运行时，重启后可接手未提交的批次。
+// 事务内短租约避免多实例重复领取。计算不持有数据库连接，重启后可接手超时的批次。
 pub(super) async fn tick(db: &PgPool) -> Api<()> {
-    let mut tx = db.begin().await.map_err(db_error)?;
-    let batch:Option<(String,Value,i64)>=sqlx::query_as("SELECT id::text,config,(extract(epoch FROM reveal_at)*1000)::bigint
-        FROM friendship.round WHERE state='open' AND cutoff<=now() ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED")
-        .fetch_optional(&mut *tx).await.map_err(db_error)?;
-    if let Some((r, config, reveal)) = batch {
-        let start = std::time::Instant::now();
-        let outcome = compute(&mut tx, &r, config, reveal).await;
-        if let Err(error) = outcome {
-            tx.rollback().await.map_err(db_error)?;
-            sqlx::query("UPDATE friendship.round SET failures=failures+1 WHERE id=$1::text::date AND state='open'")
-              .bind(&r).execute(db).await.map_err(db_error)?;
-            return Err(error);
-        }
-        sqlx::query(
-            "UPDATE friendship.round SET state='ready',duration_ms=$2 WHERE id=$1::text::date",
-        )
-        .bind(r)
-        .bind(start.elapsed().as_millis() as i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
+    let batch:Option<(String,Value,i64,Uuid)>=sqlx::query_as("UPDATE friendship.round SET claim=gen_random_uuid(),claim_until=now()+interval '10 minutes'
+        WHERE id=(SELECT id FROM friendship.round WHERE state='open' AND cutoff<=now()
+        AND (claim_until IS NULL OR claim_until<=now()) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING id::text,config,(extract(epoch FROM reveal_at)*1000)::bigint,claim")
+        .fetch_optional(db).await.map_err(db_error)?;
+    if let Some((r, config, reveal, claim)) = batch
+        && let Err(error) = compute(db, &r, config, reveal, claim).await
+    {
+        sqlx::query("UPDATE friendship.round SET failures=failures+1,claim=NULL,claim_until=NULL WHERE id=$1::text::date AND claim=$2")
+            .bind(r).bind(claim).execute(db).await.map_err(db_error)?;
+        return Err(error);
     }
+    let mut tx = db.begin().await.map_err(db_error)?;
     // 截止至揭晓之间若发生学籍更新，不能将旧偏好下的结果交给任一方。
     sqlx::query("WITH due AS (
         UPDATE friendship.round SET state='revealed' WHERE state='ready' AND reveal_at<=now() RETURNING id,reveal_at),
@@ -407,7 +418,8 @@ pub(super) async fn tick(db: &PgPool) -> Api<()> {
         LEFT JOIN candidates a ON a.round_id=m.round_id AND a.account=m.a
         LEFT JOIN candidates b ON b.round_id=m.round_id AND b.account=m.b
         WHERE NOT m.void AND (a.gender IS NULL OR b.gender IS NULL
-          OR a.target NOT IN ('any',b.gender) OR b.target NOT IN ('any',a.gender)))
+          OR a.target NOT IN ('any',b.gender) OR b.target NOT IN ('any',a.gender)
+          OR EXISTS(SELECT FROM friendship.block WHERE (account=m.a AND peer=m.b) OR (account=m.b AND peer=m.a))))
       , cancelled AS (UPDATE friendship.match m SET void=true FROM invalid WHERE m.id=invalid.id RETURNING m.id)
     INSERT INTO friendship.event(account,kind,ref)
     SELECT g.account,'match',NULL
@@ -425,16 +437,25 @@ pub(super) async fn tick(db: &PgPool) -> Api<()> {
         .execute(&mut *tx).await.map_err(db_error)?;
     tx.commit().await.map_err(db_error)
 }
-async fn compute(tx: &mut Tx<'_>, r: &str, config: Value, reveal: i64) -> Api<()> {
+async fn compute(db: &PgPool, r: &str, config: Value, reveal: i64, claim: Uuid) -> Api<()> {
+    let start = std::time::Instant::now();
+    let mut tx = db.begin().await.map_err(db_error)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
     let rows: Vec<(i64, String, Value, i64)> = sqlx::query_as(
         "SELECT p.account,p.gender,g.data,g.revision FROM friendship.registration g
       JOIN friendship.people p USING(account) WHERE g.round_id=$1::text::date ORDER BY p.account",
     )
     .bind(r)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db_error)?;
-    let versions: Vec<_> = rows.iter().map(|row| (row.0, row.3)).collect();
+    let versions: Vec<_> = rows
+        .iter()
+        .map(|row| (row.0, row.1.clone(), row.3))
+        .collect();
     let users: Vec<_> = rows
         .into_iter()
         .map(|(account, gender, data, _)| Candidate {
@@ -446,36 +467,37 @@ async fn compute(tx: &mut Tx<'_>, r: &str, config: Value, reveal: i64) -> Api<()
     let exclude:Vec<(i64,i64)>=sqlx::query_as("SELECT least(account,peer),greatest(account,peer) FROM friendship.block
       UNION SELECT a,b FROM friendship.relationship WHERE active
       UNION SELECT a,b FROM friendship.match WHERE round_id>=$1::text::date-7*$2::int AND round_id<$1::text::date")
-      .bind(r).bind(config["skipWeeks"].as_i64().unwrap_or(12) as i32).fetch_all(&mut **tx).await.map_err(db_error)?;
-    let pairs = tokio::task::spawn_blocking(move || {
+      .bind(r).bind(config["skipWeeks"].as_i64().unwrap_or(12) as i32).fetch_all(&mut *tx).await.map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    let frozen = config.clone();
+    let records = tokio::task::spawn_blocking(move || {
         matching::allocate(&users, &exclude.into_iter().collect(), &config, reveal)
+            .into_iter()
+            .map(|(a, b, result)| json!({"a":a,"b":b,"result":result}))
+            .collect::<Vec<_>>()
     })
     .await
     .map_err(|_| CONFLICT)?;
-    let mut records = Vec::with_capacity(pairs.len());
-    for (a, b, mut result) in pairs {
-        if a > b {
-            let a = result["sourceA"].take();
-            result["sourceA"] = result["sourceB"].take();
-            result["sourceB"] = a;
-        }
-        records.push(json!({"a":a.min(b),"b":a.max(b),"result":result}));
-    }
+    let mut tx = db.begin().await.map_err(db_error)?;
+    sqlx::query("SELECT id FROM friendship.round WHERE id=$1::text::date AND claim=$2 AND state='open'
+        AND cutoff<=now() AND config=$3 AND (extract(epoch FROM reveal_at)*1000)::bigint=$4 FOR UPDATE")
+        .bind(r).bind(claim).bind(frozen).bind(reveal).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(CONFLICT)?;
     // 计算期间用户仍可退出或拉黑。提交前重新校验，按账号顺序加锁。
-    let locked: Vec<(i64,i64)> = sqlx::query_as(
-        "SELECT p.account,g.revision FROM friendship.profile p JOIN friendship.registration g USING(account)
+    let locked: Vec<(i64,String,i64)> = sqlx::query_as(
+        "SELECT p.account,i.gender,g.revision FROM friendship.profile p JOIN friendship.registration g USING(account)
       JOIN friendship.people i USING(account)
       WHERE g.round_id=$1::text::date ORDER BY p.account FOR UPDATE OF p,g",
     )
     .bind(r)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db_error)?;
     // 授权或资格在计算期间变化时回滚本轮，下一次 tick 使用新快照重算。
     if locked != versions {
         return Err(CONFLICT);
     }
-    sqlx::query("WITH eligible AS MATERIALIZED (SELECT account,gender FROM friendship.people),
+    for batch in records.chunks(1000) {
+        sqlx::query("WITH eligible AS NOT MATERIALIZED (SELECT account,gender FROM friendship.people),
        pairs AS (SELECT * FROM jsonb_to_recordset($2) x(a bigint,b bigint,result jsonb)),
        inserted AS (INSERT INTO friendship.match(a,b,round_id,result,reveal_at,expires)
        SELECT x.a,x.b,r.id,x.result,r.reveal_at,r.reveal_at+make_interval(hours=>(r.config->>'decisionHours')::int)
@@ -488,6 +510,9 @@ async fn compute(tx: &mut Tx<'_>, r: &str, config: Value, reveal: i64) -> Api<()
        RETURNING id,a,b,round_id)
        INSERT INTO friendship.match_member(match_id,account,round_id)
        SELECT i.id,k.account,i.round_id FROM inserted i CROSS JOIN LATERAL (VALUES (i.a),(i.b)) k(account)")
-       .bind(r).bind(Value::Array(records)).execute(&mut **tx).await.map_err(db_error)?;
-    Ok(())
+       .bind(r).bind(sqlx::types::Json(batch)).execute(&mut *tx).await.map_err(db_error)?;
+    }
+    sqlx::query("UPDATE friendship.round SET state='ready',duration_ms=$2,claim=NULL,claim_until=NULL WHERE id=$1::text::date")
+        .bind(r).bind(start.elapsed().as_millis() as i64).execute(&mut *tx).await.map_err(db_error)?;
+    tx.commit().await.map_err(db_error)
 }

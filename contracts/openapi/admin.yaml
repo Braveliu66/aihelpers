@@ -1,13 +1,164 @@
 openapi: 3.0.3
 info:
-  title: 有谱本机管理服务
-  version: 1.4.0
-  description: 独立会话。写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。禁止缓存。
+  title: 有谱本机管理和手机审核服务
+  version: 1.5.0
+  description: 本机管理采用独立管理会话，写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。仅在 HTTPS 入口显式开启 YOUPU_MOBILE_MODERATION=1 时提供独立手机审核接口，学生令牌和管理会话均无效。所有响应禁止缓存。
 servers:
   - url: https://127.0.0.1:18766
 security:
   - admin: []
 paths:
+  /api/v1/admin/auth/review-device:
+    post:
+      summary: 在本机签发审核配对码
+      description: 要求同源管理会话，复核当前密码和未使用过的动态码。返回一次性 32 位十六进制配对码，5 分钟内有效。修改密码或重新绑定验证器会撤销全部手机授权。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, password, code]
+              properties:
+                label: {type: string, minLength: 1, maxLength: 40}
+                password: {type: string, format: password}
+                code: {type: string, pattern: '^[0-9]{6}$'}
+      responses:
+        '200':
+          description: 一次性配对码，仅本次返回
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, code]
+                properties:
+                  id: {type: string, format: uuid}
+                  code: {type: string, pattern: '^[0-9a-f]{32}$'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/review-devices:
+    get:
+      summary: 本机查看当前管理员的有效手机及未过期配对码状态
+      responses:
+        '200': {description: items 包含 id、label、created、paired。paired 为空时等待配对。无凭据字段。}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/review-devices/revoke:
+    post:
+      summary: 从本机撤销审核手机或配对码
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, reason]
+              properties:
+                id: {type: string, format: uuid}
+                reason: {type: string, minLength: 1, maxLength: 150}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/moderation/pair:
+    servers: [{url: 'https://appa.braveniu.top'}]
+    post:
+      summary: 手机一次性换取独立审核令牌
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              additionalProperties: false
+              properties:
+                code: {type: string, pattern: '^[0-9a-f]{32}$'}
+      responses:
+        '200':
+          description: 手机使用 Android Keystore 保护令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: {type: string, pattern: '^[0-9a-f]{64}$'}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/queue:
+    servers: [{url: 'https://appa.braveniu.top'}]
+    get:
+      summary: 后台检查所有待审版本，不含稿件和图片
+      security: [{reviewDevice: []}]
+      responses:
+        '200':
+          description: 待审编号、版本和分类计数
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReviewUpdate'}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/stream:
+    servers: [{url: 'https://appa.braveniu.top'}]
+    get:
+      summary: 前台首次读取待审队列及实时增量
+      description: 首个 data 事件为完整 ReviewUpdate，重连重新对照记录编号和版本，后续事件只含增删和计数。撤销后断开。
+      security: [{reviewDevice: []}]
+      responses:
+        '200':
+          description: SSE 流
+          content:
+            text/event-stream:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/detail:
+    servers: [{url: 'https://appa.braveniu.top'}]
+    post:
+      summary: 按待审版本读取正文与该版 JPEG 图片
+      security: [{reviewDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReviewKey'}
+      responses:
+        '200':
+          description: 只在详情页内存使用
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: {type: object}
+                  photos: {type: array, items: {type: string, description: Base64 或 JPEG 数据 URI}}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/decision:
+    servers: [{url: 'https://appa.braveniu.top'}]
+    post:
+      summary: 审核一个待审版本并在同一事务记录审计
+      description: 退回时 reason 必填。重复或失效版本返回 409。提交中断时先查处理结果，禁止自动重放。
+      security: [{reviewDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/ReviewKey'}
+                - type: object
+                  required: [action, reason]
+                  properties:
+                    action: {type: string, enum: [approve, return]}
+                    reason: {type: string, maxLength: 150}
+      responses:
+        '200': {description: 返回已执行的 action}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/results:
+    servers: [{url: 'https://appa.braveniu.top'}]
+    get:
+      summary: 查看本机最近 50 次成功审批的处理结果
+      security: [{reviewDevice: []}]
+      responses:
+        '200': {description: items 逐条返回 kind、id、version、action、reason 及 Unix 秒数 at。不含投稿。}
+        default: {$ref: '#/components/responses/MobileError'}
   /api/v1/admin/events:
     get:
       summary: 按版本查看活动、举报或组织授权，详情才加载图片
@@ -53,7 +204,7 @@ paths:
     get:
       summary: 汇总经验审核和举报、交友审核和举报申诉、采集异常、公共账号及近 24 小时任务异常数量
       responses:
-        '200': {description: posts、reports、reviews、appeals、sources、collectors、jobs、events（活动待审）、eventReports（活动反馈）数量，不含个人数据}
+        '200': {description: posts、reports、reviews、appeals、sources、rooms（今日空教室异常）、jobs、events（活动待审）、eventReports（活动反馈）数量，不含个人数据}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/notices:
     get:
@@ -98,14 +249,15 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/collectors:
     get:
-      summary: 查看公共数据采集账号及运行状态，不返回校方账号或会话
+      summary: 查看当日空教室进度与已停用的历史配置，不返回任何用户身份或凭据
       responses:
         '200':
-          description: 已配置的公共数据采集账号
+          description: 按北京时间计算，快照时间独立于当天任务
           content:
             application/json:
               schema:
                 type: object
+                required: [items, rooms]
                 properties:
                   items:
                     type: array
@@ -114,53 +266,29 @@ paths:
                       properties:
                         id: {type: integer, format: int64}
                         alias: {type: string}
-                        school: {type: string, enum: [hitwh]}
-                        campus: {type: string, enum: [威海]}
-                        section: {type: string, enum: [rooms]}
-                        state: {type: string, enum: [new, verifying, ready, enabled, removing]}
-                        checked_at: {type: string, format: date-time, nullable: true}
-                        last_error: {type: string, nullable: true}
-                        running: {type: boolean}
-                        sections:
-                          type: array
-                          description: 专用浏览器负责的范围，实际访问仍需逐栏许可
-                          items: {type: string, enum: [rooms, notice, lecture, abroad, disclosure, job, internship, startup, fair]}
-                        automatic: {type: boolean, description: 已授权自动续登}
-                        waiting: {type: boolean, description: 等待指定有谱账号完成验证}
-        '401': {description: 需要管理端会话}
-  /api/v1/admin/collectors/{action}:
+                        state: {type: string, enum: [inactive, removing]}
+                  rooms:
+                    type: object
+                    properties:
+                      state: {type: string, enum: [waiting, outside_term, running, done, failed, interrupted]}
+                      checked_at: {type: string, format: date-time, nullable: true}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/collectors/remove:
     post:
-      summary: 添加、发起校方验证、启停或移除公共采集账号
-      parameters:
-        - {in: path, name: action, required: true, schema: {type: string, enum: [add, configure, verify, enable, disable, remove]}}
+      summary: 清除旧公共账号配置、校方会话和已保存的采集凭据，保留个人档案
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              description: 添加时提供别名、学校、校区和兼容标识 rooms。启用后该浏览器还负责八栏获准的公开来源。其他操作指定 id。configure 仅允许待核验或已停用账号，须提供 student、password、recipient 和 authorized=true，启动核验。旧账号仍允许独立窗口核验。
-              required: [reason]
-              oneOf:
-                - required: [alias, school, campus, section]
-                - required: [id]
+              required: [id, reason]
               properties:
                 id: {type: integer, format: int64}
-                student: {type: string, pattern: '^[0-9]{4,32}$', writeOnly: true}
-                password: {type: string, format: password, writeOnly: true, maxLength: 512}
-                recipient: {type: string, pattern: '^[1-9][0-9]*$', description: 指定管理员有谱账号编号}
-                authorized: {type: boolean, enum: [true]}
-                alias: {type: string, pattern: '^[a-zA-Z][a-zA-Z0-9_-]{0,39}$'}
-                school: {type: string, enum: [hitwh]}
-                campus: {type: string, enum: [威海]}
-                section: {type: string, enum: [rooms]}
                 reason: {type: string, minLength: 1}
       responses:
-        '200': {description: 已记录管理操作，核验、移除和采集结果通过账号列表查询}
-        '400': {description: 参数无效}
-        '401': {description: 需要管理端会话}
-        '403': {description: 请求来源无效}
-        '409': {description: 账号别名或状态冲突}
+        '200': {description: 已登记清理并写入审计}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/friendship:
     get:
       summary: 同频交友批次、用户、待审资料、举报及规则
@@ -413,6 +541,23 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Result'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/sources/enable:
+    post:
+      summary: 本机逐栏启停已核实的公开来源
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, enabled, reason]
+              properties:
+                channel: {type: string}
+                enabled: {type: boolean}
+                reason: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Result'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/sources/pause:
     post:
       summary: 暂停或恢复
@@ -503,7 +648,33 @@ paths:
 components:
   securitySchemes:
     admin: {type: apiKey, in: cookie, name: __Host-youpu-admin}
+    reviewDevice: {type: http, scheme: bearer}
+  schemas:
+    ReviewKey:
+      type: object
+      required: [kind, id, version]
+      properties:
+        kind: {type: string, enum: [event, story, help, team, friendship, profile]}
+        id: {type: string, format: uuid}
+        version: {type: string, description: 按原值回传的版本号或版本 UUID}
+    ReviewItem:
+      allOf:
+        - {$ref: '#/components/schemas/ReviewKey'}
+        - type: object
+          required: [created]
+          properties:
+            created: {type: integer, format: int64, description: 提交时间的 Unix 秒数}
+    ReviewUpdate:
+      type: object
+      required: [reset, counts, items]
+      properties:
+        reset: {type: boolean, description: true 时用 items 替换本机队列，false 时按编号版本合并增量}
+        counts: {type: object, additionalProperties: {type: integer, minimum: 0}, description: 未出现的类别视为零}
+        items: {type: array, items: {$ref: '#/components/schemas/ReviewItem'}}
+        removed: {type: array, items: {$ref: '#/components/schemas/ReviewItem'}}
   responses:
+    MobileError:
+      description: 拒绝无效输入 400 或 422，设备未授权或配对码无效 401，未开放 404，版本冲突 409，服务暂不可用 503。
     Result:
       description: 单项对象，列表返回 items 数组。监控缺失使用 null 或省略。
       content:

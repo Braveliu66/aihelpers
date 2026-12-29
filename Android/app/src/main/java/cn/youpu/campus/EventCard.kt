@@ -84,12 +84,18 @@ internal fun EventFeature(board: EventBoard,choice: EventChoice,pick: EventPick?
 @Composable
 internal fun EventAuthor(board: EventBoard,event: CampusEvent) {
     val c = MaterialTheme.colorScheme
+    if (event.byline != null && event.avatar.isBlank()) {
+        PublishedBy(event.byline,large = true)
+        return
+    }
     val name = event.nickname.ifBlank { if (event.source=="school") "校方公开信息" else "校园同学" }
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
         if (event.avatar.isNotBlank()) EventImage(board,event.avatar,"发布者头像",Modifier.size(31.dp).clip(CircleShape),avatar=true)
         else AccountAvatar(AccountAppearance(name),name,31)
         Text(name,Modifier.weight(1f,fill=false),fontSize=14.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-        if (event.verified) {
+        if (event.byline?.revoked == true) {
+            Text("发布时已认证",style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
+        } else if (event.verified) {
             Glyph(Art.mint_badge_check,"认证组织",c.primary,17)
             Text("认证组织",style=MaterialTheme.typography.bodySmall,color=c.primary)
         }

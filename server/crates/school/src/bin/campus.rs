@@ -11,12 +11,11 @@ async fn main() -> Result<(), &'static str> {
         .await
         .map_err(|_| "campus_db")?;
     // 每栏独立进程，正常采集不应反复重建服务视图和触发器。
-    let ready: bool = sqlx::query_scalar(
-        "SELECT to_regclass('management.owner') IS NOT NULL",
-    )
-    .fetch_one(&db)
-    .await
-    .map_err(|_| "campus_db")?;
+    let ready: bool =
+        sqlx::query_scalar("SELECT to_regprocedure('campus.feed_expiry(date)') IS NOT NULL")
+            .fetch_one(&db)
+            .await
+            .map_err(|_| "campus_db")?;
     if !ready {
         sync::init(&db).await?;
     }

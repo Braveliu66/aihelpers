@@ -3,8 +3,8 @@ use youpu_school::browser::Profile;
 #[tokio::test]
 #[ignore = "requires local Chromium"]
 async fn walkthrough_tabs_open_http_without_prompt() {
-    use std::io::{BufRead, BufReader, Write};
     use chromiumoxide::cdp::browser_protocol::browser::GetBrowserCommandLineParams;
+    use std::io::{BufRead, BufReader, Write};
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mobile = Profile::fresh(&root).launch_mobile(false).await.unwrap();
     let args = mobile
@@ -15,8 +15,10 @@ async fn walkthrough_tabs_open_http_without_prompt() {
         .result
         .arguments;
     assert!(!args.iter().any(|arg| {
-        arg.contains("HttpsUpgrades") || arg.starts_with("--proxy-")
-            || arg == "--no-proxy-server" || arg.starts_with("--ignore-certificate-errors")
+        arg.contains("HttpsUpgrades")
+            || arg.starts_with("--proxy-")
+            || arg == "--no-proxy-server"
+            || arg.starts_with("--ignore-certificate-errors")
     }));
     let session = Profile::fresh(&root).launch_walk(false).await.unwrap();
     for browser in [mobile.browser(), session.browser(), session.browser()] {
@@ -43,13 +45,10 @@ async fn walkthrough_tabs_open_http_without_prompt() {
                 break;
             }
         });
-        let page = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            browser.new_page(url),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let page = tokio::time::timeout(std::time::Duration::from_secs(10), browser.new_page(url))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(page.get_title().await.unwrap().as_deref(), Some("OK"));
         server.join().unwrap();
     }
@@ -154,13 +153,25 @@ async fn ordinary_profiles_are_isolated_and_wrong_password_resets_only_one() {
     assert!(!first.browser().is_incognito());
     assert!(first.browser().get_cookies().await.unwrap().is_empty());
     let blank = first.browser().new_page("about:blank").await.unwrap();
-    let size = blank
-        .evaluate("[innerWidth,innerHeight]")
-        .await
-        .unwrap()
-        .into_value::<[u32; 2]>()
-        .unwrap();
-    assert_eq!(size, [2520, 1680]);
+    // 首页和 VPN 新标签均应报告同一桌面屏幕，不能叠加驱动的触摸模拟。
+    let second = first.browser().new_page("about:blank").await.unwrap();
+    let mut height = 0;
+    for page in [&second, &blank] {
+        let [w, h, sw, sh, touch, coarse] = page
+            .evaluate("[innerWidth,innerHeight,screen.width,screen.height,navigator.maxTouchPoints,Number(matchMedia('(pointer:coarse)').matches)]")
+            .await
+            .unwrap()
+            .into_value::<[u32; 6]>()
+            .unwrap();
+        assert_eq!([sw, sh, coarse], [1680, 1120, 0]);
+        // Windows 触摸屏会报告真实硬件。采集容器无触摸设备。
+        if cfg!(target_os = "linux") {
+            assert_eq!(touch, 0);
+        }
+        assert!(w.abs_diff(sw) < 50 && (900..=sh).contains(&h), "{w}×{h}");
+        height = h;
+    }
+    second.close().await.unwrap();
     blank
         .set_content(
             r#"<a hidden target="_blank" href="https://webvpn.hitwh.edu.cn/">数据库VPN</a>
@@ -171,7 +182,7 @@ async fn ordinary_profiles_are_isolated_and_wrong_password_resets_only_one() {
         .unwrap();
     let vpn = youpu_school::entry::visible_vpn(&blank).await.unwrap();
     let center = vpn.clickable_point().await.unwrap();
-    assert!(center.y > 0. && center.y < 1680.);
+    assert!(center.y > 0. && center.y < f64::from(height));
     assert!(
         blank
             .evaluate("scrollY > 0")

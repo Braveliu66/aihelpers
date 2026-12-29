@@ -63,6 +63,7 @@ private fun TeamCard(t:JSONObject,button:String,enabled:Boolean,open:()->Unit){
                 color=c.onTertiaryContainer,fontSize=13.sp)
         }
         TeamHeading(t.str("title"))
+        t.optJSONObject("byline")?.let { PublishedBy(it) } ?: TeamSmall(t.str("captain"))
         Text(teamTime(t.optLong("start"))+" — "+teamTime(t.optLong("end")),fontSize=14.sp)
         TeamSmall(t.strings("fields").drop(if(kind=="拼车")2 else 1).joinToString(" · "))
         TeamSmall(teamTime(t.optLong("deadline"))+" 截止申请  ·  "+t.strings("colleges").joinToString("、").ifEmpty{"全校"})
@@ -81,7 +82,7 @@ internal fun TeamHall(h:TeamHub,scroll:LazyListState){
     val f=h.filter
     var refine by remember{mutableStateOf(false)}
     val types=listOf("全部")+teamTypes.keys
-    LaunchedEffect(f){scroll.scrollToItem(0)}
+    LaunchedEffect(f){if(scroll.firstVisibleItemIndex>0 && h.busy && h.list.isEmpty())scroll.scrollToItem(0)}
     Box(Modifier.fillMaxSize()){
         LazyColumn(Modifier.fillMaxSize(),state=scroll,verticalArrangement=Arrangement.spacedBy(12.dp),
             contentPadding=PaddingValues(bottom=94.dp)){
@@ -117,7 +118,7 @@ internal fun TeamHall(h:TeamHub,scroll:LazyListState){
             }
             if(h.more)item{OutlinedButton({h.load(append=true)},Modifier.fillMaxWidth(),enabled=!h.busy){Text("加载更多")}}
         }
-        if(h.setup.has("templates")) ExtendedFloatingActionButton({h.open("编辑")},Modifier.align(Alignment.BottomEnd).padding(16.dp),
+        ExtendedFloatingActionButton({h.open("编辑")},Modifier.align(Alignment.BottomEnd).padding(16.dp),
             containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary){
             Text("＋ 发起组队",fontWeight=FontWeight.Bold)
         }
@@ -129,23 +130,24 @@ internal fun MyTeams(h:TeamHub){
     var tab by remember{mutableStateOf("我发起的")}
     var history by remember{mutableStateOf(false)}
     val labels=mapOf("pending" to "待审批","waiting" to "候补","accepted" to "已通过","rejected" to "未通过","withdrawn" to "已撤回","expired" to "已截止")
+    Button({h.open("编辑")},Modifier.fillMaxWidth(),enabled=!h.sending){Text("＋ 发起组队")}
     TeamChoices(listOf("我发起的","我加入的","申请记录"),tab){tab=it}
     val list=h.mine.rows("items").filter{it.optBoolean("leader")==(tab=="我发起的")}
     val requests=h.mine.rows("requests")
     LazyColumn(Modifier.mintEnter(tab),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(bottom=24.dp)){
         if(tab=="申请记录"){
-            if(requests.isEmpty())item{TeamSmall("还没有入队申请")}
+            if(requests.isEmpty() && h.ready)item{TeamSmall("还没有入队申请")}
             items(requests){a->
                 TeamPanel {
                     TeamHeading(a.str("title"))
                     Text(listOfNotNull(labels[a.str("state")],a.str("reason").ifBlank{null}).joinToString(" · "))
-                    if(a.str("state") in listOf("waiting","pending")){
+                    if(h.ready && a.str("state") in listOf("waiting","pending")){
                         TextButton({h.send(teamAction("withdraw").put("id",a.str("room")).put("target",a.str("id")))}){Text("撤回申请")}
                     }
                 }
             }
         }else{
-            if(list.isEmpty())item{TeamSmall("这里还没有队伍")}
+            if(list.isEmpty() && h.ready)item{TeamSmall("这里还没有队伍，可直接发起组队。")}
             val (past,current)=list.partition {it.optLong("finish")<=nowTeam()}
             items(current){row->
                 val badge=when{
@@ -155,10 +157,10 @@ internal fun MyTeams(h:TeamHub){
                 }
                 val draft=row.optJSONObject("draft")
                 if(draft!=null)Text(if(row.optBoolean("pending"))"招募待审核" else "已退回 · "+row.str("noteAdmin"))
-                TeamCard(if(row.has("title"))row else row.optJSONObject("draft")?.let{d-> JSONObject(d.toString()).put("finish",row.optLong("finish")).put("count",row.optInt("count")).put("colleges",row.optJSONArray("colleges"))}?:row,badge,true){h.open("详情",row.str("id"))}
+                TeamCard(if(row.has("title"))row else row.optJSONObject("draft")?.let{d-> JSONObject(d.toString()).put("finish",row.optLong("finish")).put("count",row.optInt("count")).put("colleges",row.optJSONArray("colleges"))}?:row,badge,h.ready){h.open("详情",row.str("id"))}
             }
             if(past.isNotEmpty())item{TextButton({history=!history}){Text("历史队伍 · ${past.size}  "+if(history)"收起" else "展开")}}
-            if(history)items(past){row->TeamCard(row,"只读回顾",true){h.open("详情",row.str("id"))}}
+            if(history)items(past){row->TeamCard(row,"只读回顾",h.ready){h.open("详情",row.str("id"))}}
         }
     }
 }

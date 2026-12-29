@@ -84,7 +84,7 @@ async fn weekly() {
     assert!(empty, "use a fresh container for each scale");
     sqlx::query(
         "INSERT INTO app_account(username,school_subject) SELECT 'match-load-'||i,
-        sha256(convert_to('friendship:'||i,'UTF8')) FROM generate_series(1,$1) i",
+        sha256(convert_to('hitwh:match-load-'||i,'UTF8')) FROM generate_series(1,$1) i",
     )
     .bind(n)
     .execute(&db)
@@ -93,8 +93,9 @@ async fn weekly() {
     sqlx::raw_sql("
       INSERT INTO app_session(digest,account_id,school_login)
           SELECT sha256(convert_to(lpad(id::text,64,'0'),'UTF8')),id,true FROM app_account;
-      INSERT INTO academic.enrollment_verification(account,subject,gender,enrolled,checked_at,valid_until)
-          SELECT id,school_subject,CASE WHEN (id-1)%2=0 THEN 'male' ELSE 'female' END,true,now(),now()+interval '1 day' FROM app_account;
+      INSERT INTO school_identity(school,student,profile_id) SELECT 'hitwh',username,uuidv7() FROM app_account;
+      INSERT INTO academic.students(owner,scope,item,data)
+          SELECT id,'profile','profile',jsonb_build_object('性别',CASE WHEN (id-1)%2=0 THEN '男' ELSE '女' END) FROM school_identity;
       INSERT INTO friendship.profile(account) SELECT id FROM app_account;
       INSERT INTO friendship.round(id,cutoff,reveal_at,config)
           SELECT current_date-1,now()-interval '30 minutes',now(),config FROM friendship.settings;
@@ -106,7 +107,7 @@ async fn weekly() {
              'request',jsonb_build_object('confirmThree',true),
              'profile',jsonb_build_object('interests',jsonb_build_array('摄影'),'showInterests',true),
              'answers',(SELECT jsonb_object_agg('q'||k,(i*19/(k+2))%3) FROM generate_series(1,12) k),
-             'activities',jsonb_build_array(jsonb_build_object('id','badminton','slots',jsonb_build_array((i%7+1)||':afternoon'),
+             'activities',jsonb_build_array(jsonb_build_object('id','badminton','confirmed',true,'slots',jsonb_build_array((i%7+1)||':afternoon'),
                 'goal','健身','level',2,'desiredLevel',0,'frequency',2,'longTerm',true))),
              '{}'::jsonb,1
           FROM (SELECT id::int-1 i FROM app_account) input;
@@ -116,6 +117,19 @@ async fn weekly() {
     for client in 1..=4 {
         status(&router, client).await;
     }
+    let mut baseline = vec![];
+    for batch in 0..10 {
+        let mut idle = tokio::task::JoinSet::new();
+        for client in 1..=4 {
+            let api = router.clone();
+            idle.spawn(async move { status(&api, client + batch * 4).await });
+        }
+        while let Some(result) = idle.join_next().await {
+            baseline.push(result.unwrap());
+        }
+    }
+    baseline.sort_unstable();
+    let idle_p95 = baseline[(95 * baseline.len()).div_ceil(100) - 1];
     let mut tasks = tokio::task::JoinSet::new();
     let worker = db.clone();
     let start = Instant::now();
@@ -152,9 +166,17 @@ async fn weekly() {
         .fetch_one(&db).await.unwrap();
     assert_eq!(max_cards, 3);
     assert_eq!(notified, i64::from(n));
+    let (standard,relaxed,invalid):(i64,i64,i64)=sqlx::query_as("WITH classified AS (
+        SELECT mm.account,(m.result->>'relaxed')::boolean AS relaxed,
+        least((m.result#>>'{scores,friendship}')::int,(m.result#>>'{scores,partner}')::int) AS score
+        FROM friendship.match_member mm JOIN friendship.match m ON m.id=mm.match_id WHERE mm.round_id=current_date-1)
+        SELECT count(DISTINCT account) FILTER(WHERE NOT relaxed),count(DISTINCT account) FILTER(WHERE relaxed),
+        count(*) FILTER(WHERE score<50 OR (score<70) IS DISTINCT FROM relaxed) FROM classified")
+        .fetch_one(&db).await.unwrap();
+    assert_eq!(invalid, 0);
     let unmatched = i64::from(n) - unique;
     println!(
-        "LOAD friendship n={n} candidate_pairs={} unmatched={unmatched} unmatched_pct={:.2} tick_ms={} peak_kib={} status_samples={len} p50_us={} p95_us={} max_us={}",
+        "LOAD friendship n={n} candidate_pairs={} standard_people={standard} relaxed_people={relaxed} unmatched={unmatched} unmatched_pct={:.2} tick_ms={} peak_kib={} status_samples={len} idle_p95_us={idle_p95} p50_us={} p95_us={} max_us={}",
         paired / 2,
         unmatched as f64 * 100.0 / f64::from(n),
         elapsed.as_millis(),

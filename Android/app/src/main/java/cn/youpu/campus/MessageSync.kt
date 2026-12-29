@@ -283,7 +283,9 @@ internal fun ObserveMessages(model:CampusModel,journal:JournalSession,site:Strin
         WorkManager.getInstance(app).enqueueUniquePeriodicWork(workName(owner),ExistingPeriodicWorkPolicy.KEEP,request)
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val watched=remoteTopics+setOf("academic","campus")
-            if (live!=null && !live.connected) withTimeoutOrNull(450L) { live.online.first { it } }
+            // 消息补收独立于页面加载。让初次同步覆盖握手之前的积压，离线超时后先查一次，
+            // 后续恢复时仍按主题补查，避免漏掉断线窗口。
+            if (live!=null && !live.connected) withTimeoutOrNull(3000L) { live.online.first { it } }
             fun revisions()=watched.associateWith { live?.revision(it) ?: 0 }
             var previous=revisions()
             safelyMessage(owner) { syncMessages(app,owner,if(currentSite=="market") watched else watched+"market") }

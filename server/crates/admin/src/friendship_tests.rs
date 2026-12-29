@@ -1,8 +1,6 @@
 use super::*;
 
-#[tokio::test]
-#[ignore = "requires isolated aihelper_test"]
-async fn friendship_review_version_privacy_and_controls() {
+pub(crate) async fn review_db() -> PgPool {
     let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -27,6 +25,31 @@ async fn friendship_review_version_privacy_and_controls() {
             .await
             .unwrap();
     }
+    for (table, script) in [
+        ("market.delivery", include_str!("../../../migrations/014_market.sql")),
+        ("teams.room", include_str!("../../../migrations/033_teams.sql")),
+        ("campus.profile_revision", include_str!("../../../migrations/039_appearance.sql")),
+        ("teams.publisher", include_str!("../../../migrations/040_pairing.sql")),
+        ("management.review_device", include_str!("../../../migrations/041_moderation.sql")),
+    ] {
+        if !sqlx::query_scalar::<_,bool>("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table).fetch_one(&mut *tx).await.unwrap() {
+            sqlx::raw_sql(script).execute(&mut *tx).await.unwrap();
+            if table == "market.delivery" {
+                sqlx::raw_sql(include_str!("../../demo/src/market/listings.sql"))
+                    .execute(&mut *tx).await.unwrap();
+            }
+        }
+    }
+    tx.commit().await.unwrap();
+    db
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn friendship_review_version_privacy_and_controls() {
+    let db = review_db().await;
+    let mut tx = db.begin().await.unwrap();
     let (account,public_id):(i64,String)=sqlx::query_as(
      r#"WITH a AS (INSERT INTO app_account(username,school_subject)
        VALUES('fixture-friend-admin',sha256('test:friend-admin')) RETURNING id)

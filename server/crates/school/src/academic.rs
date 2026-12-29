@@ -72,6 +72,7 @@ pub async fn call(page: &Page, op: &str, arg: Value, fields: &[&str]) -> Result<
     if value.is_string() {
         return Err(match value.as_str() {
             Some("verification") => "verification",
+            Some("no_schedule") => "no_schedule",
             Some("load_timeout") => "load_timeout",
             Some("filter_unknown") => "filter_unknown",
             Some("row_changed") => "row_changed",
@@ -102,8 +103,18 @@ pub async fn open(page: &Page, name: &str) -> Result<()> {
     }
     call(page, "open", json!(name), &[]).await.map(|_| ())
 }
+// 每个新会话只核对学号。完整资料由缺项或本人刷新任务单独读取。
+pub async fn student_identity(page: &Page) -> Result<Value> {
+    open(page, "个人信息").await?;
+    call(page, "profile", Value::Null, &["学号"]).await
+}
 pub async fn profile(page: &Page) -> Result<Value> {
     open(page, "个人信息").await?;
+    current_profile(page).await
+}
+
+// 手机核对学号后仍停留在本人页，补齐档案不需要再点击一次菜单。
+pub(crate) async fn current_profile(page: &Page) -> Result<Value> {
     let fields = ["学号", "姓名", "学院", "专业", "年级", "班级", "性别"];
     let mut obj = call(page, "profile", Value::Null, &fields).await?;
     if fields
@@ -382,7 +393,12 @@ pub async fn cet(page: &Page) -> Result<Vec<Record>> {
     open(page, "四六级成绩").await?;
     let v = call(page, "cet", Value::Null, &[]).await?;
     let mut out = vec![];
-    for line in string(&v[0])?.lines().filter(|s| !s.trim().is_empty()) {
+    for line in v[0]
+        .as_str()
+        .ok_or("cet_layout")?
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+    {
         let level = ["英语四级", "英语六级"]
             .into_iter()
             .find(|l| line.starts_with(l))

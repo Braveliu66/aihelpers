@@ -43,7 +43,8 @@ pub(super) async fn tasks(db: &PgPool) -> Result<Value> {
   'posts',(SELECT count(*) FROM experience.post_version v JOIN experience.post p ON p.id=v.post WHERE v.state='pending' AND NOT p.hidden),
   'reports',(SELECT count(*) FROM experience.report r JOIN experience.post_version v ON v.post=r.post AND v.state='published' WHERE NOT r.done),
   'sources',(SELECT count(*) FROM campus.feed_source WHERE enabled AND NOT paused AND (last_error IS NOT NULL OR next_check<now()-interval '1 day')),
-  'collectors',(SELECT count(*) FROM management.public_collector WHERE last_error IS NOT NULL AND state NOT IN ('new','disabled','removing')),
+  'rooms',(SELECT count(*) FROM school_room_run WHERE school='hitwh'
+      AND run_date=(now() AT TIME ZONE 'Asia/Shanghai')::date AND state NOT IN ('running','done')),
   'jobs',(SELECT count(*) FROM school_job WHERE state IN ('failed','verification') AND updated_at>now()-interval '24 hours'))")
   .fetch_one(db).await?;
     if sqlx::query_scalar::<_, bool>("SELECT to_regclass('friendship.review') IS NOT NULL")

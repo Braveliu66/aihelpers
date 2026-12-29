@@ -124,6 +124,7 @@ internal fun MarketPublish(pages: MarketPages) {
     var category by remember { mutableStateOf(marketCategories.first()) }
     var condition by remember { mutableStateOf(marketConditions.first()) }
     var city by remember { mutableStateOf(false) }
+    var org by remember { mutableStateOf("") }
     val cents = marketCents(price)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp), verticalArrangement = marketGap) {
         MarketPanel {
@@ -146,8 +147,11 @@ internal fun MarketPublish(pages: MarketPages) {
             MarketField("面交区域，建议选择校园公共区域", place, 80) { place = it }
         }
         MarketPanel {
-            Text(me.name + " · " + if (city) me.school else me.label, fontWeight = FontWeight.Bold)
-            if (market.showGender && me.gender.isNotBlank()) Text("公开性别 · " + me.gender)
+            NewPublisher(org) { org = it }
+            if (org.isEmpty()) {
+                PublishedBy(me.byline)
+                if (market.showGender && me.gender.isNotBlank()) Text("公开性别 · " + me.gender)
+            } else Text("组织署名仅用于商品展示，交易与聊天仍归本人。")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (city) "威海同城，校外用户也能联系" else "仅本校可见", Modifier.weight(1f))
                 Switch(city, { city = it })
@@ -156,6 +160,7 @@ internal fun MarketPublish(pages: MarketPages) {
                 val body = marketOp("publish", "title" to title.trim(), "category" to category, "condition" to condition,
                     "description" to description.trim(), "place" to place.trim(), "price" to requireNotNull(cents),
                     "scope" to if (city) "city" else "campus")
+                if (org.isNotEmpty()) body.put("orgId",org)
                 photo?.let { body.put("photo", Base64.getEncoder().encodeToString(it)) }
                 market.action(body) { pages.browse("mine") }
             }, Modifier.fillMaxWidth().mintPress(), enabled = !encoding && !market.busy && title.isNotBlank() &&
@@ -218,7 +223,7 @@ internal fun MarketDetails(pages: MarketPages, id: String) {
                 Text(marketTime(goods.createdAt) + " 发布", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             MarketPanel {
-                AuthorName(goods.seller.name, Modifier.fillMaxWidth(), large = true)
+                PublishedBy(goods.seller.byline, Modifier.fillMaxWidth(), large = true)
                 Text(goods.seller.identity, fontSize = 14.sp)
                 if (goods.seller.school.isNotBlank()) Text(goods.seller.school)
                 if (market.previewing) return@MarketPanel

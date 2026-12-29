@@ -1,8 +1,14 @@
 ---
 title: 教务直登与本人验证
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs
+%% 核对依据（仓库根目录） server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs server/crates/school/src/dispatch.rs server/crates/school/src/entry.rs server/crates/school/src/verification.rs server/crates/school/src/read.js Android/app/src/main/java/cn/youpu/campus/CampusModel.kt Android/app/src/main/java/cn/youpu/campus/SchoolScreens.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | automaticLoginRequiresTheSameSchoolIdentity | 自动登录必须匹配原教务身份
+%% @test server/crates/school/src/dispatch.rs | mobile_takes_school_operation_only_after_local_setup | 手机准备浏览器不占用校方操作
+%% @test server/crates/school/src/browser.rs | mobile_login_uses_chinese_even_with_a_saved_english_profile | 恢复旧配置时也使用中文登录表单
+%% @test server/crates/school/src/entry.rs | portal_app_link_does_not_require_the_service_menu | 门户有应用入口即可继续
+%% @test server/crates/demo/src/mobile.rs | portal_login_survives_background_profile_failure | 门户登录后不等待新教务个人信息
+%% @test server/crates/school/src/entry.rs | portal_app_link_on_mobile_requires_one_visible_tile_and_navigation | 移动版只点击可见且唯一的新教务图标
+%% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | unverifiedIdentityIsNotAScheduleProblem | 未核实本人身份不得兑换
 sequenceDiagram
     actor U as 本人
     participant C as 客户端
@@ -10,17 +16,30 @@ sequenceDiagram
     participant S as 校方
     U->>C: 阅读授权并发起登录
     C->>P: 提交本次登录请求
-    P->>S: 在隔离的浏览器会话中登录
+    P->>P: 按内存分配窗口，取得配置锁并准备本人浏览器
+    P->>S: 取得操作名额后访问校方，不借公共采集授权登录应用
     opt 需要本人验证
         S-->>P: 等待验证
+        P->>P: 暂留本人页面，将校方操作名额让给其他人
         P-->>C: 提示本人继续
         U->>C: 完成验证操作
         C->>P: 继续原流程
-        P->>S: 提交验证
+        P->>S: 重新取得操作名额后提交验证
     end
-    alt 身份核实成功
-        S-->>P: 确认教务主体
-        P-->>C: 允许建立对应会话
+    S-->>P: 服务器本次登录或同设备会话已进入可信门户首页
+    alt 校方已确认且本地身份有效
+        P-->>C: 直登立即允许换取平台会话，进入首页
+        P->>P: 交友和组队读取本地个人档案
+        P->>S: 桌面版点应用，移动版直接点新教务平台
+        opt 本人档案缺失或主动刷新
+            P->>S: 从新教务个人信息读取，按账号保存
+        end
+        P-->>C: 后台同步进度，信息或课表不可用不阻塞首页
+        opt 已登录设备发起本人刷新
+            P->>P: 核对设备、本人身份和任务权限
+            P->>S: 复用本人设备的登录配置，校验操作权限
+            P-->>C: 返回该项进度与结果，不签发应用登录凭证
+        end
     else 未通过或过期
         P-->>C: 返回失败或重新验证提示
     end

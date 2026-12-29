@@ -164,7 +164,7 @@ internal fun EventDetail(board: EventBoard,item: EventChoice,frame: Modifier,bac
                 }
             }
             if (!board.guest && !event.localExample) item {
-                if (event.owned && event.state!="cancelled") {
+                if (event.owned && event.state!="cancelled" && event.byline?.revoked != true) {
                     if (board.publications) Row {
                         TextButton({ edit(event) }) { Text("编辑活动") }
                         TextButton({ action="取消活动" }) { Text("取消活动",color=c.error) }

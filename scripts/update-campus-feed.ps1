@@ -3,6 +3,11 @@ $ErrorActionPreference = 'Stop'
 $oldDb = $env:DATABASE_URL
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    # The daily Linux stack owns the schedule, including recovery after downtime.
+    if (Test-Path -LiteralPath '.local/compose-root') { return }
+    $daily = docker ps --all --quiet --filter 'label=com.docker.compose.project=youpu-daily' --filter 'label=com.docker.compose.service=appa'
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify the daily scheduler.' }
+    if ($daily) { return }
     $collector = (Resolve-Path '.local/campus-v2/campus.exe').Path
     $password = [IO.File]::ReadAllText((Resolve-Path '.local/campus-v2/database-password').Path).Trim()
     docker compose -f infra/compose.yaml start --wait --wait-timeout 60 db

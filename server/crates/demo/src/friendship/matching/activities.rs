@@ -57,11 +57,15 @@ pub(super) struct Activity<'a> {
     pub level: u8,
     pub desired: u8,
     pub frequency: u8,
-    pub long_term: bool,
+    pub long_term: Option<bool>,
 }
 
 impl<'a> Activity<'a> {
     pub fn new(data: &'a Value, config: &'a Value, local: NaiveDateTime) -> Option<Self> {
+        // 旧草稿的预填值没有本人确认，不能作为匹配依据。
+        if data["confirmed"] != true {
+            return None;
+        }
         let id = text(&data["id"]);
         let catalog = config["activities"]
             .as_array()?
@@ -73,7 +77,7 @@ impl<'a> Activity<'a> {
             .collect();
         slots.sort_unstable();
         slots.dedup();
-        if !flexible && slots.is_empty() {
+        if flexible != slots.is_empty() {
             return None;
         }
         let field = |key: &str| data[key].as_u64().unwrap_or_default() as u8;
@@ -86,7 +90,7 @@ impl<'a> Activity<'a> {
             level: field("level"),
             desired: field("desiredLevel"),
             frequency: field("frequency"),
-            long_term: data["longTerm"] == true,
+            long_term: data["longTerm"].as_bool(),
         })
     }
 
@@ -109,18 +113,18 @@ impl<'a> Activity<'a> {
         })
     }
 
-    pub fn time_score(&self, b: &Self) -> Option<u32> {
+    pub fn time_score(&self, b: &Self) -> Option<f64> {
         if self.flexible || b.flexible {
-            return Some(100);
+            return (self.flexible != b.flexible).then_some(100.0);
         }
         let common = self.overlap(b).count();
         let shorter = self.slots.len().min(b.slots.len());
-        (common > 0).then(|| (100 * common.min(shorter) / shorter) as u32)
+        (common > 0).then(|| 100.0 * common.min(shorter) as f64 / shorter as f64)
     }
 
     pub fn when(&self, b: &Self) -> String {
         let mut common = match (self.flexible, b.flexible) {
-            (true, true) => return "双方时间灵活".to_string(),
+            (true, true) => return String::new(),
             (true, false) => b.slots.clone(),
             (false, true) => self.slots.clone(),
             _ => self.overlap(b).collect(),

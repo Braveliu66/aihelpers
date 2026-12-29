@@ -5,8 +5,8 @@ pub(super) struct Rules<'a> {
     pub questions: Vec<(&'a str, usize)>,
     friend: [u32; 5],
     partner: [u32; 5],
-    normal: u32,
-    relaxed: u32,
+    normal: f64,
+    relaxed: f64,
 }
 
 impl<'a> Rules<'a> {
@@ -34,13 +34,13 @@ impl<'a> Rules<'a> {
                 Some((text(&row["id"]), dim))
             })
             .collect();
-        let normal = read(&config["threshold"], 70);
+        let normal = read(&config["threshold"], 70).max(70);
         Self {
             questions,
             friend: weights("friendWeights", [35, 30, 15, 10, 10]),
             partner: weights("partnerWeights", [30, 25, 15, 15, 15]),
-            normal,
-            relaxed: normal.min(read(&config["relaxed"], 50)),
+            normal: normal as f64,
+            relaxed: read(&config["relaxed"], 50).clamp(50, 70) as f64,
         }
     }
 }
@@ -52,14 +52,14 @@ const ACTIVITY: u8 = 8;
 
 #[derive(Clone, Copy, Default)]
 struct Dimension {
-    sum: u32,
+    sum: f64,
     count: u32,
     sources: u8,
 }
 
 impl Dimension {
-    fn add(&mut self, score: u32, source: u8) {
-        self.sum += score;
+    fn add(&mut self, score: impl Into<f64>, source: u8) {
+        self.sum += score.into();
         self.count += 1;
         self.sources |= source;
     }
@@ -68,32 +68,36 @@ impl Dimension {
             return;
         }
         let common = a.iter().filter(|s| b.contains(s)).count();
-        self.add((200 * common / (a.len() + b.len())) as u32, source);
+        self.add(200.0 * common as f64 / (a.len() + b.len()) as f64, source);
     }
 }
 
 #[derive(Clone, Copy)]
 struct Score {
-    value: u32,
+    value: f64,
+    evidence: u32,
     sources: u8,
 }
 
 fn weighted(dim: &[Dimension; 5], weights: &[u32; 5]) -> Option<Score> {
-    let (mut points, mut total, mut sources) = (0, 0, 0);
+    let (mut points, mut total, mut sources) = (0.0, 0, 0);
     for (d, &w) in dim.iter().zip(weights) {
         if d.count > 0 && w != 0 {
-            points += (w * d.sum + d.count / 2) / d.count;
+            points += w as f64 * d.sum / d.count as f64;
             total += w;
             sources |= d.sources;
         }
     }
     (total > 0).then(|| Score {
-        value: (points + total / 2) / total,
+        value: points / total as f64,
+        evidence: dim.iter().map(|d| d.count).sum(),
         sources,
     })
 }
 
-fn friendship(a: &Person, b: &Person, rules: &Rules) -> [Dimension; 5] {
+fn friendship(a: &Person, b: &Person, rules: &Rules) -> ([Dimension; 5], u32, u32) {
+    let mut count = 0;
+    let mut dimensions = 0u32;
     let mut d = [Dimension::default(); 5];
     for (&(id, dim), (&x, &y)) in rules.questions.iter().zip(a.answers.iter().zip(&b.answers)) {
         if let (Some(x), Some(y)) = (x, y) {
@@ -104,6 +108,8 @@ fn friendship(a: &Person, b: &Person, rules: &Rules) -> [Dimension; 5] {
                 100 - 50 * x.abs_diff(y) as u32
             };
             d[dim].add(value, ANSWERS);
+            count += 1;
+            dimensions |= 1 << dim;
         }
     }
     d[0].tags(&a.values, &b.values, PORTRAIT);
@@ -111,7 +117,7 @@ fn friendship(a: &Person, b: &Person, rules: &Rules) -> [Dimension; 5] {
     d[2].tags(&a.preference, &b.preference, PORTRAIT);
     d[3].tags(&a.interests, &b.interests, INTERESTS);
     d[3].tags(&a.ai_interests, &b.ai_interests, PORTRAIT);
-    d
+    (d, count, dimensions.count_ones())
 }
 
 fn activity_score(
@@ -130,34 +136,40 @@ fn activity_score(
             ACTIVITY,
         );
     }
-    dim[2].add(if a.long_term == b.long_term { 100 } else { 20 }, ACTIVITY);
+    if let (Some(x), Some(y)) = (a.long_term, b.long_term) {
+        dim[2].add(if x == y { 100 } else { 20 }, ACTIVITY);
+    }
     for (desired, actual) in [(a.desired, b.level), (b.desired, a.level)] {
-        if actual > 0 {
+        if actual > 0 && desired > 0 {
             dim[3].add(
-                if desired == 0 {
-                    100
-                } else {
-                    100u32.saturating_sub(50 * desired.abs_diff(actual) as u32)
-                },
+                100u32.saturating_sub(50 * desired.abs_diff(actual) as u32),
                 ACTIVITY,
             );
         }
+    }
+    if dim[1..].iter().filter(|v| v.count != 0).count() < 2 {
+        return None;
     }
     weighted(&dim, weights)
 }
 
 pub(super) struct Assessment {
+    pub relaxed: bool,
     friend: Option<Score>,
     partner: Option<Score>,
     partner_dims: [Dimension; 5],
 }
 
 impl Assessment {
-    pub fn quality(&self) -> u16 {
-        let x = self.friend.map_or(0, |s| s.value as u16);
-        let y = self.partner.map_or(0, |s| s.value as u16);
-        // 综合先比较短板，再比较另一项。单项配对使用唯一分数。
-        x.min(y) * 101 + x.max(y)
+    pub fn quality(&self) -> u32 {
+        // 仅排序时分桶。门槛始终用校准后的原始分数。
+        let x = self.friend.or(self.partner).unwrap();
+        let y = self.partner.unwrap_or(x);
+        let low = (x.value.min(y.value) * 10.0) as u32;
+        let high = (x.value.max(y.value) * 10.0) as u32;
+        let evidence =
+            self.friend.map_or(0, |s| s.evidence) + self.partner.map_or(0, |s| s.evidence);
+        (low * 1001 + high) * 64 + evidence.min(63)
     }
 
     pub fn result(&self, a: &Person, b: &Person, rules: &Rules) -> Value {
@@ -167,7 +179,7 @@ impl Assessment {
         let mut sources = 0;
         let mut mode = "friendship";
         if let Some(score) = self.friend {
-            scores["friendship"] = json!(score.value);
+            scores["friendship"] = json!(score.value.floor() as u32);
             sources |= score.sources;
             if score.sources & ANSWERS != 0 {
                 reasons.push("你们在本轮问答中有相近或互补的相处偏好");
@@ -181,7 +193,7 @@ impl Assessment {
             }
         }
         if let Some(score) = self.partner {
-            scores["partner"] = json!(score.value);
+            scores["partner"] = json!(score.value.floor() as u32);
             sources |= score.sources;
             mode = if self.friend.is_some() {
                 "combined"
@@ -190,7 +202,14 @@ impl Assessment {
             };
             reasons.push("你们想一起做的事和可用时间有交集");
             for (x, y) in common(a, b) {
-                if let Some(v) = activity_score(x, y, self.partner_dims, &rules.partner) {
+                if let Some(v) = activity_score(x, y, self.partner_dims, &rules.partner)
+                    && v.value
+                        >= if self.relaxed {
+                            rules.relaxed
+                        } else {
+                            rules.normal
+                        }
+                {
                     activities.push((v.value, json!({"id":x.id,"name":x.name,"time":x.when(y)})));
                 }
             }
@@ -198,12 +217,12 @@ impl Assessment {
         if reasons.is_empty() {
             reasons.push("你们确认的交友偏好达到了本轮匹配条件");
         }
-        activities.sort_by_key(|item| std::cmp::Reverse(item.0));
+        activities.sort_by(|a, b| b.0.total_cmp(&a.0));
         let activities = activities
             .into_iter()
             .map(|(_, item)| item)
             .collect::<Vec<_>>();
-        json!({"resultMode":mode,"scores":scores,"commonActivities":activities,"reasons":reasons,
+        json!({"resultMode":mode,"relaxed":self.relaxed,"scores":scores,"commonActivities":activities,"reasons":reasons,
             "sourceA":source_labels(a,sources),"sourceB":source_labels(b,sources)})
     }
 }
@@ -241,9 +260,19 @@ pub(super) fn assess(a: &Person, b: &Person, rules: &Rules, combined: bool) -> O
     } else {
         rules.normal
     };
-    let friend_dims = friendship(a, b, rules);
+    let (friend_dims, count, dimensions) = friendship(a, b, rules);
     let friend = if combined || a.mode == "friendship" || b.mode == "friendship" {
-        Some(weighted(&friend_dims, &rules.friend).filter(|s| s.value >= threshold)?)
+        if count < 4 || dimensions < 2 {
+            return None;
+        }
+        let mut score = weighted(&friend_dims, &rules.friend)?;
+        if score.value > 50.0 {
+            score.value = 50.0 + (score.value - 50.0) * count.min(8) as f64 / 8.0;
+        }
+        if score.value < threshold {
+            return None;
+        }
+        Some(score)
     } else {
         None
     };
@@ -255,13 +284,22 @@ pub(super) fn assess(a: &Person, b: &Person, rules: &Rules, combined: bool) -> O
         Some(
             common(a, b)
                 .filter_map(|(x, y)| activity_score(x, y, partner_dims, &rules.partner))
-                .max_by_key(|s| s.value)
+                .max_by(|x, y| {
+                    x.value
+                        .total_cmp(&y.value)
+                        .then(x.evidence.cmp(&y.evidence))
+                })
                 .filter(|s| s.value >= threshold)?,
         )
     } else {
         None
     };
+    let relaxed = [friend, partner]
+        .into_iter()
+        .flatten()
+        .any(|s| s.value < rules.normal);
     Some(Assessment {
+        relaxed,
         friend,
         partner,
         partner_dims,

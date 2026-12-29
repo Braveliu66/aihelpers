@@ -52,6 +52,11 @@ internal fun retainedAcademic(old: JSONObject?, next: JSONObject): JSONObject {
         old.opt("batch")?.toString() == next.opt("batch")?.toString()) old else next
 }
 
+internal fun roomSnapshotNeedsSync(data: JSONObject, term: String?): Boolean {
+    val batch = data.optJSONObject("batch") ?: return true
+    return batch.optJSONArray("rooms")?.length() == 0 || (term != null && batch.optString("term") != term)
+}
+
 internal fun roomsForWeek(batch: JSONObject, week: Int): JSONArray {
     val result = JSONArray()
     val rows = batch.getJSONArray("rooms")
@@ -69,6 +74,7 @@ internal fun schoolResponse(section: String, raw: String): JSONObject {
         val batch = JSONObject(raw)
         val rooms = batch.getJSONArray("rooms")
         if (section == "rooms") {
+            if (rooms.length() == 0) return result
             val range = batch.getInt("first_week")..batch.getInt("last_week")
             require(range.first in 1..53 && range.last in range.first..53)
             require(rooms.objects().map { it.getInt("week") }.toSet() == range.toSet())
@@ -189,8 +195,11 @@ internal class AcademicStore(private val app: Application, private val sessions:
             return@withLock previous
         try {
             val data = withContext(Dispatchers.IO) { sessions.schoolData(owner, section) }
-            if (section == "rooms" && data.isNull("batch") && previous?.has("batch") == true)
+            if (section == "rooms" && data.isNull("batch") && previous?.has("batch") == true) {
+                // 手动刷新需知道公共库缺失，不能用空结果覆盖手机上可用的旧批次。
+                if (force && !preload) return@withLock data
                 throw org.json.JSONException("missing room snapshot")
+            }
             data.put("savedDay", academicDay())
             lock.withLock {
                 if (activeOwner() == owner) {
@@ -219,6 +228,7 @@ internal class AcademicStore(private val app: Application, private val sessions:
         val targets = when (refreshed) {
             null, "all" -> columns
             "schedule" -> listOf("jobs")
+            "rooms" -> listOf("rooms")
             else -> listOf(refreshed, "jobs")
         }
         var failure: Exception? = null

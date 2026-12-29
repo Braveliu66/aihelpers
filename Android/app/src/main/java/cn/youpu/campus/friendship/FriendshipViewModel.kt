@@ -20,7 +20,7 @@ internal val noticeTypes = linkedMapOf("match" to "本周匹配揭晓","mutual" 
 internal fun friendError(e: Exception) = when ((e as? ApiError)?.status) {
     400, 422 -> "请检查填写的内容与选项。"
     401 -> "登录已过期，请重新登录。"
-    403 -> "当前操作不可用，请核对在读身份、活动权限及双方关系。"
+    403 -> "当前操作不可用，请核对教务身份、活动权限及双方关系。"
     404 -> "内容不存在或已失效。"
     409 -> "资料或操作状态已更新，请刷新后再试。"
     429 -> "请求过于频繁，请稍后再试。"
@@ -36,7 +36,7 @@ internal fun friendRetryDelay(error: Exception, visible: Boolean, attempt: Int):
 }
 
 internal fun canPreviewFriend(status: JSONObject?, started: Long, generation: Long) =
-    started == generation && (status == null || (status.optBoolean("eligible") && !status.optBoolean("paused")))
+    started == generation && status?.optBoolean("eligible")==true && !status.optBoolean("paused")
 
 internal class FriendshipViewModel(val app: Application, val owner: String, private val live: LiveUpdates) : ViewModel() {
     val repo = FriendshipRepository(app,owner)
@@ -56,6 +56,7 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
     val prefs = app.getSharedPreferences(friendshipFile(owner,"events"),Application.MODE_PRIVATE)
     private var cursor = prefs.getLong("cursor",0L)
     private val syncLock = Mutex()
+    private val statusLock = Mutex()
     private var connection: Job? = null
     private var startup: Job? = null
     var busy by mutableStateOf(false)
@@ -91,7 +92,7 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
         viewModelScope.launch {
             try { repo.forgetSnapshot() }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "已撤销核验，清除本机缓存失败。" }
+            catch (_: Exception) { error = "已停止接收，清除本机缓存失败。" }
             // 暂停交友同样会返回 403，保留本人恢复交友的入口。
             if (recheck && visible && check == generation) try {
                 val current = repo.request("status")
@@ -107,13 +108,16 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
         return repo.snapshot()?.takeIf { canPreviewFriend(status.value,check,generation) }
     }
 
-    suspend fun refresh(showCache: Boolean = false) {
-        val check = generation
-        if (showCache && status.value == null) {
-            val saved = ownSnapshot()
-            if (check != generation) return
-            if (status.value == null) offline = saved
+    suspend fun refresh(showCache: Boolean = false, reuseRecent:Boolean = false) {
+        val check=generation
+        statusLock.withLock {
+            if(check!=generation)return
+            if(reuseRecent && status.value!=null && android.os.SystemClock.elapsedRealtime()-verifiedAt in 0..1_000L)return
+            readStatus(check,showCache)
         }
+    }
+
+    private suspend fun readStatus(check:Long,showCache:Boolean) {
         val current = try { repo.request("status") }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -170,7 +174,7 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
         startup = viewModelScope.launch {
             val previous = connection
             retryForeground {
-                refresh()
+                refresh(reuseRecent=true)
                 // 新订阅收到首个版本时会自行补查。
                 if (previous?.isActive == true && previous === connection) sync(true)
             }
@@ -195,12 +199,16 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
         do {
             val packet = repo.request("sync?after=$cursor")
             val events = packet.rows("events").filter { it.getLong("id") > cursor }
-            if (force || events.any { it.field("type") == "message" }) repo.receive()
-            if (events.isNotEmpty() || force) {
-                val current = repo.request("status")
-                if (check != generation) return@withLock
-                if (!current.optBoolean("eligible") || current.optBoolean("paused")) throw ApiError(403)
-                applyStatus(current)
+            if ((force && (status.value?.optInt("unread") ?: 0) > 0) || events.any { it.field("type") == "message" }) repo.receive()
+            if (events.isNotEmpty()) {
+                statusLock.withLock {
+                    val current = repo.request("status")
+                    if (check == generation) {
+                        if (!current.optBoolean("eligible") || current.optBoolean("paused")) throw ApiError(403)
+                        applyStatus(current)
+                    }
+                }
+                if(check!=generation)return@withLock
                 updates.value++
                 friendMessages(app,owner,events,if (visible) inThread else null)
             }

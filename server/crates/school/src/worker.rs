@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 
 pub struct Worker<'a> {
     pub db: &'a PgPool,
-    pub browser: &'a chromiumoxide::Browser,
     pub page: &'a Page,
     pub id: i64,
     // 手机复用验证时读到的本周页面，后续任务由同一会话串行调度。
@@ -60,6 +59,25 @@ impl Worker<'_> {
             Err(_) => "failed",
         };
         self.state(job, state, result.err()).await?;
+        if state == "done"
+            && matches!(
+                section,
+                "scores" | "exams" | "gpa" | "cet" | "innovation" | "progress"
+            )
+        {
+            // 同一会话里主动刷新覆盖已排队的同范围周期任务，单学期查询不覆盖全量。
+            let scope = scope.trim_start_matches("mobile:");
+            sqlx::query(
+                "UPDATE school_job SET state='done',updated_at=now() WHERE owner=$1 AND section=$2
+                AND periodic AND state='queued' AND (scope=$3 OR ($3='all' AND scope='refresh'))",
+            )
+            .bind(self.id)
+            .bind(section)
+            .bind(scope)
+            .execute(self.db)
+            .await
+            .map_err(|_| "job_update")?;
+        }
         println!(
             "TASK {section} {state} {} ms={}",
             result.err().unwrap_or("ok"),
@@ -69,8 +87,6 @@ impl Worker<'_> {
     }
     async fn collect(&self, job: i64, section: &str, scope: &str, person: &Value) -> Result<()> {
         let p = self.page;
-        // 手机只执行当前授权的栏目，不向后台派生关联查询。
-        let followups = self.mobile_week.is_none() && !scope.starts_with("mobile:");
         let scope = scope.strip_prefix("mobile:").unwrap_or(scope);
         let data = match section {
             // 学籍补验由同一会话的 verification 适配器完成，不复制整份个人资料。
@@ -91,11 +107,13 @@ impl Worker<'_> {
                 };
             }
             "profile" => {
-                let mut profile = person.clone();
-                if !matches!(profile["性别"].as_str(), Some("男" | "女")) {
-                    let student = string(&person["学号"])?;
-                    let gender = crate::verification::profile_gender(self.browser, student).await;
-                    profile["性别"] = json!(gender);
+                let profile = if person["姓名"].is_string() {
+                    person.clone()
+                } else {
+                    profile(p).await?
+                };
+                if profile["学号"] != person["学号"] {
+                    return Err("identity_mismatch");
                 }
                 vec![record("current", "profile", profile)]
             }
@@ -106,7 +124,7 @@ impl Worker<'_> {
                 self.note_term(
                     &term,
                     &terms.iter().map(String::as_str).collect::<Vec<_>>(),
-                    followups,
+                    job,
                 )
                 .await?;
                 let retained = self.save_current_exams(job, &term, &current).await?;
@@ -190,13 +208,33 @@ impl Worker<'_> {
             "innovation" => innovation(p).await?,
             _ => return Err("invalid_section"),
         };
+        // 只有完成结构及分页核验的空列表可以记为完成，写入接口继续拒绝空批次覆盖旧数据。
+        if data.is_empty() && matches!(section, "scores" | "innovation" | "cet") {
+            return Ok(());
+        }
         let change = self.put(job, section, &data).await?;
-        if followups && section == "scores" && change[0] + change[1] > 0 {
-            enqueue(self.db, self.id, "progress", "all").await?;
+        if section == "profile" && !matches!(data[0].data["性别"].as_str(), Some("男" | "女")) {
+            return Err("gender_unverified");
+        }
+        if section == "scores" && change[0] + change[1] > 0 {
+            self.followup(job, "progress", "all").await?;
         }
         Ok(())
     }
-    async fn note_term(&self, term: &str, terms: &[&str], followups: bool) -> Result<()> {
+    // 后续任务不得把周期授权升级为手动授权，手机单项刷新也不授予额外的代查权限。
+    async fn followup(&self, job: i64, section: &str, scope: &str) -> Result<()> {
+        sqlx::query("INSERT INTO school_job(owner,section,scope,periodic)
+            SELECT i.id,$3,$4,j.periodic OR j.scope LIKE 'mobile:%'
+            FROM school_identity i JOIN school_job j ON j.owner=i.id
+            WHERE i.id=$1 AND j.id=$2 AND i.active AND j.state IN ('running','partial') AND j.reason IS NULL
+             AND ((NOT j.periodic AND j.scope NOT LIKE 'mobile:%') OR i.background_until>now())
+             AND NOT EXISTS(SELECT FROM school_job pending WHERE pending.owner=i.id AND pending.section=$3
+                AND pending.state='queued' AND pending.scope NOT LIKE 'mobile:%')
+            ON CONFLICT DO NOTHING")
+            .bind(self.id).bind(job).bind(section).bind(scope).execute(self.db).await.map_err(|_|"enqueue_failed")?;
+        Ok(())
+    }
+    async fn note_term(&self, term: &str, terms: &[&str], job: i64) -> Result<()> {
         let i = terms
             .iter()
             .position(|s| *s == term)
@@ -208,15 +246,10 @@ impl Worker<'_> {
                 .await
                 .map_err(|_| "term_read")?;
         sqlx::query("INSERT INTO academic.academic_terms(owner,current_term,previous_term) VALUES($1,$2,$3) ON CONFLICT(owner) DO UPDATE SET current_term=$2,previous_term=$3,checked_at=now()").bind(self.id).bind(term).bind(terms.get(i+1).copied()).execute(self.db).await.map_err(|_|"term_write")?;
-        if followups && old.is_some_and(|o| o != term) {
-            for s in ["profile", "schedule", "progress", "gpa"] {
-                enqueue(
-                    self.db,
-                    self.id,
-                    s,
-                    if s == "gpa" { "rollover" } else { "all" },
-                )
-                .await?;
+        if old.is_some_and(|o| o != term) {
+            for s in ["progress", "gpa"] {
+                self.followup(job, s, if s == "gpa" { "rollover" } else { "all" })
+                    .await?;
             }
         }
         Ok(())
@@ -234,7 +267,6 @@ impl Worker<'_> {
         let p = self.page;
         let records = results(self.db, self.id, "gpa").await?;
         let old = array(&records)?;
-        let (current, _) = self.terms().await?;
         let known = old
             .iter()
             .filter(|r| r["scope"] == "courses")
@@ -256,6 +288,8 @@ impl Worker<'_> {
         if scope == "first" {
             return Ok(());
         }
+        // 没有课表或考试学期的账号仍可读取累计学分绩，分学期查询才用当前学期。
+        let (current, _) = self.terms().await?;
         let mut unavailable = false;
         for term in &terms {
             crate::dispatch::checkpoint(3).await?;
@@ -311,8 +345,7 @@ impl Worker<'_> {
             None => weekly(p).await?,
         };
         let term = selected(&week, "xnxq")?;
-        self.note_term(term, &options(&week, "xnxq")?, self.mobile_week.is_none())
-            .await?;
+        self.note_term(term, &options(&week, "xnxq")?, job).await?;
         let now = selected(&week, "zc")?;
         let weeks = options(&week, "zc")?;
         let pos = weeks.iter().position(|w| *w == now).ok_or("no_week")?;
@@ -439,16 +472,19 @@ pub(crate) async fn finished(db: &PgPool, id: i64) -> Result<BTreeSet<(String, S
         "SELECT DISTINCT section,replace(scope,'mobile:','') FROM school_job WHERE owner=$1 AND structured
          AND (state='done' OR (section='exams' AND state='partial' AND reason='term_not_open'))
          AND CASE section
-          WHEN 'profile' THEN EXISTS(SELECT FROM academic.students WHERE owner=$1 AND data->>'性别' IN ('男','女'))
+          WHEN 'profile' THEN false
           WHEN 'schedule' THEN EXISTS(SELECT FROM academic.schedules WHERE owner=$1 AND
                (item='total' OR school_job.scope IN ('first','mobile:first')))
-          WHEN 'scores' THEN EXISTS(SELECT FROM academic.grades WHERE owner=$1)
+          WHEN 'scores' THEN state='done'
           WHEN 'gpa' THEN EXISTS(SELECT FROM academic.gpa_statistics WHERE owner=$1 AND scope='cumulative')
-          WHEN 'exams' THEN EXISTS(SELECT FROM academic.exam_arrangements WHERE owner=$1)
+          WHEN 'exams' THEN state='done' OR EXISTS(SELECT FROM academic.exam_arrangements WHERE owner=$1)
           WHEN 'progress' THEN EXISTS(SELECT FROM academic.learning_progress WHERE owner=$1)
-          WHEN 'cet' THEN EXISTS(SELECT FROM academic.cet_scores WHERE owner=$1)
-          WHEN 'innovation' THEN EXISTS(SELECT FROM academic.innovation_credits WHERE owner=$1)
-          ELSE false END"
+          WHEN 'cet' THEN state='done'
+          WHEN 'innovation' THEN state='done'
+          ELSE false END
+         UNION SELECT 'profile','all' FROM academic.students WHERE owner=$1 AND data->>'性别' IN ('男','女')
+         AND NOT EXISTS(SELECT FROM unnest(ARRAY['学号','姓名','学院','专业','年级','班级']) key
+            WHERE nullif(btrim(data->>key),'') IS NULL)"
     ).bind(id).fetch_all(db).await.map_err(|_|"job_read")?;
     Ok(finished.into_iter().collect())
 }
@@ -473,13 +509,19 @@ pub async fn first(db: &PgPool, id: i64) -> Result<()> {
 }
 pub async fn drain(worker: &Worker<'_>, person: &Value) -> Result<()> {
     loop {
-        let next:Option<(i64,String,String)>=sqlx::query_as("SELECT j.id,section,scope FROM school_job j JOIN school_identity i ON i.id=owner WHERE owner=$1 AND structured AND j.scope NOT LIKE 'mobile:%' AND state='queued' AND active AND (NOT periodic OR background_until>now()) ORDER BY j.id LIMIT 1")
+        if !crate::dispatch::on_mobile() && crate::dispatch::foreground_waiting(worker.db).await? {
+            break;
+        }
+        let next:Option<(i64,String,String)>=sqlx::query_as("SELECT j.id,section,scope FROM school_job j JOIN school_identity i ON i.id=owner WHERE owner=$1 AND structured AND j.scope NOT LIKE 'mobile:%' AND state='queued' AND active AND (NOT periodic OR background_until>now()) ORDER BY j.periodic,j.id LIMIT 1")
  .bind(worker.id).fetch_optional(worker.db).await.map_err(|_|"job_read")?;
         let Some((job, section, scope)) = next else {
             break;
         };
-        if let Err(e @ ("verification" | "manual_dialog")) =
-            worker.run(job, &section, &scope, person).await
+        crate::dispatch::checkpoint(if scope == "refresh" { 2 } else { 3 }).await?;
+        if let Err(
+            e @ ("verification" | "manual_dialog" | "job_update" | "identity_mismatch"
+            | "permission_changed" | "collector_db" | "collector_key"),
+        ) = worker.run(job, &section, &scope, person).await
         {
             return Err(e);
         }

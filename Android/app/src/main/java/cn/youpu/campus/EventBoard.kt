@@ -31,6 +31,8 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
     var info by mutableStateOf("")
     var busy by mutableStateOf(false)
         private set
+    var firstPage by mutableStateOf(emptyList<CampusEvent>())
+        private set
     var loading by mutableStateOf(false)
         private set
     var retry by mutableIntStateOf(0)
@@ -89,6 +91,7 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
 
     fun clear() {
         generation++
+        firstPage = emptyList()
         page = null
         choices = emptyList()
         agenda = EventAgenda()
@@ -103,11 +106,14 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
                 page = sampleEvents(LocalDate.now(beijing))
                 return@withLock
             }
+            val first = pages.load(query)
+            check(journal.canExport)
+            if (!home && !history && target == null) firstPage = first.items
             val saved = requireNotNull(file).load()
             val data = withContext(Dispatchers.IO) {
                 val personal = if (saved.sync) saved.merged(sessions.request(owner,"$EVENT_PATH/marks").rows("items")) else saved
                 val registered = personal.marks.filterValues { it.registered }.keys.mapTo(hashSetOf()) { it.id }
-                val base = pages.list(query,home,registered)
+                val base = pages.list(query,home,registered,first)
                 val extras = buildSet {
                     if (history) addAll(personal.marks.keys.map { it.id })
                     target?.let { add(it.substringBefore(':')) }
@@ -139,7 +145,7 @@ internal class EventBoard(val model: CampusModel,val journal: JournalSession) {
             check(journal.canExport)
             page = data.second
         } catch (e: Exception) { fail(e) }
-        finally { loading = false }
+        finally { firstPage = emptyList(); loading = false }
     }
 
     suspend fun photo(id: String) = sessions.eventPhoto(owner,id)

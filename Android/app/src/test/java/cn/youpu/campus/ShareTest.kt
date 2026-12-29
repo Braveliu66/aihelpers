@@ -52,11 +52,15 @@ class ShareTest {
             assertEquals("", shareLink(bad))
     }
 
-    @Test fun onlyFoodMayUsePlaceInsteadOfLinkAndTrialsNeedText() {
+    @Test fun linksAndFoodLocationAreOptionalAndTrialsNeedText() {
         val draft = ShareDraft(title = "烤鸡", price = "15", place = "二餐", photos = listOf("photo"))
-        assertNotNull(draft.problem())
+        assertNull(draft.problem())
+        assertNull(draft.copy(place = "").problem())
+        assertNotNull(draft.copy(link = "file:///tmp/invalid").problem())
         val food = draft.copy(tab = "food", category = "校内食堂")
         assertNull(food.problem())
+        assertNull(food.copy(place = "").problem())
+        assertEquals("org", food.copy(orgId = "org").json().getString("orgId"))
         assertNotNull(food.copy(tried = true).problem())
         assertNull(food.copy(tried = true, body = "外脆里嫩").problem())
         assertNotNull(food.copy(photos = List(10) { "x" }).problem())

@@ -211,16 +211,20 @@ async fn campus_load() {
     }
     if let Ok(seconds) = std::env::var("YOUPU_LOAD_SECONDS") {
         let seconds: usize = seconds.parse().unwrap();
-        let burst = refresh(&router, 1000, 10_000).await;
+        // Compare the former three-request sequence against the merged first page
+        // with the same users and warm/cold mix. No legacy path in the app.
+        assert!(refresh(&router, 100, 100, true).await);
+        assert!(refresh(&router, 100, 100, false).await);
+        let burst = refresh(&router, 1000, 10_000, false).await;
         assert!(burst, "burst failed");
         // Send the same 10,000 refreshes earlier to leave time for the last
         // response. Check completion within 10s, not just the arrival rate.
         assert!(
-            refresh(&router, 1100, 10_000).await,
+            refresh(&router, 1100, 10_000, false).await,
             "completion deadline missed"
         );
         let steady = if seconds > 0 {
-            refresh(&router, 500, 500 * seconds).await
+            refresh(&router, 500, 500 * seconds, false).await
         } else {
             true
         };
@@ -287,20 +291,13 @@ async fn browse(
 const LIST: &str = "campus/articles?site=employment&activeOnly=true";
 const SOURCES: &str = "campus/sources";
 
-// Open arrival schedule. One Android refresh: concurrent list and sources after one binding check.
-async fn refresh(router: &axum::Router, rate: usize, n: usize) -> bool {
-    let expected = std::sync::Arc::new((
-        browse(router, 1, LIST, None).await,
-        browse(router, 1, SOURCES, None).await,
-    ));
-    assert_eq!((expected.0.0, expected.1.0), (200, 200));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&expected.0.2).unwrap()["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        20
-    );
+// Each arrival opens a screen with one authenticated request, including source health.
+async fn refresh(router: &axum::Router, rate: usize, n: usize, comparison: bool) -> bool {
+    let expected = std::sync::Arc::new(browse(router, 1, LIST, None).await);
+    assert_eq!(expected.0, 200);
+    let page = serde_json::from_slice::<Value>(&expected.2).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 20);
+    assert_eq!(page["sources"]["items"].as_array().unwrap().len(), 8);
     let mut set = tokio::task::JoinSet::new();
     let mut samples = Vec::new();
     let mut errors = 0;
@@ -319,41 +316,32 @@ async fn refresh(router: &axum::Router, rate: usize, n: usize) -> bool {
         let expected = expected.clone();
         let user = i % 10000 + 1;
         set.spawn(async move {
-            let v = browse(&router, user, "school/profile/verification", None).await;
-            if v.0 != 200 {
+            let warm = i % 5 != 0;
+            let list = browse(&router, user, LIST, warm.then_some(expected.1.as_str()));
+            let (a, extra) = if comparison {
+                let v = browse(&router, user, "school/profile/verification", None).await;
+                assert_eq!(v.0, 200);
+                let (a, source) = tokio::join!(list, browse(&router, user, SOURCES, None));
+                assert_eq!(source.0, 200);
+                (a, source.2.len() + v.2.len())
+            } else {
+                (list.await, 0)
+            };
+            if a.0 >= 400 {
                 return (false, due.elapsed().as_micros(), 1, 0);
             }
-            assert_eq!(
-                serde_json::from_slice::<Value>(&v.2).unwrap()["bound"],
-                true
-            );
-            let warm = i % 5 != 0;
-            let (a, b) = tokio::join!(
-                browse(&router, user, LIST, warm.then_some(expected.0.1.as_str())),
-                browse(
-                    &router,
-                    user,
-                    SOURCES,
-                    warm.then_some(expected.1.1.as_str())
-                )
-            );
-            for (actual, want) in [(&a, &expected.0), (&b, &expected.1)] {
-                if actual.0 >= 400 {
-                    return (false, due.elapsed().as_micros(), 3, 0);
-                }
-                assert_eq!(actual.1, want.1);
-                if warm {
-                    assert_eq!(actual.0, 304);
-                    assert!(actual.2.is_empty())
-                } else {
-                    assert_eq!(actual, want)
-                }
+            assert_eq!(a.1, expected.1);
+            if warm {
+                assert_eq!(a.0, 304);
+                assert!(a.2.is_empty());
+            } else {
+                assert_eq!(&a, expected.as_ref());
             }
             (
                 true,
                 due.elapsed().as_micros(),
-                3,
-                a.2.len() + b.2.len() + v.2.len(),
+                if comparison { 3 } else { 1 },
+                a.2.len() + extra,
             )
         });
         peak = peak.max(set.len());
@@ -377,7 +365,7 @@ async fn refresh(router: &axum::Router, rate: usize, n: usize) -> bool {
     }
     times.sort_unstable();
     println!(
-        "LOAD refresh rate={rate} n={n} seconds={elapsed:.3} req={sent} peak_tasks={peak} errors={errors} p50_us={} p95_us={} p99_us={} bytes={bytes}",
+        "LOAD refresh comparison={comparison} rate={rate} n={n} seconds={elapsed:.3} req={sent} peak_tasks={peak} errors={errors} p50_us={} p95_us={} p99_us={} bytes={bytes}",
         times[n / 2],
         times[n * 95 / 100],
         times[n * 99 / 100]
@@ -392,6 +380,27 @@ async fn cache_changes(db: &PgPool, router: &axum::Router) {
         .as_str()
         .unwrap()
         .to_owned();
+    let sources = browse(router, 2, SOURCES, None).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["sources"],
+        serde_json::from_slice::<Value>(&sources.2).unwrap()
+    );
+    let stamp = || {
+        sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT stamp FROM campus.browse_version WHERE kind='feed-home'",
+        )
+        .fetch_one(db)
+    };
+    let before = stamp().await.unwrap();
+    sqlx::raw_sql(
+        "DELETE FROM campus.feed_article WHERE false;
+        UPDATE campus.feed_source SET heartbeat=now() WHERE channel='job';
+        UPDATE campus.feed_article SET title=title,verified=now(),detail_checked=now() WHERE channel='job'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(before, stamp().await.unwrap());
     let again = browse(router, 2, LIST, Some(&old)).await;
     assert_eq!(again.0, 304);
     assert!(again.2.is_empty());
@@ -576,6 +585,12 @@ async fn team_load() {
  FROM generate_series(1,10000) n;
  ANALYZE;").execute(&db).await.unwrap();
     let app = api(db);
+    for path in ["teams", "teams?view=home"] {
+        team_reads(&app, path).await;
+    }
+}
+
+async fn team_reads(app: &axum::Router, path: &'static str) {
     let mut jobs = tokio::task::JoinSet::new();
     let start = Instant::now();
     for u in 1..=100 {
@@ -585,10 +600,15 @@ async fn team_load() {
             let mut tag = None;
             for i in 0..30 {
                 let t = Instant::now();
-                let (code, next, data) = browse(&app, u, "teams", tag.as_deref()).await;
+                let (code, next, data) = browse(&app, u, path, tag.as_deref()).await;
                 times.push(t.elapsed().as_micros());
                 assert_eq!(code, if i == 0 { 200 } else { 304 });
                 if i == 0 {
+                    if path.ends_with("home") {
+                        let page = serde_json::from_slice::<Value>(&data).unwrap();
+                        assert!(page["mine"]["waiting"].is_number());
+                        assert!(!page["templates"].is_null());
+                    }
                     assert_eq!(
                         serde_json::from_slice::<Value>(&data).unwrap()["items"]
                             .as_array()
@@ -611,9 +631,9 @@ async fn team_load() {
     }
     times.sort_unstable();
     first.sort_unstable();
-    println!("first 100 p95={}us", first[95]);
+    println!("{path} first 100 p95={}us", first[95]);
     println!(
-        "teams 100 concurrent / {} requests {:?} p95={}us p99={}us",
+        "{path} 100 concurrent / {} requests {:?} p95={}us p99={}us",
         times.len(),
         start.elapsed(),
         times[2850],

@@ -1,3 +1,5 @@
+mod moderation;
+mod appearance;
 mod auth;
 mod tasks;
 mod browse;
@@ -193,6 +195,26 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
     if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('teams.room') IS NOT NULL").fetch_one(&mut *tx).await? {
         sqlx::raw_sql(include_str!("../../../migrations/033_teams.sql")).execute(&mut *tx).await?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM campus.browse_version WHERE kind='feed-home')")
+        .fetch_one(&mut *tx).await? {
+        sqlx::raw_sql(include_str!("../../../migrations/036_browse_versions.sql")).execute(&mut *tx).await?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regprocedure('academic.profile_version(bigint)') IS NOT NULL")
+        .fetch_one(&mut *tx).await? {
+        sqlx::raw_sql(include_str!("../../../migrations/038_identity.sql")).execute(&mut *tx).await?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('campus.profile_revision') IS NOT NULL")
+        .fetch_one(&mut *tx).await? {
+        sqlx::raw_sql(include_str!("../../../migrations/039_appearance.sql")).execute(&mut *tx).await?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('teams.publisher') IS NOT NULL")
+        .fetch_one(&mut *tx).await? {
+        sqlx::raw_sql(include_str!("../../../migrations/040_pairing.sql")).execute(&mut *tx).await?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('management.review_device') IS NOT NULL")
+        .fetch_one(&mut *tx).await? {
+        sqlx::raw_sql(include_str!("../../../migrations/041_moderation.sql")).execute(&mut *tx).await?;
+    }
     tx.commit().await
 }
 
@@ -257,6 +279,7 @@ fn shared_api(
         .route("/api/v1/school/{section}/refresh", post(school::refresh))
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
+        .merge(appearance::routes())
         .merge(tasks::routes())
         .merge(events::routes())
         .merge(notices::routes())
@@ -271,7 +294,7 @@ fn shared_api(
     routes
         .with_state(accounts.clone())
         .merge(friendship::routes(market.clone()))
-        .merge(market.routes())
+        .merge(market.routes().layer(axum::Extension(accounts.browse.clone())))
         .layer(middleware::from_fn_with_state(accounts, browse::shared))
         .layer(middleware::from_fn(conditional_content))
         .layer(middleware::from_fn(monitor))
@@ -328,10 +351,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         friendship::start(market.clone());
         friendship::worker(db.clone());
         tokio::spawn(teams::sweep(db.clone()));
+        tokio::spawn(daily::run(db.clone()));
         metrics::start(db.clone(), container).await?;
         // 过期清理独立于来源开关，外部请求仅在显式启用后运行。
         tokio::spawn(youpu_school::campus::run(db.clone()));
-        // 管理端空教室账号和个人任务分别授权，调度器本身不授予任何采集权限。
+        // 仅调度个人授权任务和历史配置清理。空教室复用当天首个学生端会话。
         tokio::spawn(youpu_school::scheduler::run(db.clone()));
         market
     };
@@ -342,6 +366,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let config = RustlsConfig::from_pem_file(dir.join("server.pem"), dir.join("key.pem")).await?;
         let teams = std::env::var("YOUPU_STUDENT_TEAMS").as_deref() == Ok("1");
         let app = https_api(accounts.clone(), market.clone(), teams);
+        let app = if std::env::var("YOUPU_MOBILE_MODERATION").as_deref() == Ok("1") {
+            app.merge(moderation::routes(db.clone()))
+        } else {
+            app
+        };
         let addr = std::net::SocketAddr::from((host, 18772));
         let serve = axum_server::tls_rustls::bind_rustls(addr, config)
             .serve(app.into_make_service());

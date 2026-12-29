@@ -71,10 +71,11 @@ private suspend fun readCampus(model: CampusModel, journal: JournalSession, sour
     }
     if (source == CampusSource.SCHEDULE) {
         if (model.weeks.isEmpty())
-            return CampusAnswer("课表尚未核实。请用教务账号登录并在课程表核对当前周。")
+            return CampusAnswer(model.scheduleMessage ?: "课表尚未核实，请在课程表中同步。")
         val current = model.weeks.singleOrNull { it.onDate(today) != null }?.number ?: model.currentWeek
         val result = scheduleAnswer(model.weeks,current,today,agendaDates(text,query,today),query,text)
-        val label = if (model.localAcademics || model.busy || model.error != null) "本机课表，未核实最新变化" else "本机课表"
+        val label = if (model.localAcademics || model.busy || model.error != null || model.scheduleMessage != null)
+            "本机课表，未核实最新变化" else "本机课表"
         return result.copy(heading = "$label · ${result.heading}")
     }
     ToolRegistry.section(source)?.let { section ->

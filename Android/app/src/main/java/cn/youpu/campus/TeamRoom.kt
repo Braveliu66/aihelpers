@@ -20,8 +20,11 @@ import java.util.UUID
 private fun PersonCard(row:JSONObject){
     val name=row.str("nickname")
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        AccountAvatar(AccountAppearance(name,row.str("avatar")),name,36)
-        Text(name,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+        if(row.has("avatarVersion"))PublishedBy(row,Modifier.weight(1f))
+        else {
+            AccountAvatar(AccountAppearance(name,row.str("avatar")),name,36)
+            Text(name,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+        }
         if(row.optBoolean("leader"))Text("队长",color=MaterialTheme.colorScheme.primary)
         if(row.optBoolean("confirmed"))TeamSmall("已确认")
     }
@@ -56,7 +59,8 @@ private fun TeamSummary(h:TeamHub,journal:JournalSession,t:JSONObject,ended:Bool
     val cap=info.optInt("capacity")
     val open=!ended&&!t.optBoolean("closed")&&h.time<info.optLong("deadline")
     TeamPanel(true){
-        TeamSmall(info.str("kind")+" · "+t.str("captain")+" · $count/$cap 人")
+        TeamSmall(info.str("kind")+" · $count/$cap 人")
+        t.optJSONObject("byline")?.let{PublishedBy(it)} ?: TeamSmall(t.str("captain"))
         TeamHeading(info.str("title"))
         Text(teamTime(info.optLong("start"))+" — "+teamTime(info.optLong("end")))
         TeamSmall(info.strings("fields").joinToString(" · "))
@@ -189,7 +193,10 @@ internal fun TeamRoom(h:TeamHub,journal:JournalSession){
                         items(h.posts,key={it.getLong("seq")}){p->
                             val own=p.optBoolean("own")
                             Column(Modifier.fillMaxWidth().animateItem(),horizontalAlignment=if(chat&&own)Alignment.End else Alignment.Start){
-                                TeamSmall(p.str("name")+" · "+teamTime(p.getLong("created")))
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                                    p.optJSONObject("byline")?.let { PublishedBy(it) } ?: TeamSmall(p.str("name"))
+                                    TeamSmall(teamTime(p.getLong("created")))
+                                }
                                 Column(Modifier.fillMaxWidth(if(chat).87f else 1f).background(if(own)c.primaryContainer else c.surface,RoundedCornerShape(18.dp)).padding(12.dp)){
                                     if(!p.isNull("reply"))TeamSmall("引用 · "+(bySeq[p.optLong("reply")]?.str("body")?.take(48)?:"较早的内容"))
                                     Text(p.str("body"))

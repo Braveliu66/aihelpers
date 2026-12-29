@@ -68,13 +68,53 @@ pub fn revoke_profile(state: &Accounts, profile: uuid::Uuid) -> Result<(), Statu
 
 pub fn take_verified(s: &Accounts, key: &[u8]) -> Option<(String, Vec<u8>, uuid::Uuid)> {
     access(s, key, |flow| match &*flow.status.borrow() {
-        Stage::Verified | Stage::Ready { .. } | Stage::ScheduleFailed(_, true) => flow
+        Stage::Portal
+        | Stage::Schedule
+        | Stage::Ready { .. }
+        | Stage::CollectingWithoutSchedule(_)
+        | Stage::ScheduleFailed(_) => flow
             .student
             .take()
             .map(|user| (user, flow.device_digest.clone(), flow.profile)),
         _ => None,
     })
     .flatten()
+}
+
+// 校方已确认的直登不因后台资料或课表暂不可用而退回登录。
+fn failed_stage(stage: Stage, reason: &'static str, refresh: Option<Refresh>) -> Stage {
+    if matches!(reason, "identity_mismatch" | "identity_inactive") {
+        return Stage::Failed(reason);
+    }
+    match stage {
+        Stage::Portal if refresh.is_none() => Stage::ScheduleFailed(match reason {
+            "jwts_browser_error"
+            | "jwts_connection_reset"
+            | "jwts_connection_closed"
+            | "jwts_connection_refused"
+            | "school_https_warning"
+            | "school_tls_error"
+            | "school_network_timeout"
+            | "school_dns_error"
+            | "school_proxy_error" => reason,
+            _ => "profile_unavailable",
+        }),
+        Stage::Schedule if refresh.is_none_or(|r| r.section == "schedule") => {
+            Stage::ScheduleFailed(reason)
+        }
+        Stage::Ready {
+            owner, term, week, ..
+        } => Stage::Ready {
+            owner,
+            term,
+            week,
+            collecting: None,
+            warning: Some(reason),
+        },
+        Stage::CollectingWithoutSchedule(_) => Stage::ScheduleFailed("no_schedule"),
+        other @ Stage::ScheduleFailed(_) => other,
+        _ => Stage::Failed(reason),
+    }
 }
 
 pub async fn start(State(state): State<Accounts>, Json(input): Json<Credentials>) -> Reply {
@@ -89,6 +129,7 @@ pub(crate) async fn refresh_section(
 ) -> Reply {
     let section = youpu_school::sync::SECTIONS
         .into_iter()
+        .chain(["rooms"])
         .find(|&s| s == section)
         .ok_or(StatusCode::BAD_REQUEST)?;
     // 非课表栏目必须由平台会话与原设备共同授权，不接受短期流程票据。
@@ -244,29 +285,13 @@ async fn begin(state: Accounts, input: Credentials, refresh: Option<Refresh>) ->
             }
             Err(reason) => {
                 eprintln!("MOBILE_LOGIN {reason}");
-                v.expires = Instant::now() + Duration::from_secs(60);
-                let failure = match tx.borrow().clone() {
-                    Stage::Ready {
-                        owner, term, week, ..
-                    } => {
-                        v.expires = Instant::now() + Duration::from_secs(900);
-                        Stage::Ready {
-                            owner,
-                            term,
-                            week,
-                            collecting: None,
-                            warning: Some(reason),
-                        }
-                    }
-                    Stage::Verified | Stage::Portal
-                        if refresh.is_some_and(|r| r.section != "schedule") =>
-                    {
-                        Stage::Failed(reason)
-                    }
-                    Stage::Verified => Stage::ScheduleFailed(reason, true),
-                    Stage::Portal => Stage::ScheduleFailed(reason, false),
-                    _ => Stage::Failed(reason),
+                let failure = failed_stage(tx.borrow().clone(), reason, refresh);
+                let ttl = if matches!(failure, Stage::Ready { .. } | Stage::ScheduleFailed(_)) {
+                    900
+                } else {
+                    60
                 };
+                v.expires = Instant::now() + Duration::from_secs(ttl);
                 tx.send_replace(failure);
             }
         });
@@ -286,10 +311,13 @@ pub async fn status(State(state): State<Accounts>, headers: HeaderMap) -> Reply 
                 Stage::Queued(position) => json!({"state":"queued","position":position}),
                 Stage::Login(step) => json!({"state":"login","step":step}),
                 Stage::Password => json!({"state":"password"}),
-                Stage::Portal => json!({"state":"portal"}),
-                Stage::Verified => json!({"state":"portal","identityVerified":true}),
-                Stage::ScheduleFailed(reason, verified) => {
-                    json!({"state":"schedule_failed","reason":reason,"identityVerified":verified})
+                Stage::Portal => json!({"state":"portal","identityVerified":true,"collecting":"profile"}),
+                Stage::Schedule => json!({"state":"portal","identityVerified":true}),
+                Stage::CollectingWithoutSchedule(section) => json!({
+                    "state":"portal", "identityVerified":true, "reason":"no_schedule", "collecting":section
+                }),
+                Stage::ScheduleFailed(reason) => {
+                    json!({"state":"schedule_failed","reason":reason,"identityVerified":true})
                 }
                 Stage::Choose => json!({"state":"choose"}),
                 Stage::Selected(hint) => json!({"state":"selected","hint":hint}),
@@ -376,7 +404,7 @@ mod tests {
         let exchange = || {
             let secret = token();
             let (action, _) = mpsc::channel(1);
-            let (_, status) = watch::channel(Stage::ScheduleFailed("no_schedule", true));
+            let (_, status) = watch::channel(Stage::Portal);
             state.mobile.lock().unwrap().insert(
                 digest(&secret),
                 Flow {
@@ -437,6 +465,22 @@ mod tests {
         )
         .await;
         assert!(saved.is_ok());
+        let empty = crate::school::snapshot(
+            State(state.clone()),
+            headers.clone(),
+            axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(empty["weeks"], json!([]));
+        assert_eq!(
+            crate::auth::me(State(state.clone()), headers.clone())
+                .await
+                .unwrap()
+                .0["authenticated"],
+            true
+        );
         sqlx::query("INSERT INTO academic.schedules(owner,scope,item,data) VALUES($1,'term','3',$2),($1,'term','total',$3)")
             .bind(identity).bind(json!({"term":"term","week":3})).bind(json!({"term":"term"}))
             .execute(&db).await.unwrap();
@@ -463,7 +507,7 @@ mod tests {
             2
         );
         let key = digest(linked["token"].as_str().unwrap());
-        for section in youpu_school::sync::SECTIONS {
+        for section in youpu_school::sync::SECTIONS.into_iter().chain(["rooms"]) {
             assert_eq!(
                 refresh_section(state.clone(), &key, token(), section)
                     .await
@@ -479,7 +523,7 @@ mod tests {
             );
         }
         assert_eq!(
-            refresh_section(state.clone(), &key, device.clone(), "rooms")
+            refresh_section(state.clone(), &key, device.clone(), "jobs")
                 .await
                 .unwrap_err(),
             StatusCode::BAD_REQUEST
@@ -553,6 +597,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(schedule_owner(&state, &ticket), None);
+    }
+
+    #[test]
+    fn portal_login_survives_background_profile_failure() {
+        for reason in [
+            "portal_navigation_timeout",
+            "app_missing",
+            "profile_incomplete",
+        ] {
+            assert!(matches!(
+                failed_stage(Stage::Portal, reason, None),
+                Stage::ScheduleFailed("profile_unavailable")
+            ));
+        }
+        assert!(matches!(
+            failed_stage(Stage::Portal, "jwts_browser_error", None),
+            Stage::ScheduleFailed("jwts_browser_error")
+        ));
+        assert!(matches!(
+            failed_stage(Stage::Schedule, "no_schedule", None),
+            Stage::ScheduleFailed("no_schedule")
+        ));
+        assert!(matches!(
+            failed_stage(Stage::Schedule, "identity_mismatch", None),
+            Stage::Failed("identity_mismatch")
+        ));
+        assert!(matches!(
+            failed_stage(Stage::Portal, "identity_inactive", None),
+            Stage::Failed("identity_inactive")
+        ));
+        assert!(matches!(
+            failed_stage(
+                Stage::Schedule,
+                "load_timeout",
+                Some(Refresh {
+                    owner: 1,
+                    section: "exams"
+                })
+            ),
+            Stage::Failed("load_timeout")
+        ));
     }
 
     #[tokio::test]
@@ -636,16 +721,24 @@ mod tests {
         assert!(resend().await.is_ok());
         assert!(matches!(rx.recv().await, Some(Action::Send)));
         assert!(matches!(resend().await, Err(StatusCode::CONFLICT)));
+        // 门户确认之前不可交换，成功后无需等待个人信息页，也不能用登录票据直接读课表。
+        assert_eq!(take_verified(&state, &key), None);
         tx.send_replace(Stage::Portal);
         assert_eq!(schedule_owner(&state, &key), None);
         assert_eq!(
             super::status(State(state.clone()), headers.clone())
                 .await
                 .unwrap()
-                .0["state"],
-            "portal"
+                .0,
+            json!({"state":"portal","identityVerified":true,"collecting":"profile"})
+        );
+        assert_eq!(
+            take_verified(&state, &key).map(|v| v.0).as_deref(),
+            Some("test-user")
         );
         assert_eq!(take_verified(&state, &key), None);
+        // 另一次流程可能在手机首次轮询前就遇到后台错误。
+        access(&state, &key, |flow| flow.student = Some("test-user".into()));
         tx.send_replace(Stage::SectionReady {
             section: "exams",
             warning: Some("term_not_open"),
@@ -660,16 +753,43 @@ mod tests {
         assert!(section.get("week").is_none());
         assert_eq!(schedule_owner(&state, &key), None);
         assert_eq!(take_verified(&state, &key), None);
-        tx.send_replace(Stage::ScheduleFailed("identity_mismatch", false));
+        tx.send_replace(failed_stage(
+            Stage::Portal,
+            "portal_navigation_timeout",
+            None,
+        ));
+        assert_eq!(
+            super::status(State(state.clone()), headers.clone())
+                .await
+                .unwrap()
+                .0,
+            json!({"state":"schedule_failed","reason":"profile_unavailable","identityVerified":true})
+        );
+        assert_eq!(
+            take_verified(&state, &key).map(|v| v.0).as_deref(),
+            Some("test-user")
+        );
+        access(&state, &key, |flow| flow.student = Some("test-user".into()));
+        tx.send_replace(failed_stage(Stage::Schedule, "identity_mismatch", None));
         assert_eq!(take_verified(&state, &key), None);
-        tx.send_replace(Stage::ScheduleFailed("week_changed", true));
+        tx.send_replace(Stage::CollectingWithoutSchedule("exams"));
+        let ongoing = super::status(State(state.clone()), headers.clone())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(
+            ongoing,
+            json!({"state":"portal","identityVerified":true,"reason":"no_schedule","collecting":"exams"})
+        );
+        assert_eq!(schedule_owner(&state, &key), None);
+        tx.send_replace(Stage::ScheduleFailed("week_changed"));
         assert_eq!(schedule_owner(&state, &key), None);
         assert_eq!(
             take_verified(&state, &key).map(|v| v.0).as_deref(),
             Some("test-user")
         );
         assert_eq!(take_verified(&state, &key), None);
-        tx.send_replace(Stage::Verified);
+        tx.send_replace(Stage::Schedule);
         let verified = super::status(State(state.clone()), headers.clone())
             .await
             .unwrap()

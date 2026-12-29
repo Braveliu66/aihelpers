@@ -47,19 +47,23 @@ services:
     security_opt: ["no-new-privileges:true", "seccomp=../seccomp_profile.json"]
     shm_size: 512mb
     tmpfs: ["/tmp:mode=1777,size=256m"]
-    pids_limit: 512
+    pids_limit: 1024
     mem_limit: 3g
     environment:
       CAMPUS_DB: "${CAMPUS_DB:-youpu_campus}"
       YOUPU_METRICS_HOST: api
       YOUPU_HTTPS_DIR: /run/origin
       YOUPU_STUDENT_TEAMS: "${YOUPU_STUDENT_TEAMS:-0}"
+      YOUPU_MOBILE_MODERATION: "${YOUPU_MOBILE_MODERATION:-0}"
+      YOUPU_CAMPUS_WORKER: "${YOUPU_CAMPUS_WORKER:-1}"
+      YOUPU_ACADEMIC_WORKER: "${YOUPU_ACADEMIC_WORKER:-1}"
       YOUPU_REDIS_URL: redis://cache:6379/
     volumes:
       - ./start-https.sh:/run/start-https.sh:ro
       - ${DAILY_STATE:-../../.local/daily}/origin:/run/origin:ro
       - mobile:/app/.local/school-mobile
       - rooms:/app/.local/school-rooms
+      - collector-keys:/app/.local/collector-keys
       - walk:/app/.local/school-walk
       - ${DAILY_STATE:-../../.local/daily}/admin/scrape:/app/.local/admin/scrape:ro
     secrets: [database, relay, payload, task]
@@ -104,7 +108,9 @@ services:
     networks: [management, data]
     security_opt: ["no-new-privileges:true"]
     ports: ["127.0.0.1:18766:18766"]
-    volumes: ["${DAILY_STATE:-../../.local/daily}/admin:/app/.local/admin"]
+    volumes:
+      - ${DAILY_STATE:-../../.local/daily}/admin:/app/.local/admin
+      - collector-keys:/app/.local/collector-keys
     depends_on:
       db: {condition: service_healthy}
   prometheus:
@@ -144,6 +150,7 @@ volumes:
   cache: {external: true, name: "${DATA_PREFIX:-youpu-daily}-cache"}
   mobile: {external: true, name: "${DATA_PREFIX:-youpu-daily}-mobile"}
   rooms: {external: true, name: "${DATA_PREFIX:-youpu-daily}-rooms"}
+  collector-keys: {name: "${DATA_PREFIX:-youpu-daily}-collector-keys"}
   walk: {external: true, name: "${DATA_PREFIX:-youpu-daily}-walk"}
 secrets:
   database: {file: "${DAILY_STATE:-../../.local/daily}/database"}

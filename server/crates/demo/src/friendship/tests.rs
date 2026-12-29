@@ -56,8 +56,17 @@ async fn person(db: &PgPool, gender: &str) -> (i64, String) {
         false
     );
     request(db, &token, "GET", "profile", Value::Null, 403).await;
-    sqlx::query("INSERT INTO academic.enrollment_verification(account,subject,checked_at,valid_until,gender,enrolled) VALUES($1,$2,now(),now()+interval '1 day',$3,true)")
-   .bind(id).bind(&d).bind(gender).execute(db).await.unwrap();
+    let school_id:i64=sqlx::query_scalar("INSERT INTO school_identity(school,student,profile_id) VALUES('hitwh',uuidv7()::text,uuidv7()) RETURNING id").fetch_one(db).await.unwrap();
+    sqlx::query("UPDATE app_account SET school_subject=(SELECT browse_subject FROM school_identity WHERE id=$2) WHERE id=$1")
+        .bind(id).bind(school_id).execute(db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO academic.students(owner,scope,item,data) VALUES($1,'profile','profile',$2)",
+    )
+    .bind(school_id)
+    .bind(json!({"性别":if gender=="male" {"男"} else {"女"},"学院":"示例学院","年级":"2026"}))
+    .execute(db)
+    .await
+    .unwrap();
     (id, token)
 }
 #[tokio::test]
@@ -188,7 +197,6 @@ async fn registration_to_mutual_once() {
     crate::init(&db).await.unwrap();
     let (a, ta) = person(&db, "male").await;
     let (b, tb) = person(&db, "female").await;
-    sqlx::query("UPDATE academic.enrollment_verification SET grade='2026',college='示例学院' WHERE account=$1").bind(b).execute(&db).await.unwrap();
     let (_, tc) = person(&db, "male").await;
     let status = request(&db, &ta, "GET", "status", Value::Null, 200).await;
     assert_eq!(status["eligible"], true);
@@ -197,23 +205,13 @@ async fn registration_to_mutual_once() {
     let result = format!("rounds/{round}/result");
     for (t, mode, target) in [(&ta, "combined", "female"), (&tb, "partner", "male")] {
         let mut card = request(&db, t, "GET", "profile", Value::Null, 200).await;
-        if t == &tb {
-            use base64::{Engine, engine::general_purpose::STANDARD};
-            for invalid in [
-                "https://example.org/photo.jpg",
-                "data:image/jpeg;base64,AAAA",
-            ] {
-                card["avatar"] = json!(invalid);
-                request(&db, t, "PUT", "profile", card.clone(), 400).await;
-            }
-            let mut photo = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new(&mut photo)
-                .encode_image(&image::RgbImage::new(128, 128))
-                .unwrap();
-            photo.extend_from_slice(b"private-marker");
-            card["avatar"] = json!(format!("data:image/jpeg;base64,{}", STANDARD.encode(photo)));
-        }
+        assert_eq!(card["nickname"], "校园同学");
+        assert_eq!(card["avatar"], "");
         card["nickname"] = json!("未审核名字");
+        request(&db, t, "PUT", "profile", card.clone(), 400).await;
+        card.as_object_mut().unwrap().remove("nickname");
+        request(&db, t, "PUT", "profile", card.clone(), 400).await;
+        card.as_object_mut().unwrap().remove("avatar");
         card["intro"] = json!("未审核介绍");
         card["showGrade"] = json!(true);
         card["showCollege"] = json!(true);
@@ -221,19 +219,9 @@ async fn registration_to_mutual_once() {
         request(&db, t, "PUT", "profile", card.clone(), 400).await;
         card.as_object_mut().unwrap().remove("gender");
         request(&db, t, "PUT", "profile", card, 200).await;
-        if t == &tb {
-            use base64::{Engine, engine::general_purpose::STANDARD};
-            let mine = request(&db, t, "GET", "profile", Value::Null, 200).await;
-            let jpeg = mine["avatar"]
-                .as_str()
-                .unwrap()
-                .strip_prefix("data:image/jpeg;base64,")
-                .unwrap();
-            assert!(!STANDARD.decode(jpeg).unwrap().ends_with(b"private-marker"));
-            let pending:Value=sqlx::query_scalar("SELECT content FROM friendship.review WHERE account=$1 AND kind='card' AND state='pending'")
-                .bind(b).fetch_one(&db).await.unwrap();
-            assert_eq!(pending["avatar"], mine["avatar"]);
-        }
+        let pending:Value=sqlx::query_scalar("SELECT content FROM friendship.review WHERE account=$1 AND kind='card' AND state='pending'")
+            .bind(if t==&tb{b}else{a}).fetch_one(&db).await.unwrap();
+        assert_eq!(pending, json!({"intro":"未审核介绍"}));
         let c = request(&db, t, "GET", "questions", Value::Null, 200).await;
         assert_eq!(c["items"].as_array().unwrap().len(), 12);
         request(
@@ -241,7 +229,7 @@ async fn registration_to_mutual_once() {
             t,
             "PUT",
             "answers",
-            json!({"version":c["version"],"answers":{"q1":0,"q3":1}}),
+            json!({"version":c["version"],"answers":{"q1":0,"q2":2,"q3":1,"q4":0}}),
             200,
         )
         .await;
@@ -250,7 +238,7 @@ async fn registration_to_mutual_once() {
             t,
             "PUT",
             "activities",
-            json!({"activities":[{"id":"badminton","slots":["6:afternoon"],"level":2,
+            json!({"activities":[{"id":"badminton","confirmed":true,"slots":["6:afternoon"],"level":2,
        "desiredLevel":2,"frequency":2,"goal":"共同进步","longTerm":true,"note":"未审核补充"}]}),
             200,
         )
@@ -288,6 +276,10 @@ async fn registration_to_mutual_once() {
             request(&db, t, "PUT", &reg, body.clone(), 200).await;
         }
         assert_eq!(request(&db, t, "GET", &reg, Value::Null, 200).await, body);
+        assert_eq!(
+            request(&db, t, "GET", "status", Value::Null, 200).await["registration"],
+            body
+        );
     }
     request(
         &db,
@@ -314,6 +306,9 @@ async fn registration_to_mutual_once() {
     request(&db, &ta, "GET", &result, Value::Null, 404).await;
     sqlx::query("UPDATE friendship.round SET cutoff=now()-interval '1 hour',reveal_at=now()+interval '1 minute' WHERE id=$1::text::date")
     .bind(round).execute(&db).await.unwrap();
+    let computing = request(&db, &ta, "GET", "status", Value::Null, 200).await;
+    assert_eq!(computing["resultState"], "computing");
+    assert_eq!(computing["resultRoundId"], round);
     let (one, two) = tokio::join!(rounds::tick(&db), rounds::tick(&db));
     one.unwrap();
     two.unwrap();
@@ -329,7 +324,7 @@ async fn registration_to_mutual_once() {
         .await
         .unwrap();
     // 截止后、揭晓前校方修正性别，原组合不再满足双方偏好。
-    sqlx::query("UPDATE academic.enrollment_verification SET gender='male' WHERE account=$1")
+    sqlx::query("UPDATE academic.students SET data=jsonb_set(data,'{性别}',to_jsonb('男'::text)) WHERE owner=(SELECT owner FROM academic.verification_subject WHERE account=$1)")
         .bind(b)
         .execute(&db)
         .await
@@ -338,7 +333,7 @@ async fn registration_to_mutual_once() {
     request(&db, &ta, "GET", &result, Value::Null, 404).await;
     request(&db, &tb, "GET", &result, Value::Null, 404).await;
     // 复用同一组虚构数据继续验证正常揭晓。
-    sqlx::query("UPDATE academic.enrollment_verification SET gender='female' WHERE account=$1")
+    sqlx::query("UPDATE academic.students SET data=jsonb_set(data,'{性别}',to_jsonb('女'::text)) WHERE owner=(SELECT owner FROM academic.verification_subject WHERE account=$1)")
         .bind(b)
         .execute(&db)
         .await
@@ -383,31 +378,34 @@ async fn registration_to_mutual_once() {
     request(&db, &tc, "GET", &result, Value::Null, 404).await;
     let card = request(&db, &ta, "GET", &result, Value::Null, 200).await;
     assert_eq!(card["peer"]["gender"], "female");
-    assert_eq!(card["peer"]["avatar"], "avatar_01");
-    sqlx::query("UPDATE friendship.profile SET avatar=draft->>'avatar' WHERE account=$1")
-        .bind(b)
-        .execute(&db)
-        .await
-        .unwrap();
-    let approved = request(&db, &ta, "GET", &result, Value::Null, 200).await;
-    assert!(
-        approved["peer"]["avatar"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/jpeg;base64,")
-    );
+    assert!(card["peer"].get("avatar").is_none());
+    assert!(card["peer"]["avatarVersion"].is_null());
+    assert_eq!(card["peer"]["nickname"], "校园同学");
+    assert_eq!(card["relaxed"], false);
     assert_eq!(card["resultMode"], "partner");
     assert!(!card.to_string().contains("未审核"));
     assert!(!card.to_string().contains("真诚"));
     assert_eq!(card["peer"]["college"], "示例学院");
     assert_eq!(card["peer"]["grade"], "2026");
+    let published:Uuid=sqlx::query_scalar("INSERT INTO campus.profile_revision(account,nickname,avatar,state) VALUES($1,'新昵称','已清洗缩略图','approved') RETURNING id")
+        .bind(b).fetch_one(&db).await.unwrap();
+    let changed = request(&db, &ta, "GET", &result, Value::Null, 200).await;
+    assert_eq!(changed["peer"]["nickname"], "新昵称");
+    assert_eq!(changed["peer"]["avatarVersion"], json!(published));
+    assert!(!changed.to_string().contains("已清洗缩略图"));
+    sqlx::query("UPDATE campus.profile_revision SET state='old',avatar='' WHERE id=$1")
+        .bind(published)
+        .execute(&db)
+        .await
+        .unwrap();
     let mut hidden = request(&db, &tb, "GET", "profile", Value::Null, 200).await;
     hidden["showGrade"] = json!(false);
     hidden["showCollege"] = json!(false);
-    hidden["avatar"] = json!("avatar_03");
+    hidden.as_object_mut().unwrap().remove("nickname");
+    hidden.as_object_mut().unwrap().remove("avatar");
     request(&db, &tb, "PUT", "profile", hidden, 200).await;
     let redacted = request(&db, &ta, "GET", &result, Value::Null, 200).await;
-    assert_eq!(redacted["peer"]["avatar"], "avatar_03");
+    assert!(redacted["peer"]["avatarVersion"].is_null());
     assert!(redacted["peer"]["college"].is_null() && redacted["peer"]["grade"].is_null());
     assert_eq!(redacted["peer"]["gender"], "female");
     let decision = format!("matches/{}/decision", card["matchId"].as_str().unwrap());
@@ -501,11 +499,38 @@ async fn registration_to_mutual_once() {
         .await
         .unwrap()
     );
-    sqlx::query("UPDATE academic.enrollment_verification SET valid_until=now() WHERE account=$1")
+    sqlx::query("UPDATE school_identity SET active=false WHERE id=(SELECT owner FROM academic.verification_subject WHERE account=$1)")
         .bind(a)
         .execute(&db)
         .await
         .unwrap();
     request(&db, &ta, "GET", "history", Value::Null, 403).await;
     request(&db, &ta, "DELETE", "profile", Value::Null, 200).await;
+}
+
+#[test]
+fn account_photo_reencoded_without_metadata() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    for invalid in [
+        "https://example.org/photo.jpg",
+        "data:image/jpeg;base64,AAAA",
+    ] {
+        assert_eq!(clean_avatar(invalid), Err(INVALID));
+    }
+    let mut photo = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut photo)
+        .encode_image(&image::RgbImage::new(128, 128))
+        .unwrap();
+    photo.extend_from_slice(b"private-marker");
+    let cleaned = clean_avatar(&format!(
+        "data:image/jpeg;base64,{}",
+        STANDARD.encode(photo)
+    ))
+    .unwrap();
+    assert!(
+        !STANDARD
+            .decode(cleaned.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap()
+            .ends_with(b"private-marker")
+    );
 }

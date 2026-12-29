@@ -1,6 +1,6 @@
 -- 正文仅存在于卖方学校的临时库及收发设备，列表不读取消息正文。
 SELECT jsonb_build_object(
-    'id',t.id, 'item',g.id, 'peer',market.person(p,$2),
+    'id',t.id, 'item',g.id, 'peer',market.publisher(p,$2,campus.signature(a,NULL)),
     'selling',g.seller=$1,'state',t.state,'ended',coalesce(g.ended,''),
     'title',coalesce(i.title,''),'price',coalesce(i.price,0),'photo',i.photo IS NOT NULL,
     'reserved',i.reserved IS NOT NULL,'reservedHere',coalesce(i.reserved=t.id,false),
@@ -11,6 +11,7 @@ SELECT jsonb_build_object(
     'folded',f.owner IS NOT NULL,'mode',coalesce(r.mode,'normal'),'blocked',blocked)
 FROM market.thread t JOIN market.grp g ON g.id=t.group_id
 JOIN market.people p ON p.account_id=CASE WHEN t.buyer=$1 THEN g.seller ELSE t.buyer END
+JOIN campus.appearance a ON a.account=p.account_id
 LEFT JOIN market.visible_items($1,$2) v ON v.id=g.id
 LEFT JOIN market.item i ON i.id=v.id
 LEFT JOIN market.fold f ON f.owner=$1 AND f.group_id=g.id

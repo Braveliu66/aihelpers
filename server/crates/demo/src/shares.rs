@@ -2,7 +2,7 @@ use crate::auth::{Accounts, Reply, bearer};
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, FromRequestParts, Path, Query,
+        DefaultBodyLimit, FromRequestParts, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
     http::{StatusCode, request::Parts},
@@ -123,7 +123,12 @@ struct Filters {
     offset: Option<i64>,
 }
 
-async fn feed(r: Reader, f: Filters, id: Option<Uuid>) -> Reply {
+async fn feed(
+    r: Reader,
+    f: Filters,
+    id: Option<Uuid>,
+    cache: Option<&crate::browse::Browse>,
+) -> Reply {
     let low = f.min_cents.unwrap_or(0);
     let high = f.max_cents.unwrap_or(MAX_CENTS);
     let offset = f.offset.unwrap_or_default();
@@ -180,20 +185,30 @@ async fn feed(r: Reader, f: Filters, id: Option<Uuid>) -> Reply {
     if id.is_some() {
         return items.pop().map(Json).ok_or(HIDDEN);
     }
+    crate::appearance::cards::Cards::Shares
+        .fill(&r.db, cache, &mut items)
+        .await?;
     Ok(Json(json!({"items":items,"hasMore":rows.len()>20})))
 }
 
-async fn list(r: Reader, q: Result<Query<Filters>, QueryRejection>) -> Reply {
-    feed(r, q.map_err(|_| INVALID)?.0, None).await
+async fn list(
+    r: Reader,
+    State(s): State<Accounts>,
+    q: Result<Query<Filters>, QueryRejection>,
+) -> Reply {
+    feed(r, q.map_err(|_| INVALID)?.0, None, Some(&s.browse)).await
 }
 async fn detail(r: Reader, Path(id): Path<Uuid>) -> Reply {
-    feed(r, Filters::default(), Some(id)).await
+    feed(r, Filters::default(), Some(id), None).await
 }
 
-async fn photo(r: Reader, Path(id): Path<Uuid>) -> Reply {
-    let jpeg: Vec<u8> = sqlx::query_scalar(
-        "SELECT f.jpeg FROM sharing.photo f JOIN sharing.post p ON p.id=f.post
-         WHERE f.id=$1 AND p.school=$2",
+async fn photo(
+    r: Reader,
+    State(state): State<Accounts>,
+    Path(id): Path<Uuid>,
+) -> crate::appearance::PhotoReply {
+    sqlx::query(
+        "SELECT FROM sharing.photo f JOIN sharing.post p ON p.id=f.post WHERE f.id=$1 AND p.school=$2",
     )
     .bind(id)
     .bind(r.school)
@@ -201,18 +216,29 @@ async fn photo(r: Reader, Path(id): Path<Uuid>) -> Reply {
     .await
     .map_err(db_error)?
     .ok_or(HIDDEN)?;
-    Ok(Json(json!({"jpeg":STANDARD.encode(jpeg)})))
+    crate::appearance::photo_json(Some(&state.browse), format!("share:{id}"), async {
+        sqlx::query_scalar("SELECT jpeg FROM sharing.photo WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&r.db)
+            .await
+            .map_err(db_error)?
+            .ok_or(HIDDEN)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Draft {
+    org_id: Option<Uuid>,
     tab: String,
     category: String,
     title: String,
     cents: i32,
     price_type: String,
+    #[serde(default)]
     link: String,
+    #[serde(default)]
     place: String,
     body: String,
     tried: bool,
@@ -222,6 +248,7 @@ struct Draft {
 #[test]
 fn share_links_need_an_explicit_web_origin() {
     let mut draft = Draft {
+        org_id: None,
         tab: "goods".into(),
         category: "其他".into(),
         title: "灯".into(),
@@ -233,6 +260,10 @@ fn share_links_need_an_explicit_web_origin() {
         tried: false,
         photos: vec!["cover".into()],
     };
+    assert!(draft.valid());
+    draft.link.clear();
+    assert!(draft.valid());
+    draft.tab = "food".into();
     assert!(draft.valid());
     for invalid in [
         "https:abc",
@@ -258,9 +289,9 @@ impl Draft {
             && (0..=MAX_CENTS).contains(&self.cents)
             && (self.price_type == "item" || (!goods && self.price_type == "person"))
             && valid_text(&self.body, 2000, self.tried)
-            && valid_text(&self.place, 160, !goods && self.link.is_empty())
+            && valid_text(&self.place, 160, false)
             && (1..=9).contains(&self.photos.len())
-            && ((!goods && self.link.is_empty())
+            && (self.link.is_empty()
                 || (valid_text(&self.link, 2048, true)
                     && !self.link.contains(['\\', '\r', '\n', '\t'])
                     && !self.link.contains(char::is_whitespace)
@@ -356,14 +387,17 @@ async fn write(r: Reader, id: Option<Uuid>, input: Input<Draft>) -> Reply {
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
     let mut tx = r.db.begin().await.map_err(db_error)?;
+    if let Some(org) = d.org_id {
+        crate::appearance::organization(&mut tx, org, r.account).await?;
+    }
     identify(&mut tx, r.account).await?;
     let sql = if id.is_some() {
         "UPDATE sharing.post SET tab=$3,category=$4,title=$5,cents=$6,price_type=$7,
             link=$8,place=$9,body=$10,tried=$11
-         WHERE school=$1 AND author=$2 AND id=$12 RETURNING id"
+         WHERE school=$1 AND author=$2 AND org IS NOT DISTINCT FROM $12 AND id=$13 RETURNING id"
     } else {
-        "INSERT INTO sharing.post(school,author,tab,category,title,cents,price_type,link,place,body,tried)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id"
+        "INSERT INTO sharing.post(school,author,tab,category,title,cents,price_type,link,place,body,tried,org)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id"
     };
     let mut query = sqlx::query_scalar::<_, Uuid>(sql)
         .bind(r.school)
@@ -376,7 +410,8 @@ async fn write(r: Reader, id: Option<Uuid>, input: Input<Draft>) -> Reply {
         .bind(d.link.trim())
         .bind(d.place.trim())
         .bind(d.body.trim())
-        .bind(d.tried);
+        .bind(d.tried)
+        .bind(d.org_id);
     if let Some(post) = id {
         query = query.bind(post)
     }

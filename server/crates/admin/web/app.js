@@ -102,7 +102,7 @@ function cards(v){
  const metrics=[['cpu','CPU 使用率',pct(v.cpu),(v.cores?.length||'—')+' 个逻辑核心'],['memory','内存使用率',pct(v.memory),bytes(v.used)+' / '+bytes(v.total)],['disk','磁盘使用率',pct(v.disk),'使用率最高的磁盘'],['net','网络速率',v.rx==null?'暂无数据':bytes(v.rx)+'/s','↑ '+bytes(v.tx)+'/s　↓ 下载']]
  return '<div class="grid four">'+metrics.map(([k,title,val,sub])=>`<section class="metric ${k}"><div>${icon(k)}${title}</div><b>${val}</b><small>${sub}</small><div class="spark" data-plot="${k==='net'?'rx':k}" data-unit=""></div></section>`).join('')+'</div>'
 }
-function state(r){return !r.permitted?pill('未授权或过期','gray'):r.running?pill(r.paused?'完成后暂停':'采集中','blue'):r.paused?pill('已暂停','gray'):r.last_error?pill('采集异常','red'):r.checked_at?pill('已核实'):pill('待采集','gray')}
+function state(r){return !r.permitted?pill('已停用','gray'):r.running?pill(r.paused?'完成后暂停':'采集中','blue'):r.paused?pill('已暂停','gray'):r.last_error?pill(r.last_error==='stale'?'超过两天未更新':'采集异常','red'):r.checked_at?pill('已核实'):pill('待采集','gray')}
 const group=(a,b)=>'<div class="grid">'+a+b+'</div>'
 const more=(k)=>btn('查看全部 '+icon('arrow'),'nav',k)
 function overview(v,o){
@@ -142,24 +142,20 @@ function jobs(o){
  group(plot('队列最长等待','wait','秒'),plot('公开采集异常','failed','栏'))+
  panel('公共栏目任务',table('栏目|最近尝试|耗时|15 天成功率|新增|更新|详情失败|待补正文|下次检查',sources.map(s=>[esc(s.name),stamp(s.attempt),duration(s.seconds),pct(s.rate),num(s.added),num(s.changed),num(s.failed),s.pending,s.paused?'已暂停':stamp(s.next_check)])),more('sources'))
 }
-const collectorActions={configure:'设置自动登录',verify:'核验',enable:'启用',disable:'停用',remove:'移除'}
-function collectorList(){
- const states={new:'待核验',verifying:'等待校方验证',ready:'已核验，未启用',enabled:'已启用',removing:'正在清理会话'}
- const errors={collector_denied:'收件人不可用或该学号已用于个人采集',recipient_unavailable:'请检查有谱收件账号',collector_key:'无法读取本机密钥，请检查服务目录',verification:'校方会话失效，请重新核验',verification_expired:'核验请求过期，请检查日常服务后重试',identity_mismatch:'与首次核验身份不一致',personal_profile_forbidden:'不能使用个人采集账号',login_closed:'已关闭登录窗口',login_timeout:'登录超时，请重新核验'}
- const rows=items.map(r=>{
-   const ops=({new:['configure','verify','remove'],verifying:['remove'],ready:['enable','configure','verify','remove'],enabled:['disable','remove'],removing:[]})[r.state]||[]
-   return [esc(r.alias)+(r.automatic?'<br><small>自动续登</small>':''),'哈工大（威海）<br><small>空闲教室和八栏公开资讯</small>',pill(r.waiting?'请在有谱 App 验证':r.running?'采集中':states[r.state],r.state==='enabled'?'':'gray'),
-      stamp(r.checked_at),esc(errors[r.last_error]||r.last_error||'—'),ops.map(op=>btn(op==='verify'&&(r.state==='ready'||r.last_error)?'重新核验':collectorActions[op],'collector-'+op,r.id)).join(' ')]
- })
- const coverage='<p>空闲教室每天 05:00 更新，校园资讯每天 08:00 更新。共用已核验账号的浏览器，资讯请求不带登录凭据。</p>'+
-   '<small>通知公告、学术讲座、信息公开、留学咨询、创新创业、就业信息、实习信息、专场招聘。各栏许可与暂停状态见下方。</small>'
- return panel('公共数据采集账号',coverage+table('专用别名|校区与用途|状态|空闲教室上次成功|异常|操作',rows),button('添加专用账号','collector-add'))
+function collectorList(rooms){
+ const states={waiting:'等待今天首次进入新教务平台',outside_term:'非教学期',running:'采集中',done:'已更新',interrupted:'采集中断，保留上次结果',failed:'采集失败，保留上次结果'}
+ const info=panel('空闲教室 · 威海校区',pairs({'今日状态':states[rooms?.state]||'暂时无法读取','上次成功':stamp(rooms?.checked_at)})+
+   '<p>教学期内，每天首次有人成功进入新教务平台时，系统会顺带更新全校空闲教室。公共库只保存教室和空闲时段。</p>')
+ if(!items.length)return info
+ const rows=items.map(r=>[esc(r.alias),r.state==='removing'?'清理中':'已停用',r.state==='removing'?'—':btn('移除','collector-remove',r.id)])
+ return info+panel('旧采集配置','<p>这些账号已停止自动登录。移除旧配置不会影响个人档案或公共数据更新。</p>'+table('别名|状态|操作',rows))
 }
 function sourceList(){
- return panel('校园公开信息',table('栏目|状态|文章|待补正文|最近尝试|最近核实|下次检查|操作',sources.map(s=>[btn(esc(s.name),'source',s.channel),state(s),s.articles,s.pending,stamp(s.attempt),stamp(s.checked_at),s.paused?'已暂停':stamp(s.next_check),s.permitted?button(s.paused?'恢复':'暂停','pause',s.channel):'—'])),'<small>北京时间 08:00 日更</small>')+panel('失败原因',table('栏目|最近错误',sources.filter(x=>x.last_error).map(s=>[esc(s.name),esc(s.last_error)])))
+ return panel('校园公开信息',table('栏目|状态|文章|新增|待补正文|最近心跳|上次成功|下次检查|操作',sources.map(s=>[btn(esc(s.name),'source',s.channel),state(s),s.articles,num(s.added),s.pending,stamp(s.heartbeat),stamp(s.checked_at),!s.permitted?'—':s.paused?'已暂停':stamp(s.next_check),(s.permitted?button(s.paused?'恢复':'暂停','pause',s.channel):'')+button(s.permitted?'停用':'启用','source-enable',s.channel)])),'<small>八个公开栏目按各自配置匿名采集，每天北京时间 08:00 更新，按原发布日期保留七个月</small>')+panel('失败原因',table('栏目|最近错误',sources.filter(x=>x.last_error).map(s=>[esc(s.name),esc(s.last_error==='stale'?'超过两天未更新':s.last_error)])))
 }
 const actions={events:'校园活动','notices/publish':'发布通知','notices/withdraw':'撤回通知','notices/receipts':'查看个人回执','auth/login':'管理员登录','auth/logout':'退出登录','auth/init':'初始化','auth/verify':'身份验证','auth/enroll':'开始绑定','auth/confirm':'验证器已更新','auth/password':'修改密码','accounts/status':'变更账号状态','accounts/revoke':'撤销会话','sources/pause':'调整采集','alerts/update':'处理告警','thresholds/update':'修改阈值'}
 const severity=a=>pill(({critical:'严重',warning:'警告',info:'提示'})[a.level]||a.level,({critical:'red',warning:'orange',info:'blue'})[a.level])
+Object.assign(actions,{'auth/review-device':'签发审核配对码','review-devices/revoke':'撤销审核手机','moderation/pair':'手机配对','moderation/approve':'手机审核通过','moderation/return':'手机退回修改','sources/enable':'启停采集来源','collectors/remove':'移除旧采集配置'})
 function listing(){
  const filter=(name,options)=>select(name,options,filters[name])
  let controls='',content=''
@@ -191,11 +187,13 @@ function listing(){
  }
  return (page==='alerts'?taskPanel():'')+'<section><form id="search">'+controls+'<button class="primary">查询</button></form>'+content+`<div class="pager">${index>1?button('上一页','prev'):''}第 ${index} 页${items.length===20?button('下一页','next'):''}</div></section>`
 }
-function security(){
+function security(devices){
  return group(panel('管理员安全',pairs({'当前管理员':user,'验证方式':'密码 + 验证器动态码'})+button('修改密码','password')+button('重新绑定验证器','enroll')),panel('桌面通知','<p>管理页面打开时通知新增待办、告警和恢复情况。</p>'+button('授权桌面通知','notify')))+
+ panel('手机审核','<p>仅授予投稿审核权限。修改管理员密码或重新绑定验证器会撤销全部手机授权。</p>'+button('配对审核手机','review-pair')+
+ table('设备|签发时间|状态|操作',devices.map(d=>[esc(d.label),stamp(d.created),d.paired?'已配对':'等待配对',btn('撤销','review-revoke',d.id)])))+
  panel('告警规则',table('监控项|触发阈值|持续条件|操作',values.map(v=>[esc(rules[v.key]),v.value,['cpu','memory','connections','p95','errors'].includes(v.key)?'连续 5 分钟'+(v.key==='errors'?'，至少 20 次请求':''):'超过阈值',btn('编辑','threshold',v.key)])))
 }
-const taskKinds={events:['校园活动待审','events'],eventReports:['活动举报与纠错','events/reports'],posts:['经验与求助待审','experiences'],reports:['经验举报','experiences/reports'],reviews:['交友资料待审','friendship/reviews'],appeals:['交友举报与申诉','friendship/reports'],sources:['采集失败或检查超期','sources'],collectors:['采集账号异常','sources'],jobs:['近 24 小时任务失败或待核验','jobs']}
+const taskKinds={events:['校园活动待审','events'],eventReports:['活动举报与纠错','events/reports'],posts:['经验与求助待审','experiences'],reports:['经验举报','experiences/reports'],reviews:['交友资料待审','friendship/reviews'],appeals:['交友举报与申诉','friendship/reports'],sources:['采集失败或检查超期','sources'],rooms:['今日空闲教室未能更新','sources'],jobs:['近 24 小时任务失败或待核验','jobs']}
 let tasks=null,previous
 function taskPanel(){
  if(!tasks)return panel('待处理事项','<p class="warn">暂时无法读取</p>')
@@ -236,7 +234,7 @@ async function load(quiet=false){
  if(!document.hidden&&!$('[name=range]').hidden&&!cached)requests.push(history)
  if(['overview','jobs','sources'].includes(page))requests.push('overview')
  if(listPage)requests.push(page==='sources'?'collectors':page+'?'+new URLSearchParams({...filters,page:index}))
- if(page==='security')requests.push('thresholds')
+ if(page==='security')requests.push('thresholds','review-devices')
  const byPath=new Map(requests.map(p=>[p,null]))
  for(const p of byPath.keys())byPath.set(p,api(p))
  const results=await Promise.allSettled(requests.map(p=>byPath.get(p)))
@@ -256,10 +254,10 @@ async function load(quiet=false){
  if(document.hidden||quiet&&(dlg.open||document.querySelector('main form:focus-within')))return
  const offsets=[...document.querySelectorAll('.scroll')].map(x=>x.scrollLeft)
  sources=o?.sources||[];items=listPage?results.at(-1).value?.items||[]:[];values=result('thresholds')?.items||[]
- const view=({overview:()=>overview(v,o||{}),resources:()=>resources(v),api:()=>performance(v,h),database:()=>database(v),jobs:()=>jobs(o||{}),sources:sourceList,security})[page]||listing
+ const view=({overview:()=>overview(v,o||{}),resources:()=>resources(v),api:()=>performance(v,h),database:()=>database(v),jobs:()=>jobs(o||{}),sources:sourceList,security:()=>security(result('review-devices')?.items||[])})[page]||listing
  const plots=cached?[...document.querySelectorAll('[data-plot]')]:[]
  if(!plots.length)dispose()
- $('#content').innerHTML=fail+(page==='sources'?collectorList():'')+(page==='friendship'?friendship.render(results.at(-1).value,filters,index):view())
+ $('#content').innerHTML=fail+(page==='sources'?collectorList(result('collectors')?.rooms):'')+(page==='friendship'?friendship.render(results.at(-1).value,filters,index):view())
  document.querySelectorAll('.scroll').forEach((x,i)=>x.scrollLeft=offsets[i]||0)
  if(plots.length)document.querySelectorAll('[data-plot]').forEach((x,i)=>x.replaceWith(plots[i]))
  else charts(h,range)
@@ -306,20 +304,7 @@ async function action(a,k){
  if(a.startsWith('notice-'))return notices.action(a.slice(7),k,items)
  if(a.startsWith('friend-'))return friendship.action(a.slice(7),k)
  const id=Number(k),row=items.find(x=>x.id===id),s=sources.find(x=>x.channel===k)
- if(a==='collector-add')return confirmAction('添加公共采集账号','哈工大（威海） · 空闲教室和八栏公开资讯。添加后默认停用。先填写用途别名，添加后点「设置自动登录」绑定教务专用账号。','collectors/add',
-   {school:'hitwh',campus:'威海',section:'rooms'},input('alias','专用别名（英文字母开头）','text','pattern="[a-zA-Z][a-zA-Z0-9_\\-]{0,39}" maxlength="40"'))
- if(a.startsWith('collector-')&&row){
-   const op=a.slice('collector-'.length)
-   if(op==='configure')return modal('设置自动登录 · '+row.alias,
-     '<p>仅限已获授权的威海校区公共采集专用账号。服务器加密保存账号和密码，移除账号后清除。保存后立即核验，通过后需单独启用。</p>'+
-     input('student','专用教务学号','text','inputmode="numeric" pattern="[0-9]{4,32}" autocomplete="off"')+
-     input('password','教务密码','password','maxlength="512" autocomplete="new-password"')+
-     input('recipient','管理员有谱编号（用户管理 → 用户列表，填数字）','text','inputmode="numeric" pattern="[1-9][0-9]*"')+
-     '<label class="collector-consent"><input type="checkbox" required>已获授权，允许服务器自动续登，并将验证请求发给该账号</label>',
-     async data=>{try{await api('collectors/configure',{id,...data,authorized:true,reason:'授权自动续登'})}finally{const field=dlg.querySelector('input[name=password]');if(field)field.value=''}})
-   const note={verify:row.automatic?'将使用保存的专用账号重新验证，需要验证码时请打开指定有谱账号的消息中心。':'请在服务电脑弹出的独立校方窗口完成验证，不能使用个人采集账号。核验成功后需单独启用。',enable:'使用本专用浏览器更新空闲教室和已获准的八栏公开资讯。各栏目独立控制，同一校区只启用一个账号。',disable:'停止后续采集，未完成的数据不会发布。',remove:'停止采集并清除该专用账号的校方会话。'}
-   return confirmAction(collectorActions[op]+' · '+row.alias,note[op],'collectors/'+op,{id})
- }
+ if(a==='collector-remove'&&row)return confirmAction('移除旧配置 · '+row.alias,'清除旧采集账号保存的密码和专用浏览器会话，保留个人档案。','collectors/remove',{id})
  switch(a){
  case 'nav':if(location.hash.slice(1)!==k)location.hash=k;else document.body.classList.remove('expanded');break
  case 'menu':document.body.classList.toggle('expanded');break
@@ -340,7 +325,8 @@ async function action(a,k){
  case 'close':dlg.close();break
  case 'logout':await api('auth/logout',{});login();break
  case 'source':modal(s.name,pairs({'最近尝试':stamp(s.attempt),'最近核实':stamp(s.checked_at),'下次检查':stamp(s.next_check),'执行耗时':duration(s.seconds),'成功率':pct(s.rate),'新增':s.added,'更新':s.changed,'失败':s.failed,'待补正文':s.pending,'最近错误':s.last_error||'无'}));break
- case 'pause':confirmAction(s.paused?'恢复采集':'暂停采集',s.name+(s.paused?' 将按原计划检查，不立即重采。':' 将停止领取新任务，在途任务继续，原有文章按原规则保留。'),'sources/pause',{channel:k,paused:!s.paused});break
+ case 'source-enable':confirmAction(s.permitted?'停用栏目':'启用栏目',s.name+(s.permitted?' 将停止采集并移除已存文章，若需保留请使用暂停。':' 将按北京时间 08:00 日更，错过时补采。'),'sources/enable',{channel:k,enabled:!s.permitted});break
+ case 'pause':confirmAction(s.paused?'恢复采集':'暂停采集',s.name+(s.paused?' 将按原计划检查，到期时补采。':' 将停止领取新任务，在途任务继续，原有文章按原规则保留。'),'sources/pause',{channel:k,paused:!s.paused});break
  case 'article':{
     const x=(await api('articles?id='+encodeURIComponent(k))).items[0]
     if(!x)throw Error('内容已不可用')
@@ -355,6 +341,14 @@ async function action(a,k){
  case 'confirm':case 'mute':confirmAction(a==='mute'?'静默一小时':'确认告警',rules[row.key],'alerts/update',{id,action:a});break
  case 'threshold':confirmAction('修改阈值',rules[k],'thresholds/update',{key:k},input('value','新阈值','number',`min="0" step="any" value="${values.find(v=>v.key===k).value}"`));break
  case 'notify':notify(window.Notification&&await Notification.requestPermission()==='granted'?'已开启桌面通知':'通知不可用，请检查浏览器权限和证书');break
+ case 'review-revoke':confirmAction('撤销审核权限','该手机和未领取的配对码会立即失效。','review-devices/revoke',{id:k});break
+ case 'review-pair':{
+    modal('配对审核手机',input('label','设备名称','text','maxlength="40"')+input('password','管理员密码','password')+
+       input('code','新的 6 位动态码','text','pattern="[0-9]{6}" inputmode="numeric"'),async data=>{
+        const r=await api('auth/review-device',data)
+        modal('在审核手机上输入配对码','<p>5 分钟内使用一次，请勿转发。</p><code>'+esc(r.code.match(/.{4}/g).join(' '))+'</code>')
+        dlg.addEventListener('close',()=>{dlg.replaceChildren();load()},{once:true})
+    });break}
  case 'password':case 'enroll':{
     const code=input('code','新的 6 位动态码','text','pattern="[0-9]{6}" inputmode="numeric"')
     modal(a==='password'?'修改密码':'重新绑定验证器',input('password','当前密码','password')+(a==='password'?input('nextPassword','新密码（8–128 位）','password','minlength="8"'):'')+code,async data=>{

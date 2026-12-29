@@ -203,6 +203,31 @@ pub async fn init(db: &PgPool) -> Result<()> {
         sqlx::raw_sql(include_str!("../../../migrations/035_organization.sql"))
             .execute(&mut *tx).await.map_err(|_| "organization_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT to_regprocedure('campus.feed_expiry(date)') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/037_collection.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "collection_schema_failed")?;
+    }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='school_room_run'::regclass
+         AND attname='run_token' AND NOT attisdropped)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/042_room_run.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "room_run_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 
@@ -228,7 +253,7 @@ pub async fn enqueue(db: &PgPool, id: i64, section: &str, scope: &str) -> Result
         "INSERT INTO school_job(owner,section,scope)
  SELECT id,$2,$3 FROM school_identity WHERE id=$1 AND active
  ON CONFLICT(owner,section,scope) WHERE state IN ('queued','running','partial') AND reason IS NULL
- DO UPDATE SET structured=true RETURNING id",
+ DO UPDATE SET structured=true,periodic=false RETURNING id",
     )
     .bind(id)
     .bind(section)
@@ -348,6 +373,12 @@ pub async fn save(
     let mut tx = db.begin().await.map_err(|_| "begin_failed")?;
     sqlx::query("SELECT j.id FROM school_job j JOIN school_identity i ON i.id=j.owner WHERE j.id=$1 AND owner=$2 AND section=$3 AND active AND (NOT periodic OR background_until>now()) AND reason IS NULL AND state IN ('queued','running','partial') FOR UPDATE")
  .bind(job).bind(id).bind(section).fetch_one(&mut *tx).await.map_err(|_|"cancelled")?;
+    if section=="profile" && !matches!(records[0].data["性别"].as_str(),Some("男"|"女"))
+        && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM academic.students
+            WHERE owner=$1 AND data->>'性别' IN ('男','女'))")
+        .bind(id).fetch_one(&mut *tx).await.map_err(|_|"read_failed")? {
+        return Err("gender_unverified");
+    }
     if section == "schedule" {
         let term = records[0].data["term"].as_str().ok_or("missing_term")?;
         if !records.iter().all(|r| r.data["term"] == term) {
@@ -421,13 +452,16 @@ pub async fn save(
 pub async fn due(db: &PgPool, id: i64) -> Result<u64> {
     let sql="WITH local_clock AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS today)
  INSERT INTO school_job(owner,section,scope,periodic)
- SELECT i.id,q.s,CASE WHEN q.s IN ('exams','cet') THEN 'all' ELSE 'refresh' END,true FROM school_identity i CROSS JOIN local_clock
- CROSS JOIN (VALUES ('exams'),('scores'),('gpa'),('cet')) q(s)
+ SELECT i.id,q.s,CASE WHEN q.s IN ('exams','cet','innovation') THEN 'all' ELSE 'refresh' END,true FROM school_identity i CROSS JOIN local_clock
+ CROSS JOIN (VALUES ('exams'),('scores'),('gpa'),('innovation'),('cet')) q(s)
  WHERE i.id=$1 AND i.active AND i.background_until>now()
  AND (q.s<>'cet' OR i.cet_release<=today)
- AND NOT EXISTS(SELECT 1 FROM school_job j WHERE j.owner=i.id AND j.structured AND j.section=q.s
- AND (j.created_at AT TIME ZONE 'Asia/Shanghai')::date >=
- CASE WHEN q.s='cet' THEN i.cet_release WHEN (q.s='exams' AND i.exam_daily_until>=today) OR (q.s IN ('scores','gpa') AND i.score_daily_until>=today) THEN today ELSE today-6 END)
+ AND NOT EXISTS(SELECT FROM school_job j WHERE j.owner=i.id AND j.structured AND j.section=q.s
+ AND j.scope NOT LIKE 'term:%' AND (
+   (j.state IN ('queued','running','partial') AND j.reason IS NULL)
+   OR (j.state='failed' AND j.updated_at>now()-interval '1 hour')
+   OR (j.state IN ('done','verification','cancelled','partial') AND (j.updated_at AT TIME ZONE 'Asia/Shanghai')::date >=
+   CASE WHEN q.s='cet' THEN i.cet_release WHEN (q.s='exams' AND i.exam_daily_until>=today) OR (q.s IN ('scores','gpa') AND i.score_daily_until>=today) THEN today ELSE today-6 END)))
  ON CONFLICT DO NOTHING";
     Ok(sqlx::query(sql)
         .bind(id)
@@ -436,8 +470,37 @@ pub async fn due(db: &PgPool, id: i64) -> Result<u64> {
         .map_err(|_| "schedule_failed")?
         .rows_affected())
 }
+
+// 学期和日期在同一条语句确定，所有实例共享 (school, run_date) 唯一约束。
+pub(crate) async fn claim_room_day(
+    db: &PgPool,
+    local_time: Option<&str>,
+    // 仅手动重试可传入刚读取的行版本。若其他人已领取或发布，旧版本不可再用。
+    retry: Option<&str>,
+) -> Result<Option<(String, i32, i32, String)>> {
+    sqlx::query_as(
+        "WITH calendar AS (
+            SELECT school, today, (today-starts)/7+1 first_week, (ends-starts)/7+1 last_week
+            FROM campus.feed_term,
+              (SELECT coalesce($1::text::timestamp, now() AT TIME ZONE 'Asia/Shanghai')::date today) d
+            WHERE school='hitwh' AND today BETWEEN starts AND ends
+        ), claimed AS (
+            INSERT INTO school_room_run(school,run_date,state,started_at)
+            SELECT school,today,'running',now() FROM calendar
+            ON CONFLICT(school,run_date) DO UPDATE SET state='running',started_at=now(),run_token=excluded.run_token
+            WHERE school_room_run.run_token::text=$2 AND (school_room_run.state<>'running'
+              OR school_room_run.started_at IS NULL OR school_room_run.started_at<=now()-interval '30 minutes')
+            RETURNING school,run_token::text AS version
+        )
+        SELECT today::text,first_week,last_week,version FROM claimed JOIN calendar USING(school)",
+    )
+    .bind(local_time)
+    .bind(retry)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| "rooms_schedule")
+}
+
 pub async fn claim_rooms(db: &PgPool, local_time: &str) -> Result<bool> {
-    Ok(sqlx::query("INSERT INTO school_room_run(school,run_date,state)
- SELECT 'hitwh', $1::timestamp::date,'running' WHERE $1::timestamp::time>=time '05:00' ON CONFLICT DO NOTHING")
- .bind(local_time).execute(db).await.map_err(|_|"rooms_schedule")?.rows_affected()==1)
+    Ok(claim_room_day(db, Some(local_time), None).await?.is_some())
 }

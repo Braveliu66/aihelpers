@@ -64,7 +64,7 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
         IconButton(back, Modifier.mintPress()) {
             Box(Modifier.rotate(180f)) { Glyph(Art.mint_chevron_right, "返回", c.onSurface, 23) }
         }
-        AuthorName(post.author, Modifier.weight(1f), large = true)
+        PublishedBy(post.byline, Modifier.weight(1f), large = true)
         IconButton({ more = true }, Modifier.mintPress(), enabled = !board.previewing) { Glyph(Art.mint_ellipsis, "更多", c.onSurface, 23) }
     }
     LazyColumn(Modifier.weight(1f).mintEnter(post.id), state = list) {
@@ -116,7 +116,7 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
         }
     }
     if (discussion) DiscussionSheet(post.comments.map {
-        DiscussionRow(it.id,it.replyTo,it.author,it.text,it.date)
+        DiscussionRow(it.id,it.replyTo,it.author,it.text,it.date,byline = it.byline)
     },board.busy,500,{ discussion = false },readOnly = board.previewing) { parent, body, done ->
         board.respond(post.id,false,body,parent,done)
     }
@@ -144,7 +144,7 @@ internal fun ColumnScope.ShareDetail(board: ShareBoard, post: SharePost, back: (
     if (more) SocialSheet("更多", { more = false }) {
         TextButton({ more = false; viewer = true }, Modifier.fillMaxWidth()) { Text("查看大图") }
         if (post.owned) {
-            TextButton({ more = false; board.draft = d }, Modifier.fillMaxWidth(), enabled = !board.busy) { Text("编辑") }
+            if (!post.byline.revoked) TextButton({ more = false; board.draft = d }, Modifier.fillMaxWidth(), enabled = !board.busy) { Text("编辑") }
             TextButton({ more = false; prompt = "删除" }, Modifier.fillMaxWidth(), enabled = !board.busy) {
                 Text("删除", color = c.error)
             }
@@ -199,6 +199,8 @@ internal fun ShareEditor(board: ShareBoard) {
         .background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState())
         .padding(horizontal = 14.dp).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (board.post == null) NewPublisher(d.orgId) { update(d.copy(orgId = it)) }
+        else board.post?.let { PublishedBy(it.byline) }
         ShareTabs(shareTabs, d.tab) {
             if (it != d.tab) update(d.copy(tab = it, category = shareCategories.getValue(it).first(),
                 priceType = "item", place = ""))
@@ -224,9 +226,9 @@ internal fun ShareEditor(board: ShareBoard) {
         OutlinedTextField(d.price, { update(d.copy(price = it)) }, Modifier.fillMaxWidth(), singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), label = { Text("分享时价格（元）") })
         if (food) OutlinedTextField(d.place, { update(d.copy(place = it)) }, Modifier.fillMaxWidth(),
-            label = { Text("店铺位置，与链接至少填一项") }, singleLine = true)
+            label = { Text("店铺位置（选填）") }, singleLine = true)
         OutlinedTextField(d.link, { update(d.copy(link = it)) }, Modifier.fillMaxWidth(),
-            label = { Text("粘贴购买链接或分享文本") }, maxLines = 3)
+            label = { Text("粘贴购买链接或分享文本（选填）") }, maxLines = 3)
         val link = remember(d.link) { shareLink(d.link) }
         if (link.isNotBlank()) Text("将分享  $link", style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -62,6 +62,21 @@ class AcademicStoreTest {
         assertEquals(3, batch.getJSONArray("rooms").length())
         assertTrue(runCatching { schoolResponse("rooms", """{"first_week":17,"last_week":18,"rooms":[{"week":17}]}""") }.isFailure)
     }
+    @Test fun onlyAMissingWholeBatchNeedsTheSchoolBrowser() {
+        assertTrue(schoolResponse("rooms", "null").isNull("batch"))
+        assertTrue(schoolResponse("rooms", """{"rooms":[]}""").isNull("batch"))
+        val filtered = schoolResponse("rooms?week=4", """{"rooms":[]}""")
+        assertFalse(filtered.isNull("batch"))
+        val batch = schoolResponse("rooms", """{"term":"秋季","first_week":2,"last_week":2,"rooms":[{"week":2}]}""")
+        assertEquals(0, roomsForWeek(batch.getJSONObject("batch"), 4).length())
+        assertFalse(roomSnapshotNeedsSync(batch, "秋季"))
+        assertFalse(roomSnapshotNeedsSync(batch, null))
+        assertTrue(roomSnapshotNeedsSync(batch, "春季"))
+        batch.getJSONObject("batch").remove("term")
+        assertTrue(roomSnapshotNeedsSync(batch, "秋季"))
+        assertTrue(roomSnapshotNeedsSync(schoolResponse("rooms", "null"), null))
+    }
+
     @Test fun dailyRoomCheckUsesBeijingFiveNotEveryVisit() {
         fun day(t: String) = academicDay(java.time.Instant.parse(t))
         assertEquals(day("2026-12-24T21:00:00Z"), day("2026-12-25T20:59:59Z"))

@@ -209,7 +209,30 @@ async fn daily_rooms_and_personal_cycle() {
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(due(&pool, id).await.unwrap(), 3);
+    assert_eq!(due(&pool, id).await.unwrap(), 4);
+    assert_eq!(due(&pool, id).await.unwrap(), 0);
+    sqlx::query("UPDATE school_job SET state='done',created_at=now()-interval '1 day',updated_at=now()-interval '1 day' WHERE owner=$1")
+        .bind(id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE school_identity SET score_daily_until=(now() AT TIME ZONE 'Asia/Shanghai')::date WHERE id=$1")
+        .bind(id).execute(&pool).await.unwrap();
+    assert_eq!(due(&pool, id).await.unwrap(), 2);
+    let daily: Vec<String> = sqlx::query_scalar(
+        "SELECT section FROM school_job WHERE owner=$1 AND state='queued' ORDER BY section",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(daily, ["gpa", "scores"]);
+    sqlx::query(
+        "UPDATE school_job SET state='failed',updated_at=now()-interval '2 hours'
+        WHERE owner=$1 AND state='queued' AND section='scores'",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(due(&pool, id).await.unwrap(), 1);
     assert_eq!(due(&pool, id).await.unwrap(), 0);
     sqlx::query("UPDATE school_identity SET cet_release=(now() AT TIME ZONE 'Asia/Shanghai')::date WHERE id=$1").bind(id).execute(&pool).await.unwrap();
     assert_eq!(due(&pool, id).await.unwrap(), 1);
@@ -235,9 +258,46 @@ async fn daily_rooms_and_personal_cycle() {
         .await
         .is_err()
     );
-    assert!(!claim_rooms(&pool, "2026-01-01 04:59:00").await.unwrap());
-    assert!(claim_rooms(&pool, "2026-01-01 05:00:00").await.unwrap());
-    assert!(!claim_rooms(&pool, "2026-01-01 05:01:00").await.unwrap());
+    // 北京时间跨日即允许首个教务会话领取。非教学日和同日后续会话不触发查询。
+    let (before, first, later, next): (String, String, String, String) = sqlx::query_as(
+        "SELECT (starts::timestamp-interval '1 second')::text,starts::timestamp::text,
+            (starts::timestamp+interval '5 hours 1 minute')::text,(starts+1)::timestamp::text
+         FROM campus.feed_term WHERE school='hitwh'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!claim_rooms(&pool, &before).await.unwrap());
+    let (one, two) = tokio::join!(claim_rooms(&pool, &first), claim_rooms(&pool, &first));
+    assert_ne!(one.unwrap(), two.unwrap());
+    assert!(!claim_rooms(&pool, &later).await.unwrap());
+    assert!(claim_rooms(&pool, &next).await.unwrap());
+}
+
+#[tokio::test]
+#[ignore = "isolated postgres"]
+async fn validated_empty_first_sections_do_not_repeat() {
+    let db = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+    init(&db).await.unwrap();
+    let id = bind(&db, &uuid::Uuid::new_v4().to_string(), "zero-cycle", None)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO school_job(owner,section,scope,state)
+        SELECT $1,section,'mobile:all','done' FROM unnest(ARRAY['scores','innovation','exams','cet']) section")
+        .bind(id).execute(&db).await.unwrap();
+    youpu_school::worker::first(&db, id).await.unwrap();
+    let repeated: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM school_job WHERE owner=$1 AND state='queued'
+        AND section IN ('scores','innovation','exams','cet')",
+    )
+    .bind(id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(repeated, 0);
 }
 
 #[tokio::test]
@@ -327,6 +387,23 @@ async fn first_collection_ignores_legacy_rows_and_resumes_by_scope() {
             .await
             .unwrap(),
         2
+    );
+    let mut invalid = results(&db, id, "profile").await.unwrap()[0]["data"].clone();
+    invalid["性别"] = json!(null);
+    assert_eq!(
+        save(
+            &db,
+            id,
+            jobs[0].0,
+            "profile",
+            &[record("current", "profile", invalid)]
+        )
+        .await,
+        Err("gender_unverified")
+    );
+    assert_eq!(
+        results(&db, id, "profile").await.unwrap()[0]["data"]["性别"],
+        "女"
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>(

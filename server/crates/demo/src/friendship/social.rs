@@ -126,8 +126,8 @@ async fn list(State(s): State<Market>, h: HeaderMap) -> Reply {
     let items:Vec<Value>=sqlx::query_scalar(
         "SELECT jsonb_build_object(
           'id',t.id,'at',floor(extract(epoch FROM t.touched)*1000)::bigint,
-          'peer',jsonb_build_object('id',p.public_id,'nickname',p.nickname,'avatar',p.avatar,
-              'gender',p.gender,'verifiedStudent',true),
+          'peer',jsonb_build_object('id',p.public_id,'nickname',p.nickname,'avatarVersion',p.avatar_version,
+              'gender',p.gender,'authenticated',true),
           'resultMode',m.result->'resultMode',
           'commonActivities',coalesce(m.result->'commonActivities','[]'),
           'reasons',coalesce(m.result->'reasons','[]'),

@@ -8,7 +8,7 @@ const FREE: usize = usize::MAX;
 #[derive(Clone, Copy)]
 struct Edge {
     to: u32,
-    quality: u16,
+    quality: u32,
 }
 
 pub(crate) struct Graph {
@@ -22,7 +22,7 @@ impl Graph {
         }
     }
 
-    pub(crate) fn connect(&mut self, a: usize, b: usize, quality: u16) {
+    pub(crate) fn connect(&mut self, a: usize, b: usize, quality: u32) {
         self.edges[a].push(Edge {
             to: b as u32,
             quality,
@@ -259,7 +259,7 @@ mod tests {
             for i in 0..6 {
                 for j in i + 1..6 {
                     if mask & 1 == 1 {
-                        graph.connect(i, j, (100 - i * 6 - j) as u16);
+                        graph.connect(i, j, (100 - i * 6 - j) as u32);
                         edges[i] |= 1 << j;
                         edges[j] |= 1 << i;
                     }

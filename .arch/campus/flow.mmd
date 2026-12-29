@@ -1,19 +1,24 @@
 ---
 title: 校园资讯 · 通知、讲座和校招
 ---
-%% 核对依据（仓库根目录） server/crates/school/src/campus/collect.rs server/crates/school/src/campus/public_browser.rs server/crates/school/src/campus/public_fetch.js server/crates/demo/src/campus.rs Android/app/src/main/java/cn/youpu/campus/FeedData.kt harmony/entry/src/main/ets/Feed.ets web/src/LiveCampus.tsx
+%% 核对依据（仓库根目录） server/crates/school/src/campus/collect.rs server/crates/demo/src/campus.rs Android/app/src/main/java/cn/youpu/campus/FeedData.kt harmony/entry/src/main/ets/Feed.ets web/src/LiveCampus.tsx server/migrations/037_collection.sql server/crates/school/src/campus/upsert.sql server/crates/school/src/campus/mod.rs server/crates/school/src/bin/campus.rs server/crates/admin/src/data.rs server/crates/admin/web/app.js infra/linux/https.yaml scripts/update-campus-feed.ps1
 %% @test Android/app/src/test/java/cn/youpu/campus/FeedTest.kt | freshPageReusesUnchangedCardsAndDropsWithdrawnArticles | 刷新时移除已撤回内容并复用未改动卡片
-%% @test server/crates/school/src/campus/collect.rs | public_browser_assignment_requires_both_permissions | 分配公共采集浏览器前同时核对栏目和账号授权
+%% @test server/crates/school/src/campus/collect.rs | public_feed_requires_only_due_enabled_sources | 只按栏目权限与到期时间领取，无需公共账号
+%% @test server/crates/school/src/campus/collect.rs | exclusive_refresh_out_of_order_pages_versions_and_revocation | 漏跑补采、详情复用、列表超时与停用
+%% @test server/crates/school/src/event_projection_tests.rs | school_events_keep_sessions_apart_and_follow_source_access | 派生活动按原文日期和启停状态展示
+%% @test server/crates/school/tests/campus.rs | publication_in_shanghai_controls_inclusion | 七个自然月边界覆盖月末与闰日
 flowchart TD
-    Enabled{"栏目已核实且启用？"} -->|否| Stop["不采集"]
-    Enabled -->|是| Account{"专用账号已启用且浏览器空闲？"}
-    Account -->|否| Stop
-    Account -->|是| Fetch["独立浏览器不带凭据读取八栏公开来源"]
+    Daily["北京时间 08:00，错过时补跑"] --> Enabled{"八栏中已启用、未暂停且到期？"}
+    Enabled -->|否| Stop["不采集"]
+    Enabled -->|是| Fetch["匿名 HTTPS 逐栏读取，不启动教务浏览器"]
     Fetch -->|校验失败| Keep["保留有效记录，报告异常"]
-    Fetch -->|通过| Publish["写入文章、来源和版本"]
+    Fetch -->|通过| Publish["写入文章、来源和版本，撤回与受限项移除"]
+    Fetch --> Status["记录心跳、成功时间、下次计划、异常和新增量"]
+    Window["北京时间原始发布日期，保留当天减七个月及之后的文章"] --> Cleanup["每日清理，派生活动随原文移除"]
+    Window --> Filter
     Publish -->|可识别的有效讲座| Projection["派生活动场次"]
     Reader["用户选择栏目或搜索"] --> School{"具有对应学校身份？"}
     School -->|否| Deny["拒绝受限内容"]
-    School -->|是| Filter["按时效、栏目和条件筛选"]
+    School -->|是| Filter["按时效、栏目和条件筛选，已截止招聘可查历史"]
     Publish --> Filter
     Filter --> Detail["查看正文、出处与已读状态"]

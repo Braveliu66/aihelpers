@@ -31,8 +31,8 @@ internal class EventPages(private val fetch: suspend (String) -> JSONObject) {
         throw e
     }
 
-    suspend fun list(query: String,home: Boolean,registered: Set<String>): EventPage {
-        val first = load(query)
+    suspend fun list(query: String,home: Boolean,registered: Set<String>, initial: EventPage? = null): EventPage {
+        val first = initial ?: load(query)
         if (!first.more) return first
         // 首页只展示近期的一条建议。已报名活动不在首屏时仍取后续页，以免漏掉时间冲突。
         if (home && first.items.mapTo(hashSetOf()) { it.id }.containsAll(registered)) return first

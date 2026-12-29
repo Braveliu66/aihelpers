@@ -4,7 +4,6 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -16,32 +15,29 @@ import java.util.UUID
 // 活动凭证不使用 data class，避免日志包含令牌。年度截止时间由服务端决定。
 class Account(
     val token: String, val username: String, val refreshToken: String, val expiresAt: Long,
-    val schoolLogin: Boolean, val owner: String = readOwner("account", username)
+    val schoolLogin: Boolean, val owner: String = readOwner("account", username),
+    val profileVersion: Int? = null
 ) {
     fun canUse(expectedOwner: String, now: Long) = owner == expectedOwner && now < expiresAt
     fun matchesSchool(student: String) = schoolLogin && owner == readOwner("school", student)
 
     fun rotated(next: Account): Account {
         require(next.username == username && next.schoolLogin == schoolLogin && next.expiresAt == expiresAt)
-        return Account(next.token, username, next.refreshToken, expiresAt, schoolLogin, owner)
+        return Account(next.token, username, next.refreshToken, expiresAt, schoolLogin, owner, next.profileVersion)
     }
 
     fun json() = JSONObject().put("token", token).put("username", username).put("refreshToken", refreshToken)
-        .put("expiresAt", expiresAt).put("schoolLogin", schoolLogin).put("owner", owner)
+        .put("expiresAt", expiresAt).put("schoolLogin", schoolLogin).put("owner", owner).put("profileVersion", profileVersion)
 
     companion object {
         fun parse(j: JSONObject, owner: String = readOwner("account", j.getString("username"))) =
             Account(j.getString("token"), j.getString("username"), j.getString("refreshToken"),
-                j.getLong("expiresAt"), j.getBoolean("schoolLogin"), owner)
+                j.getLong("expiresAt"), j.getBoolean("schoolLogin"), owner, j.optInt("profileVersion", -1).takeIf { it >= 0 })
     }
 }
 
-internal fun requireCampusBinding(status: JSONObject) {
-    if (status.opt("bound") != true) throw ApiError(403)
-}
-
 internal fun canExchange(stage: String, verified: Boolean) =
-    stage == "ready" || (verified && (stage == "schedule_failed" || stage == "portal"))
+    verified && stage in listOf("portal", "ready", "schedule_failed")
 
 internal val previewOwner = readOwner("preview", "hitwh")
 
@@ -141,23 +137,6 @@ internal class DeviceSession(private val app: Application) {
 
     private val photos = PhotoAccess()
     private suspend fun cacheScope() = withContext(kotlinx.coroutines.Dispatchers.IO) { api.cacheScope }
-    private val checks = mutableMapOf<String, CompletableDeferred<Unit>>()
-
-    // Only overlapping calls for this token share a check. Never reuse a completed grant.
-    private suspend fun verifyCampus(token: String) {
-        val mine = CompletableDeferred<Unit>()
-        val prior = synchronized(checks) { checks.putIfAbsent(token, mine) }
-        if (prior != null) return prior.await()
-        try {
-            requireCampusBinding(api.authenticated("school/profile/verification", "GET", null, token))
-            mine.complete(Unit)
-        } catch (e: Throwable) {
-            mine.completeExceptionally(e)
-            throw e
-        } finally {
-            synchronized(checks) { checks.remove(token) }
-        }
-    }
 
     suspend fun picture(owner: String, path: String, thumb: Boolean,
                         decode: suspend () -> android.graphics.Bitmap): android.graphics.Bitmap {
@@ -198,7 +177,7 @@ internal class DeviceSession(private val app: Application) {
                 if (method != "GET") {
                     photos.reset()
                     val changed = path.substringBefore('/')
-                    if (changed in setOf("shares","experiences","ai-daily","market") && body?.optString("op") != "ack")
+                    if (changed in setOf("shares","experiences","ai-daily","market","teams","friendship","campus") && body?.optString("op") != "ack")
                         ContentCache.changed(changed)
                 }
                 return result
@@ -206,8 +185,6 @@ internal class DeviceSession(private val app: Application) {
             assertActive(owner)
             val result = ContentCache.read(app, owner, cacheScope(), path, image) { cached, received ->
                 authorized(owner) { token ->
-                    // 兼容仍对普通会话开放校园栏目的旧服务。只查绑定，不发起在读核验。
-                    if (module == "campus") verifyCampus(token)
                     api.content(path, token, cached, received)
                 }
             }

@@ -25,6 +25,7 @@ private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(zone)
 private fun String.instant() = runCatching { OffsetDateTime.parse(this).toInstant() }.getOrNull()
 
 internal fun schoolJobStatus(job: JSONObject): String = when {
+    job.optString("reason") == "gender_unverified" -> "教务性别未核实，保留已有资料。请稍后重新同步个人信息。"
     job.optString("reason") == "term_not_open" -> if (job.optString("section") == "exams")
         "相邻学期补考未开放，已保留本学期考试" else "部分学期尚未开放"
     else -> when (job.optString("state")) {
@@ -97,6 +98,16 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                 else -> listOf(path,"jobs")
             }
             try {
+                if (page == "rooms" && retry != handled && model.academic) {
+                    // 消耗显式点击，页面打开、切换筛选和后台更新都只读取缓存。
+                    handled = retry
+                    val fresh = store.fetch(owner, "rooms", force = true)
+                    if (model.reader == owner) {
+                        if (roomSnapshotNeedsSync(fresh, current?.term)) model.refreshSection("rooms")
+                        else records = mapOf(path to fresh)
+                    }
+                    return@LaunchedEffect
+                }
                 store.readPage(owner,names,records,retry != handled) {
                     if (model.reader == owner) records = it
                     localChecked = true
@@ -129,7 +140,7 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
                             if (hidden) "显示成绩与排名" else "隐藏成绩与排名", colors.onSurface)
                     }
                 } else if (page == "rooms") {
-                    TextButton({ retry++ }, enabled = !loading) { Text("更新缓存") }
+                    TextButton({ model.error = null; retry++ }, enabled = !loading && !model.busy) { Text("刷新") }
                 } else if (page != "hub" && model.academic) {
                     TextButton({ model.refreshSection(page) }, enabled = !model.busy) { Text("同步教务") }
                 }
@@ -140,27 +151,42 @@ internal fun AcademicScreen(model: CampusModel, owner: String, first: String, ex
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = if (page == "rooms") 10.dp else 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(if (page == "rooms") 9.dp else 12.dp)) {
-                if (model.busy && !model.restoring) Text(model.collecting ?: "正在同步…")
+                if (model.busy && !model.restoring) {
+                    val progress = if (page == "rooms" && model.stage == "login") loginProgress(model.loginStep)
+                        else model.collecting ?: "正在同步…"
+                    Text(progress)
+                }
                 model.error?.let { Text(it, color = colors.error) }
                 error?.let {
                     Text(if (data != null) "$it 显示已保存资料。" else it, color = colors.error)
-                    OutlinedButton({ retry++ }) { Text("重新读取") }
+                    OutlinedButton({ retry++ }, enabled = !loading && !model.busy) { Text("重新读取") }
                 }
                 if (data?.optBoolean("cacheFailed") == true) Text("本机保存失败，当前仍可查看。")
                 var checked = ""
                 if (page == "rooms") {
-                    if (rooms == null && !loading && error == null) Text("尚未获取空教室数据，请等待管理员核验采集账号。")
+                    if (rooms == null && !loading && !model.busy && error == null) {
+                        Text(if (model.academic) "暂无空教室数据。点「刷新」会先查公共库，仍为空时使用你的教务会话同步校区空教室。"
+                            else "暂无空教室数据。可以稍后刷新，或使用教务账号登录后同步。")
+                    }
                 } else if (page != "hub") {
                     val time = rows.objects().mapNotNull { it.optString("checkedAt").instant() }.maxOrNull()
                     val info = listOfNotNull(time?.let { "最近核实 ${stamp.format(it)}" }, job?.let(::schoolJobStatus))
                     checked = info.joinToString(" · ")
-                    if (!loading && error == null && rows.length() == 0)
-                        Text(if (job?.optString("state") == "done") "校方暂无记录" else "暂未获取到完整记录")
+                    if (!loading && error == null && rows.length() == 0) {
+                        if (page == "profile") {
+                            if (!model.busy && model.error == null) {
+                                model.profileNotice?.let { Text(it, color = colors.error) }
+                                Text(if (model.academic) "尚未同步到个人信息，可点「同步教务」重新获取。"
+                                    else "尚未同步到个人信息，请使用教务账号登录后同步。")
+                            }
+                        } else Text(if (job?.optString("state") == "done") "校方暂无记录" else "暂未获取到完整记录")
+                    }
                 }
                 val termMismatch = current != null && rooms != null && rooms.optString("term") != current.term
-                if (termMismatch) Text("空教室快照属于其他学期，请等待本学期更新。")
+                if (termMismatch) Text(if (model.academic) "空教室快照属于其他学期，点「刷新」同步本学期数据。"
+                    else "空教室快照属于其他学期，请等待本学期更新。")
                 else if (page == "rooms" && rooms != null) Rooms(rooms, current, model.weeks)
-                else if (page == "hub" || data != null) {
+                else if (page == "hub" || (data != null && (page != "profile" || rows.length() > 0))) {
                     AcademicPage(page, rows, gpa, hidden, ::hide, ::open)
                 }
                 if (page != "rooms" && page != "hub") {

@@ -23,13 +23,23 @@ async fn require_direct(writer: &Writer) -> ResultCode<()> {
     Ok(())
 }
 
-pub(super) async fn list(writer: Writer) -> Reply {
-    require_direct(&writer).await?;
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct ListOptions {
+    options: bool,
+}
+
+pub(super) async fn list(writer: Writer, Query(q): Query<ListOptions>) -> Reply {
+    if !q.options {
+        require_direct(&writer).await?;
+    }
     let items: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'name',name,'intro',intro,'avatar',coalesce(avatar,''))
+        "SELECT jsonb_build_object('id',id,'name',name) || CASE WHEN $2 THEN '{}'::jsonb
+            ELSE jsonb_build_object('intro',intro,'avatar',coalesce(avatar,'')) END
         FROM campus.event_org WHERE active AND account=$1 ORDER BY name",
     )
     .bind(writer.account)
+    .bind(q.options)
     .fetch_all(&writer.db)
     .await
     .map_err(fail)?;

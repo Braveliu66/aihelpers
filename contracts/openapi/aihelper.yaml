@@ -693,7 +693,7 @@ paths:
                         title: {type: string}
                         body: {type: string}
                         created: {type: integer, format: int64, description: Unix 毫秒}
-                        collector: {type: boolean, description: 此通知可进入专用账号验证}
+                        collector: {type: boolean, description: 已停止专用账号验证，始终为 false}
                         delivered: {type: boolean}
                         read: {type: boolean}
                         deleted: {type: boolean}
@@ -712,35 +712,20 @@ paths:
         '401': {description: 会话失效}
   /api/v1/notices/collector:
     post:
-      summary: 指定收件人查询或完成当前教务验证步骤
+      deprecated: true
+      summary: 历史采集验证已关闭，不再处理验证码
       security: [{session: []}]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [notice]
-              properties:
-                notice: {type: string, format: uuid}
-                step: {type: string, format: uuid, description: 提交时必填，一次有效}
-                answer: {type: string, pattern: '^(app|sms|send|[0-9]{6})$', writeOnly: true}
       responses:
         '200':
-          description: 仅当前收件人可见，过期或不可见返回 closed
+          description: 已关闭
           content:
             application/json:
               schema:
                 type: object
                 required: [state]
                 properties:
-                  state: {type: string, enum: [choose, selected, code, retry, waiting, closed]}
-                  step: {type: string, format: uuid}
-                  hint: {type: string, nullable: true, description: 校方显示名或掩码，仅当次展示}
-        '400': {description: 参数不完整}
+                  state: {type: string, enum: [closed]}
         '401': {description: 需要登录}
-        '409': {description: 验证步骤已变或输入无效}
-        '503': {description: 验证服务暂不可用}
   /api/v1/notices/state:
     post:
       operationId: setNoticeState
@@ -954,15 +939,15 @@ paths:
         '200': {description: "提交匹配体验",content: {"application/json":{schema: {$ref: "#/components/schemas/FriendOk"}}}}
         default: {$ref: "#/components/responses/FriendError"}
   /api/v1/teams:
-    description: 配对端和本机端需有效在读认证。学生测试入口仅在单独启用组队后提供本路径。
+    description: 教务直登或有效绑定均可使用。学生测试入口仅在单独启用组队后提供本路径。
     get:
       operationId: readTeams
       security: [{session: []}]
-      description: 有效本校在读身份。默认每页 20 条公开卡片，setup 返回模板、学院与本人资料，mine 返回本人队伍和申请，alerts 返回最近 100 条不含正文的提醒。传 id 读详情和最近 50 条留言或群聊。时间为 Unix 秒。
+      description: 有效教务身份。home 一次返回大厅、模板、本人待办和未读摘要，默认每页 20 条公开卡片，setup 返回模板、学院与本人资料，mine 返回本人队伍和申请，alerts 返回最近 100 条不含正文的提醒。传 id 读详情和最近 50 条留言或群聊。时间为 Unix 秒。
       parameters:
         - {$ref: '#/components/parameters/ContentVersion'}
         - {in: query, name: id, schema: {type: string, format: uuid}}
-        - {in: query, name: view, schema: {type: string, enum: [setup, mine, alerts, board, chat, members, requests]}}
+        - {in: query, name: view, schema: {type: string, enum: [home, setup, mine, alerts, board, chat, members, requests]}}
         - {in: query, name: q, schema: {type: string}}
         - {in: query, name: kind, schema: {type: string, enum: [比赛, 课设, 运动, 拼车, '']}}
         - {in: query, name: sort, schema: {type: string, enum: [new, start, '']}}
@@ -982,6 +967,8 @@ paths:
               schema:
                 type: object
                 properties:
+                  organizations: {type: object, additionalProperties: {type: string}}
+                  mine: {type: object, properties: {waiting: {type: integer}, unread: {type: integer}}}
                   me: {type: string, format: uuid}
                   expires: {type: integer, format: int64}
                   items: {type: array, items: {type: object}}
@@ -994,8 +981,8 @@ paths:
                   grade: {type: string}
                   templates: {type: object}
                   colleges: {type: array, items: {type: string}}
-        '403': {description: 无有效在读身份或已暂停}
-        '404': {description: 队伍不可见或已清理}
+        '403': {description: 无有效教务身份或已暂停}
+        '404': {description: 组队未开放、队伍不可见或已清理}
         default: {description: 未登录、请求无效或暂不可用}
     post:
       operationId: changeTeam
@@ -1021,7 +1008,7 @@ paths:
                 experience: {type: string}
                 consent: {type: boolean}
                 note: {type: string}
-                profile: {type: object, properties: {nickname: {type: string}, avatar: {type: string}}}
+                orgId: {type: string, format: uuid, description: 创建时可选，编辑沿用原身份}
                 colleges: {type: array, items: {type: string}}
                 info:
                   type: object
@@ -1074,7 +1061,7 @@ paths:
     post:
       operationId: changeExperience
       security: [{session: []}]
-      description: submit 提交标题、正文、分类、学院与配图，编辑带 id。经验可指定当前负责的有效组织 orgId 直接发布。个人经验与求助仍送审。编辑不可切换身份。转帖带 source、原帖 version、revision 及本地 device。confirm 带经验 id、source、device 和最新已落盘的 revision。solve 用 enabled 标记或撤销解决，可传被采纳的 reply。read 的 id 为消息编号。setting 的 kind 为 college、answers、replies 或 accepted。
+      description: submit 提交标题、正文、分类、学院与配图，编辑带 id。经验和求助可指定当前负责的有效组织 orgId 直接发布。个人经验与求助仍送审。编辑不可切换身份。转帖带 source、原帖 version、revision 及本地 device。confirm 带经验 id、source、device 和最新已落盘的 revision。solve 用 enabled 标记或撤销解决，可传被采纳的 reply。read 的 id 为消息编号。setting 的 kind 为 college、answers、replies 或 accepted。
       requestBody:
         required: true
         content:
@@ -1266,7 +1253,7 @@ paths:
       security: [{session: []}]
       description: |
         publish 发商品，reserve 需 item 和 thread，release、sold、withdraw 需 item。售出和下架删除商品及图片，已有会话保留。
-        favorite 需 item 与 favorite，report 需 reason 和 item 或 peer。profile 需 name 和 showGender。
+        favorite 需 item 与 favorite，report 需 reason 和 item 或 peer。profile 仅修改 showGender。publish 可带 orgId 指定当前负责的有效组织。
         ask 需 item 和 text，只能发送文字。send 需已接受联系的 thread，text 和 photo 二选一。两者均需 clientId，重试复用原 clientId。accept、ignore 需 thread。
         read 需 thread 与 lastId，finish 需 item 与该组最新可见 lastId。ack 需 ids。relation 需 peer 和 mode。
         mute 静默接收，block 双向禁止联系，normal 解除自己的限制。中转学校由服务端确定。
@@ -1569,6 +1556,8 @@ paths:
     get:
       summary: 教务直登账号查看所负责的有效组织
       security: [{session: []}]
+      parameters:
+        - {in: query, name: options, schema: {type: boolean}, description: 仅返回本人当前可用组织的编号和名称}
       responses:
         '200':
           description: 组织资料独立于个人资料
@@ -1587,7 +1576,7 @@ paths:
                         avatar: {type: string}
                         intro: {type: string}
         '401': {description: 请登录}
-        '403': {description: 仅限教务直登}
+        '403': {description: 领取认证与完整资料仅限教务直登，发布选项允许有效绑定}
     post:
       summary: 核对组织邀请或提交认证资料
       security: [{session: []}]
@@ -1715,7 +1704,7 @@ paths:
   /api/v1/campus/articles:
     get:
       operationId: listCampusArticles
-      description: 按北京时间发布时间倒序返回学期起点前一个自然月至今天的有效记录，发布满六个自然月删除。仅查询数据库，无有效数据时请同时查看栏目状态。
+      description: 按北京时间倒序，保留从今天减七个自然月到今天的内容。首页包含 sources，后续分页省略。每次读取均校验教务身份。
       security: [{session: []}]
       parameters:
         - {$ref: '#/components/parameters/ContentVersion'}
@@ -1736,13 +1725,14 @@ paths:
         '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
           headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
-          description: 当前学期校园信息
+          description: 滚动七个月内的校园信息
           content:
             application/json:
               schema:
                 type: object
                 required: [items, nextCursor]
                 properties:
+                  sources: {$ref: '#/components/schemas/FeedSources'}
                   items: {type: array, items: {$ref: '#/components/schemas/CampusArticle'}}
                   nextCursor: {type: string, format: uuid, nullable: true}
         '400': {description: 查询条件无效}
@@ -1848,32 +1838,16 @@ paths:
         '403': {description: 仅限有效的哈工大（威海）教务身份或已绑定该身份的普通账号，不含社区试用授权}
         '200':
           headers: {ETag: {$ref: '#/components/headers/ContentTag'}}
-          description: 校区配置的学期和逐栏状态。失败时仍可能有在有效期内的上次结果。
+          description: 滚动日期范围和逐栏状态。超过两天未成功核对标记 stale，保留上次已核实的有效内容。
           content:
             application/json:
               schema:
-                type: object
-                required: [starts, ends, items]
-                properties:
-                  starts: {type: string, format: date}
-                  ends: {type: string, format: date}
-                  items:
-                    type: array
-                    items:
-                      type: object
-                      required: [channel, site, name, state, attemptedAt, checkedAt]
-                      properties:
-                        channel: {$ref: '#/components/schemas/CampusChannel'}
-                        site: {type: string, enum: [today, employment]}
-                        name: {type: string}
-                        state: {type: string, enum: [disabled, pending, refreshing, ready, empty, failed, expired]}
-                        attemptedAt: {type: string, format: date-time, nullable: true}
-                        checkedAt: {type: string, format: date-time, nullable: true}
+                $ref: '#/components/schemas/FeedSources'
         '401': {description: 未登录或会话失效}
   /api/v1/school/login:
     post:
       operationId: startSchoolLogin
-      description: 仅限本机 USB 测试。同学号同设备的相同在途请求共用流程，最多等待 128 人。本人身份核实后默认采集并保存八个个人栏目，后续只补缺及核对本周，不含空教室，不授权 AI 读取。优先恢复该设备及学号的独立普通浏览器配置。仅 password 状态提交密码。用 auth/logout 取消或退出。
+      description: 同学号同设备的相同在途请求共用流程，最多等待 128 人。本人身份核实后默认采集并保存八个个人栏目，后续只补缺及核对本周，不授权 AI 读取。学期内每天首个进入新教务学生端的会话在个人任务后更新校区空教室快照，公共库不记录用户身份。优先恢复该设备及学号的独立普通浏览器配置。仅 password 状态提交密码。用 auth/logout 取消或退出。
       requestBody:
         required: true
         content:
@@ -1910,17 +1884,17 @@ paths:
                 type: object
                 required: [state]
                 properties:
-                  state: {type: string, enum: [queued, login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: portal 表示已登录门户。identityVerified 为真后可用平台会话读取本人已有快照。短期票据仍须 ready 才可读课表。schedule_failed 不撤销门户登录或已换取的平台会话。}
-                  step: {type: string, enum: [browser, homepage, vpn, form, submitted], description: login 时可选的浏览器进度。旧客户端继续按 state 处理。}
+                  state: {type: string, enum: [queued, login, password, working, choose, selected, code, opening, portal, ready, failed, schedule_failed], description: 服务端确认校方门户登录并检查账号有效后，直登返回 portal 和 identityVerified 为真，立即允许一次性兑换平台会话。无需等待个人信息或课表。刷新任务不签发新会话。短期票据仍须课表 ready 才可读课表。schedule_failed 表示登录后的后台资料或课表同步未完成。}
+                  step: {type: string, enum: [browser, homepage, vpn, form, submitted, rooms_waiting, rooms_collecting], description: login 时可选进度。rooms_waiting 表示等候已有的教室采集，rooms_collecting 表示正在用本人教务会话补采。}
                   position: {type: integer, minimum: 1, description: queued 时在等待队列中的位置}
                   hint: {type: string, description: 校方验证页的用户名回显}
                   identityVerified: {type: boolean, description: 本人身份已核实，可换取平台会话，独立于课表加载结果}
-                  collecting: {type: string, nullable: true, description: ready 后仍在采集的栏目，结束后为空。使用本流程令牌调用 auth/logout 停止本次采集}
-                  section: {type: string, enum: [profile, exams, gpa, scores, progress, cet, innovation], description: 单栏刷新完成时返回，客户端重新读该栏目，无需 week 或 term。}
+                  collecting: {type: string, nullable: true, description: 已核实的 portal 或 ready 阶段仍在采集的栏目，结束后为空。使用本流程令牌调用 auth/logout 停止本次采集}
+                  section: {type: string, enum: [profile, exams, gpa, scores, progress, cet, innovation, rooms], description: 单栏刷新完成时返回，客户端重新读该栏目，无需 week 或 term。}
                   warning: {type: string, nullable: true, description: 其余栏目部分未完成的原因，已核实课表可读}
                   term: {type: string}
                   week: {type: string}
-                  reason: {type: string, description: login_form_unavailable 表示统一认证页面缺失可用密码框，已清理本次登录 Cookie，需本人重新登录。cookie_clear_failed 表示清理失败。}
+                  reason: {type: string, description: rooms_busy 表示教室仍在更新，rooms_unavailable 表示未取得完整快照，outside_term 表示当前不在教学期。jwts_browser_error 表示浏览器未能打开新教务平台。profile_unavailable 表示已登录但后台未能同步个人信息，不影响进入首页。identity_mismatch 和 identity_inactive 分别表示学号不符和身份停用，均不可兑换会话。no_schedule 表示暂无可用课表，其他栏目可继续。login_form_unavailable 表示统一认证页面缺失可用密码框，已清理本次登录 Cookie，需本人重新登录。cookie_clear_failed 表示清理失败。}
         '401': {description: 无有效令牌}
   /api/v1/school/login/verify:
     post:
@@ -2039,13 +2013,13 @@ paths:
   /api/v1/school/{section}/refresh:
     post:
       operationId: refreshSchoolSection
-      description: 已绑定账号提交任务。教务直登平台会话配合原设备密钥刷新指定个人栏目。就绪的个人课表票据仅刷新 schedule，课表在 10 分钟内成功核对且覆盖今天时复用结果。接受后旧流程票据失效，用返回的新票据继续轮询。
+      description: 已绑定账号提交任务。教务直登平台会话配合原设备密钥刷新指定个人栏目。就绪的个人课表票据仅刷新 schedule，课表在 10 分钟内成功核对且覆盖今天时复用结果。rooms 仅允许教务直登平台会话和原设备密钥手动提交，不接受 term。已有本学期校区快照直接就绪，整批缺失才使用本人浏览器。运行中等待同一任务，失败或中断后可手动补采。接受后用返回的票据继续轮询。
       security: [{session: []}]
       parameters:
         - name: section
           in: path
           required: true
-          schema: {type: string, enum: [profile, schedule, exams, gpa, scores, progress, cet, innovation]}
+          schema: {type: string, enum: [profile, schedule, exams, gpa, scores, progress, cet, innovation, rooms]}
       requestBody:
         required: true
         content:
@@ -2116,6 +2090,52 @@ paths:
         '400': {description: 用户名、密码或请求格式无效}
         '401': {description: 用户名或密码错误}
         '429': {description: 请求过多}
+  /api/v1/me/appearance:
+    get:
+      operationId: myAppearance
+      security: [{session: []}]
+      responses:
+        '200':
+          description: 当前公开资料及本人最新待审或退回稿
+          content: {application/json: {schema: {$ref: '#/components/schemas/Appearance'}}}
+        '401': {description: 会话失效}
+    put:
+      operationId: submitAppearance
+      security: [{session: []}]
+      description: 仅在我的页面修改。version 传最新稿或已通过版本，首版为 null。审核期间继续公开原版本。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [nickname]
+              properties:
+                nickname: {type: string, maxLength: 20, description: 空串恢复系统昵称}
+                avatar: {type: string, description: JPEG 数据 URL。省略复用已审核头像，空串移除}
+                version: {type: string, format: uuid, nullable: true}
+      responses:
+        '200':
+          description: 保存后的本人资料
+          content: {application/json: {schema: {$ref: '#/components/schemas/Appearance'}}}
+        '400': {description: 昵称或头像无效}
+        '401': {description: 会话失效}
+        '409': {description: 已有更新版本}
+  /api/v1/avatars/{version}:
+    get:
+      operationId: publicAvatar
+      security: [{session: []}]
+      parameters:
+        - {name: version, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 已通过的头像缩略图
+          content:
+            application/json:
+              schema: {type: object, required: [jpeg], properties: {jpeg: {type: string, format: byte}}}
+        '401': {description: 会话失效}
+        '404': {description: 版本失效或没有头像}
   /api/v1/me:
     get:
       operationId: me
@@ -2130,6 +2150,8 @@ paths:
                 required: [username]
                 properties:
                   username: {type: string}
+                  authenticated: {type: boolean, description: 当前教务身份有效，不代表在读证明}
+                  profileVersion: {type: integer, nullable: true, description: 缺档为 0，无有效教务身份为 null}
         '401': {description: 未登录、会话失效或已退出}
   /api/v1/auth/logout:
     post:
@@ -2318,6 +2340,31 @@ components:
             id: {type: string, format: uuid}
             revision: {type: integer, format: int64, minimum: 1}
             hasFile: {type: boolean}
+    Appearance:
+      type: object
+      required: [nickname, avatar, version, draft]
+      properties:
+        nickname: {type: string}
+        avatar: {type: string}
+        version: {type: string, format: uuid, nullable: true}
+        draft:
+          type: object
+          nullable: true
+          properties:
+            version: {type: string, format: uuid}
+            nickname: {type: string}
+            avatar: {type: string}
+            state: {type: string, enum: [pending, rejected]}
+            reason: {type: string, nullable: true}
+    Byline:
+      type: object
+      required: [nickname, avatarVersion, orgId, orgVerified]
+      description: 个人署名无 orgId。组织撤销后旧帖仍保留原署名，orgVerified 为 false 时标注发布时已认证。
+      properties:
+        nickname: {type: string}
+        avatarVersion: {type: string, format: uuid, nullable: true}
+        orgId: {type: string, format: uuid, nullable: true}
+        orgVerified: {type: boolean}
     StudentVerification:
       type: "object"
       properties:
@@ -2328,8 +2375,10 @@ components:
         gender: {type: "string",nullable: true}
     FriendStatus:
       type: "object"
-      required: ["eligible", "roundId", "serverTime", "cutoffAt", "revealAt", "registered", "resultState", "unread"]
+      required: ["authenticated", "eligible", "roundId", "serverTime", "cutoffAt", "revealAt", "registered", "resultState", "unread"]
       properties:
+        authenticated: {type: boolean, description: 教务身份有效}
+        registration: {type: object, nullable: true, description: 本人当前轮报名}
         eligible: {type: "boolean"}
         gender: {type: "string",nullable: true}
         paused: {type: "boolean"}
@@ -2351,10 +2400,8 @@ components:
       pattern: '^(avatar_0[1-8]|data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2})$'
     FriendProfile:
       type: "object"
-      required: ["nickname", "avatar", "intro", "interests"]
+      required: ["intro", "interests"]
       properties:
-        nickname: {type: "string"}
-        avatar: {$ref: "#/components/schemas/FriendAvatar"}
         intro: {type: "string"}
         interests: {type: "array",items: {type: "string"}}
         showGrade: {type: "boolean"}
@@ -2396,9 +2443,10 @@ components:
           type: "array"
           items:
             type: "object"
-            required: ["id", "slots", "level", "desiredLevel", "frequency", "goal", "longTerm"]
+            required: ["id", "confirmed", "slots", "level", "desiredLevel", "frequency", "goal", "longTerm"]
             properties:
               id: {type: "string"}
+              confirmed: {type: boolean, enum: [true], description: 已确认活动偏好，灵活时段与具体时段互斥}
               slots:
                 type: "array"
                 items: {type: "string"}
@@ -2435,7 +2483,7 @@ components:
       properties:
         mode: {type: "string",enum: ["friendship", "partner", "combined"]}
         targetGender: {type: "string",enum: ["male", "female", "any"]}
-        allowLowerScore: {type: "boolean"}
+        allowLowerScore: {type: boolean, description: 双方明确允许后才补首卡至最低 50 分，标准门槛 70 分}
         profileRevision: {type: "integer",format: "int64"}
         portraitRevision: {type: "integer",format: "int64"}
         activityIds: {type: "array",items: {type: "string"}}
@@ -2455,12 +2503,13 @@ components:
           type: "object"
           properties:
             nickname: {type: "string"}
-            avatar: {$ref: "#/components/schemas/FriendAvatar"}
+            avatarVersion: {type: string, format: uuid, nullable: true}
             intro: {type: "string"}
             interests: {type: "array",items: {type: "string"}}
             publicId: {type: "string",format: "uuid"}
             gender: {type: "string",enum: ["male", "female"]}
-            verifiedStudent: {type: "boolean"}
+            relaxed: {type: boolean, description: 双方选择放宽后获得的补充推荐}
+            authenticated: {type: "boolean"}
             grade: {type: "string"}
             college: {type: "string"}
             weeklyAnswer: {type: "string",nullable: true}
@@ -2496,9 +2545,9 @@ components:
                 properties:
                   id: {type: "string",format: "uuid"}
                   nickname: {type: "string"}
-                  avatar: {$ref: "#/components/schemas/FriendAvatar"}
+                  avatarVersion: {type: string, format: uuid, nullable: true}
                   gender: {type: "string",enum: ["male", "female"]}
-                  verifiedStudent: {type: "boolean"}
+                  authenticated: {type: "boolean"}
               resultMode: {type: "string",enum: ["friendship", "partner", "combined"]}
               commonActivities:
                 type: "array"
@@ -2562,6 +2611,7 @@ components:
       description: 组织帖子以组织名署名，撤销认证后暂停展示
       required: [id, version, revision, kind, title, body, state, categories, colleges, photos, author, owned, created, updated, solved]
       properties:
+        byline: {$ref: '#/components/schemas/Byline'}
         id: {type: string, format: uuid}
         version: {type: string, format: uuid}
         revision: {type: integer, format: int64}
@@ -2595,6 +2645,7 @@ components:
       type: object
       required: [id, name, school, label, student, gender]
       properties:
+        byline: {$ref: '#/components/schemas/Byline'}
         id: {type: string, format: uuid}
         name: {type: string}
         school: {type: string}
@@ -2664,7 +2715,7 @@ components:
             photo: {type: string, format: byte, description: 单张 JPEG，最大 512 KiB，长边不超过 2048 像素}
             favorite: {type: boolean}
             reason: {type: string, minLength: 1, maxLength: 300}
-            name: {type: string, minLength: 1, maxLength: 20}
+            orgId: {type: string, format: uuid}
             showGender: {type: boolean}
             text: {type: string, minLength: 1, maxLength: 1000}
     SharePrice:
@@ -2674,15 +2725,16 @@ components:
       description: 分享时价格，单位分
     ShareContent:
       type: object
-      required: [tab, category, title, cents, priceType, link, place, body, tried, photos]
+      required: [tab, category, title, cents, priceType, body, tried, photos]
       properties:
+        orgId: {type: string, format: uuid, description: 可选组织署名，编辑不可更换}
         tab: {type: string, enum: [goods, food]}
         category: {type: string, enum: [宿舍神器, 数码电子, 学习用品, 服饰穿搭, 生活日用, 运动户外, 校内食堂, 校园周边, 外卖推荐, 奶茶甜品, 零食饮料, 聚餐探店, 其他]}
         title: {type: string, minLength: 1, maxLength: 80}
         cents: {$ref: '#/components/schemas/SharePrice'}
         priceType: {type: string, enum: [item, person], description: 仅美食可选人均价 person}
-        link: {type: string, maxLength: 2048, description: 不带凭据的 HTTP(S) 商品链接。美食有位置可留空}
-        place: {type: string, maxLength: 160, description: 美食位置，未填写传空字符串}
+        link: {type: string, maxLength: 2048, description: 可选，不带凭据的 HTTP(S) 链接，与位置可同时省略}
+        place: {type: string, maxLength: 160, description: 可选美食位置}
         body: {type: string, maxLength: 2000, description: 亲测必填，其他可为空字符串}
         tried: {type: boolean}
         photos:
@@ -2697,6 +2749,7 @@ components:
         - type: object
           required: [id, author, createdAt, owned, liked, favorited, likes, favorites, commentCount]
           properties:
+            byline: {$ref: '#/components/schemas/Byline'}
             id: {type: string, format: uuid}
             author: {type: string, description: 公开昵称，不包含登录名或学校账号}
             createdAt: {type: integer, format: int64, description: 原始发布时间，Unix 秒}
@@ -2710,6 +2763,7 @@ components:
       type: object
       required: [id, author, createdAt, body, replyTo]
       properties:
+        byline: {$ref: '#/components/schemas/Byline'}
         id: {type: string, format: uuid}
         author: {type: string}
         createdAt: {type: integer, format: int64}
@@ -2811,6 +2865,7 @@ components:
           required: [id, version, state, source, owned, verified, creditVerified, title, kind, nickname, sessions, benefits, visible, eligible]
           description: 图片仅返回标识，认证徽章和认定依据分别核实，均不代表个人已获学分。
           properties:
+            byline: {$ref: '#/components/schemas/Byline'}
             id: {type: string, format: uuid}
             version: {type: integer}
             state: {type: string, enum: [published, pending, rejected, cancelled]}
@@ -2820,12 +2875,30 @@ components:
             verified: {type: boolean}
             creditVerified: {type: boolean}
             note: {type: string}
+    FeedSources:
+      type: object
+      required: [starts, ends, items]
+      properties:
+        starts: {type: string, format: date}
+        ends: {type: string, format: date}
+        items:
+          type: array
+          items:
+            type: object
+            required: [channel, site, name, state, attemptedAt, checkedAt]
+            properties:
+              channel: {$ref: '#/components/schemas/CampusChannel'}
+              site: {type: string, enum: [today, employment]}
+              name: {type: string}
+              state: {type: string, enum: [disabled, pending, refreshing, ready, empty, stale, failed, expired]}
+              attemptedAt: {type: string, format: date-time, nullable: true}
+              checkedAt: {type: string, format: date-time, nullable: true}
     CampusChannel:
       type: string
       enum: [notice, lecture, abroad, disclosure, job, internship, startup, fair]
     CampusArticle:
       type: object
-      required: [id, channel, site, title, publisher, publishedAt, link, summary, facts, revision, verifiedAt]
+      required: [id, channel, site, title, publisher, publishedAt, link, summary, facts, revision]
       properties:
         id: {type: string, format: uuid}
         channel: {$ref: '#/components/schemas/CampusChannel'}
@@ -2844,7 +2917,6 @@ components:
               - {type: string}
               - {type: array, items: {type: string}}
         revision: {type: integer, minimum: 1}
-        verifiedAt: {type: string, format: date-time}
     SchoolRecord:
       type: object
       required: [key, scope, data, revision, checkedAt]
@@ -3042,10 +3114,12 @@ components:
         application/json:
           schema:
             type: object
-            required: [username, token, refreshToken, expiresAt, schoolLogin]
+            required: [username, token, refreshToken, expiresAt, schoolLogin, authenticated, profileVersion]
             properties:
               username: {type: string}
               token: {type: string, pattern: '^[0-9a-f]{64}$'}
               refreshToken: {type: string, pattern: '^[0-9a-f]{64}$'}
               expiresAt: {type: integer, format: int64, description: 设备登录截止 Unix 秒}
               schoolLogin: {type: boolean, description: 是否经核实的教务直登}
+              authenticated: {type: boolean, description: 当前教务身份有效，不代表在读证明}
+              profileVersion: {type: integer, nullable: true, description: 缺档为 0，无有效教务身份为 null}

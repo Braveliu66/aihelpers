@@ -5,7 +5,6 @@ import android.app.TimePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.*
 import java.util.Base64
@@ -131,13 +130,8 @@ internal fun MarketChat(pages: MarketPages, id: String) {
 private fun MessageBubble(market: MarketState, thread: MarketThread, message: MarketMessage) {
     val mine = message.mine
     val colors = MaterialTheme.colorScheme
-    val name = (if (mine) market.me?.name else thread.peer.name).orEmpty().trim().ifEmpty { if (mine) "我" else "对" }
     @Composable fun avatar() {
-        Box(Modifier.size(34.dp).background(if (mine) colors.primary else colors.tertiaryContainer,CircleShape),
-            contentAlignment = Alignment.Center) {
-            Text(name.substring(0,name.offsetByCodePoints(0,1)),color = if (mine) colors.onPrimary else colors.onTertiaryContainer,
-                fontWeight = FontWeight.Bold,fontSize = 15.sp)
-        }
+        PublisherAvatar(if (mine) market.me?.byline ?: PublicAuthor("我") else thread.peer.byline,34)
     }
     val shape = if (mine) RoundedCornerShape(16.dp,4.dp,16.dp,16.dp) else RoundedCornerShape(4.dp,16.dp,16.dp,16.dp)
     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,if (mine) Alignment.End else Alignment.Start)) {

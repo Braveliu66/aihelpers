@@ -1,3 +1,4 @@
+use crate::appearance::organization;
 use crate::auth::{Accounts, Reply, bearer};
 use axum::{Extension, body::Bytes};
 use axum::{
@@ -15,11 +16,11 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+#[path = "organizations.rs"]
+mod organizations;
 #[cfg(test)]
 #[path = "events_tests.rs"]
 mod tests;
-#[path="organizations.rs"]
-mod organizations;
 
 type ResultCode<T> = Result<T, Code>;
 const BAD: Code = Code::BAD_REQUEST;
@@ -68,7 +69,10 @@ pub fn routes() -> Router<Accounts> {
         .layer(Extension(Arc::new(pages)))
         .route("/api/v1/campus/events/photos/{id}", get(photo))
         .route("/api/v1/campus/events/marks", get(marks))
-        .route("/api/v1/campus/events/organizations", get(organizations::list).post(organizations::apply))
+        .route(
+            "/api/v1/campus/events/organizations",
+            get(organizations::list).post(organizations::apply),
+        )
         .layer(DefaultBodyLimit::max(3 * 1024 * 1024))
 }
 
@@ -106,6 +110,20 @@ fn day(s: &str) -> ResultCode<NaiveDate> {
     Ok(day)
 }
 
+// Only non-publishers can share a date window. Their scope is part of the
+// SQL version. Personal profile fields are merged after reading the cards.
+async fn calendar(
+    db: &PgPool, page: &PageKey, id: Option<Uuid>, mine: bool, version: &str,
+    cached: Option<&str>, probe: bool,
+) -> ResultCode<(String, String, bool)> {
+    let (ok,body,tag,shared):(bool,Option<String>,Option<String>,bool) =
+        sqlx::query_as(catalog!(include_str!("events_feed.sql")))
+            .bind(&page.session).bind(&page.from).bind(&page.to).bind(id).bind(mine)
+            .bind(i64::from(page.offset)).bind(version).bind(cached).bind(probe)
+            .fetch_optional(db).await.map_err(fail)?.ok_or(Code::UNAUTHORIZED)?;
+    Ok((authorized(Some((ok,body)))?,tag.ok_or(DOWN)?,shared))
+}
+
 async fn feed(
     State(state): State<Accounts>,
     Extension(pages): Extension<Arc<Pages>>,
@@ -138,31 +156,31 @@ async fn feed(
     } else {
         pages.entries.get(&page)
     };
-    let (ok, body, tag): (bool, Option<String>, Option<String>) =
-        sqlx::query_as(catalog!(include_str!("events_feed.sql")))
-            .bind(&page.session)
-            .bind(&page.from)
-            .bind(&page.to)
-            .bind(q.id)
-            .bind(q.mine)
-            .bind(i64::from(q.offset))
-            .bind(&q.version)
-            .bind(cached.as_ref().map(|v| &v.0))
-            .fetch_optional(&state.db)
-            .await
-            .map_err(fail)?
-            .ok_or(Code::UNAUTHORIZED)?;
-    let body = authorized(Some((ok, body)))?;
-    let tag = tag.ok_or(DOWN)?;
+    let (body,tag,shared) = calendar(&state.db,&page,q.id,q.mine,&q.version,
+        cached.as_ref().map(|v|v.0.as_str()),true).await?;
     let bytes = if body.is_empty() {
-        cached.ok_or(DOWN)?.1
+        cached.as_ref().ok_or(DOWN)?.1.clone()
+    } else if shared && tag != q.version {
+        let cards = state.browse.page(format!("events:{tag}"), async {
+            let (full,current,allowed) = calendar(&state.db,&page,None,false,"",None,false).await?;
+            if !allowed || current != tag { return Err(STALE); }
+            let mut value:Value=serde_json::from_str(&full).map_err(|_| DOWN)?;
+            let fields = value.as_object_mut().ok_or(DOWN)?;
+            fields.remove("me");
+            fields.remove("version");
+            Ok((Bytes::from(value.to_string()),i64::MAX))
+        }).await?;
+        // The cached object contains items and more only. Avoid reparsing every
+        // card on a read by joining the two serialized JSON objects.
+        let cards = std::str::from_utf8(&cards).map_err(|_| DOWN)?;
+        let fields = cards.strip_prefix('{').ok_or(DOWN)?;
+        Bytes::from(format!(r#"{{"me":{body},"version":"{tag}",{fields}"#))
     } else {
-        let bytes = Bytes::from(body);
-        if !q.mine && q.id.is_none() && tag != q.version {
-            pages.entries.insert(page, (tag, bytes.clone()));
-        }
-        bytes
+        Bytes::from(body)
     };
+    if !q.mine && q.id.is_none() && tag != q.version && cached.as_ref().is_none_or(|v| v.0!=tag) {
+        pages.entries.insert(page, (tag, bytes.clone()));
+    }
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes))
 }
 
@@ -290,8 +308,6 @@ struct Draft {
     #[serde(default)]
     benefits: Vec<Benefit>,
     #[serde(skip_serializing)]
-    avatar: Option<String>,
-    #[serde(skip_serializing)]
     poster: Option<String>,
     #[serde(skip_serializing)]
     qr: Option<String>,
@@ -326,7 +342,7 @@ impl Draft {
             || !text(&self.title, 100)
             || self.summary.chars().count() > 3000
             || self.host.chars().count() > 100
-            || (self.org_id.is_empty() && !text(&self.nickname, 30))
+            || self.nickname.chars().count() > 30
             || !matches!(
                 self.kind.as_str(),
                 "学术讲座"
@@ -413,7 +429,6 @@ type Photos = Vec<(&'static str, Vec<u8>)>;
 async fn clean(draft: &mut Draft) -> ResultCode<Photos> {
     static DECODERS: Semaphore = Semaphore::const_new(2);
     let fields = [
-        ("avatar", draft.avatar.take(), 128 * 1024),
         ("poster", draft.poster.take(), 1024 * 1024),
         ("qr", draft.qr.take(), 1024 * 1024),
     ];
@@ -440,18 +455,6 @@ async fn clean(draft: &mut Draft) -> ResultCode<Photos> {
     })
     .await
     .map_err(|_| DOWN)?
-}
-
-async fn organization(db: &mut PgConnection, org: Uuid, account: i64) -> ResultCode<String> {
-    sqlx::query_scalar(
-        "SELECT name FROM campus.event_org WHERE id=$1 AND account=$2 AND active FOR SHARE",
-    )
-    .bind(org)
-    .bind(account)
-    .fetch_optional(db)
-    .await
-    .map_err(fail)?
-    .ok_or(DENIED)
 }
 
 // Lock the parent first, then read the latest revision using a fresh statement
@@ -492,7 +495,7 @@ async fn submit(
     db: &mut PgConnection,
     account: i64,
     mut draft: Draft,
-    mut images: Photos,
+    images: Photos,
 ) -> ResultCode<Value> {
     let org = if draft.org_id.is_empty() {
         None
@@ -529,18 +532,19 @@ async fn submit(
                 .map_err(fail)?;
         (id, name, Value::Null)
     };
-    if let Some(org)=org {
-        let avatar:Option<Vec<u8>>=sqlx::query_scalar("SELECT decode(split_part(avatar,',',2),'base64') FROM campus.event_org WHERE id=$1")
-            .bind(org).fetch_one(&mut *db).await.map_err(fail)?;
-        if let Some(bytes)=avatar {
-            images.retain(|(field,_)|*field!="avatar");
-            if old.is_null() {images.push(("avatar",bytes));}
-        }
-    }
     let state = if let Some(name) = name {
         draft.nickname = name;
         "published"
     } else {
+        draft.nickname = if let Some(original) = old["nickname"].as_str() {
+            original.to_owned()
+        } else {
+            sqlx::query_scalar("SELECT nickname FROM campus.appearance WHERE account=$1")
+                .bind(account)
+                .fetch_one(&mut *db)
+                .await
+                .map_err(fail)?
+        };
         "pending"
     };
     let version = draft.version.unwrap_or_default() + 1;

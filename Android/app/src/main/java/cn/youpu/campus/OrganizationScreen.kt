@@ -101,7 +101,7 @@ internal fun OrganizationScreen(app: Application, owner: String, back: () -> Uni
         AgentGroup {
             if (name.isEmpty()) {
                 Text("使用邀请码认证", style = MaterialTheme.typography.titleMedium)
-                AgentCaption("向管理员领取邀请码。认证后可用组织身份直接发布活动和经验，个人昵称和头像保持不变。")
+                AgentCaption("向管理员领取邀请码。认证后可用组织身份直接发布活动、经验、求助、组队、分享和闲置，个人昵称和头像保持不变。")
                 OutlinedTextField(code, { code = it.trim().take(64) }, Modifier.fillMaxWidth(),
                     enabled = !busy, label = { Text("组织邀请码") }, singleLine = true)
                 Button({ runAction {
@@ -125,7 +125,7 @@ internal fun OrganizationScreen(app: Application, owner: String, back: () -> Uni
                         .put("code",code).put("intro",intro).put("avatar",avatar))
                     items = items + result.put("intro",intro.trim()).put("avatar",avatar)
                     reset()
-                    message = "认证成功，发布活动和经验时可选择组织身份。"
+                    message = "认证成功，发布校园内容时可选择组织身份。"
                 } }, Modifier.fillMaxWidth(), enabled = !busy) { Text("确认认证") }
                 TextButton(::reset, enabled = !busy) { Text("更换邀请码") }
             }

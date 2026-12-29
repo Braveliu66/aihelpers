@@ -56,14 +56,13 @@ internal data class ShareDraft(
     val tab: String = "goods", val category: String = shareCategories.getValue(tab).first(),
     val title: String = "", val price: String = "", val priceType: String = "item",
     val link: String = "", val place: String = "", val body: String = "", val tried: Boolean = false,
-    val photos: List<String> = emptyList()
+    val photos: List<String> = emptyList(), val orgId: String = ""
 ) {
     fun problem(): String? = when {
         photos.size !in 1..9 -> "请添加 1～9 张图片"
         title.isBlank() || title.length > 80 -> "请填写名称，最多 80 字"
         shareCents(price) == null -> "请输入有效价格，最多 7 位整数、2 位小数"
         link.isNotBlank() && (shareLink(link).isBlank() || shareLink(link).length > 2048) -> "未找到有效的网页链接"
-        link.isBlank() && (tab == "goods" || place.isBlank()) -> if (tab == "food") "请填写店铺位置或购买链接" else "请填写商品链接"
         place.length > 160 -> "位置最多 160 字"
         tried && body.isBlank() -> "亲测分享请填写实际体验"
         body.length > 2000 -> "推荐理由最多 2000 字"
@@ -72,22 +71,25 @@ internal data class ShareDraft(
 
     fun json() = JSONObject().put("tab",tab).put("category",category).put("title",title.trim())
         .put("cents",shareCents(price)).put("priceType",priceType).put("link",shareLink(link))
+        .apply { if (orgId.isNotBlank()) put("orgId",orgId) }
         .put("place",place.trim()).put("body",body.trim()).put("tried",tried).put("photos",JSONArray(photos))
 }
 
 private val shareDate = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(beijing)
 private fun JSONObject.created() = shareDate.format(Instant.ofEpochSecond(getLong("createdAt")))
 
-internal data class ShareComment(val id: String, val author: String, val text: String, val date: String, val replyTo: String?) {
+internal data class ShareComment(val id: String, val author: String, val text: String, val date: String, val replyTo: String?, val byline: PublicAuthor) {
     constructor(j: JSONObject) : this(j.getString("id"),j.getString("author"),j.getString("body"),j.created(),
-        if (j.isNull("replyTo")) null else j.getString("replyTo"))
+        if (j.isNull("replyTo")) null else j.getString("replyTo"),
+        publicAuthor(j.optJSONObject("byline"),j.getString("author")))
 }
 
 internal class SharePost(j: JSONObject) {
     val id = j.getString("id")
+    val byline = publicAuthor(j.optJSONObject("byline"),j.getString("author"))
     val draft = ShareDraft(j.getString("tab"), j.getString("category"), j.getString("title"),
         sharePrice(j.getInt("cents")), j.getString("priceType"), j.getString("link"), j.getString("place"),
-        j.getString("body"), j.getBoolean("tried"), j.getJSONArray("photos").let { List(it.length(), it::getString) })
+        j.getString("body"), j.getBoolean("tried"), j.getJSONArray("photos").let { List(it.length(), it::getString) },byline.orgId)
     val author = j.getString("author")
     val date = j.created()
     val price = "¥" + draft.price + if (draft.priceType == "person") " / 人" else ""
@@ -96,7 +98,7 @@ internal class SharePost(j: JSONObject) {
     val favorited = j.getBoolean("favorited")
     val likes = j.getInt("likes")
     val favorites = j.getInt("favorites")
-    fun same(other: SharePost) = id == other.id && draft == other.draft && author == other.author &&
+    fun same(other: SharePost) = id == other.id && draft == other.draft && byline == other.byline &&
         date == other.date && owned == other.owned && liked == other.liked && favorited == other.favorited &&
         likes == other.likes && favorites == other.favorites && comments == other.comments
 

@@ -11,7 +11,6 @@ use url::Url;
 mod collect;
 mod employment;
 mod notice;
-mod public_browser;
 pub use collect::{refresh, run};
 pub use employment::{active_until, employment_detail};
 
@@ -34,8 +33,8 @@ pub const CHANNELS: [Channel; 8] = [
     Channel::Disclosure,
     Channel::Job,
     Channel::Internship,
-    Channel::Startup,
     Channel::Fair,
+    Channel::Startup,
 ];
 
 impl Channel {
@@ -77,11 +76,11 @@ fn date(s: &str) -> Result<NaiveDate> {
     s.parse().map_err(|_| "invalid_date")
 }
 impl Window {
-    pub fn new(start: &str, end: &str, today: &str) -> Result<Self> {
-        let (start, end, today) = (date(start)?, date(end)?, date(today)?);
-        if today < start || today > end {
-            return Err("outside_term");
-        }
+    pub fn new(today: &str) -> Result<Self> {
+        let today = date(today)?;
+        let start = today
+            .checked_sub_months(chrono::Months::new(7))
+            .ok_or("invalid_date")?;
         Ok(Self { start, end: today })
     }
     pub fn contains(&self, raw: &str) -> Result<bool> {
@@ -92,13 +91,7 @@ impl Window {
                 .map_err(|_| "invalid_date")?
                 .date()
         };
-        let first = self
-            .start
-            .checked_sub_months(chrono::Months::new(1))
-            .ok_or("invalid_date")?;
-        Ok((first..=self.end).contains(&d)
-            && d.checked_add_months(chrono::Months::new(6))
-                .is_some_and(|end| end > self.end))
+        Ok((self.start..=self.end).contains(&d))
     }
 }
 

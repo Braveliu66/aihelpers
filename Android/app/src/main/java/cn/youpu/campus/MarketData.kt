@@ -32,11 +32,11 @@ internal suspend fun <T> sendMarketMessage(
 internal data class MarketPerson(
     val id: String = "", val name: String = "", val school: String = "", val label: String = "",
     val gender: String = "", val student: Boolean = false, val showGender: Boolean = false,
-    val temporary: Boolean = false
+    val temporary: Boolean = false, val byline: PublicAuthor = PublicAuthor(name)
 ) {
     constructor(j: JSONObject) : this(j.getString("id"), j.getString("name"), j.getString("school"),
         j.getString("label"), j.getString("gender"), j.getBoolean("student"), j.optBoolean("showGender"),
-        j.optBoolean("temporary"))
+        j.optBoolean("temporary"), publicAuthor(j.optJSONObject("byline"),j.getString("name")))
 }
 
 internal data class MarketItem(

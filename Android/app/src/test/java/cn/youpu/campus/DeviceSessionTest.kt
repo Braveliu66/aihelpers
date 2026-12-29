@@ -22,6 +22,68 @@ class DeviceSessionTest {
         assertFalse(loginProgress("unexpected").contains("unexpected"))
     }
 
+    @Test fun portalIdentityErrorsExplainWhyPersonalDataCannotBeOpened() {
+        val unavailable = requireNotNull(schoolLoginFailure("identity_unavailable"))
+        assertTrue(unavailable.contains("确认门户登录"))
+        assertFalse(unavailable.contains("核对学号"))
+        assertFalse(unavailable.contains("课表"))
+        assertTrue(requireNotNull(schoolLoginFailure("identity_mismatch")).contains("学号不一致"))
+        assertTrue(requireNotNull(schoolLoginFailure("identity_inactive")).contains("已停用"))
+    }
+
+    @Test fun unverifiedIdentityIsNotAScheduleProblem() {
+        val unavailable = schoolLoginFailure("identity_unavailable")
+        assertEquals(unavailable, loginFailureForState("schedule_failed", false, "jwts_check_student_page"))
+        assertEquals(unavailable, loginFailureForState("ready", false, ""))
+        assertEquals(schoolLoginFailure("identity_mismatch"),
+            loginFailureForState("schedule_failed", false, "identity_mismatch"))
+        for (reason in listOf("identity_mismatch", "identity_inactive")) {
+            assertEquals(schoolLoginFailure(reason), loginFailureForState("schedule_failed", true, reason))
+        }
+        assertNull(loginFailureForState("portal", false, ""))
+        assertNull(loginFailureForState("schedule_failed", true, "browser_closed"))
+        assertNull(loginFailureForState("schedule_failed", true, "no_schedule"))
+    }
+
+    @Test fun schoolSyncFailuresKeepTheAppSession() {
+        for (reason in listOf("jwts_browser_error", "school_https_warning", "school_tls_error",
+            "jwts_connection_reset", "jwts_connection_closed", "jwts_connection_refused",
+            "school_network_timeout", "school_dns_error", "school_proxy_error")) {
+            val message = requireNotNull(schoolSyncFailure(reason))
+            assertTrue(message.contains("已登录"))
+            assertFalse(message.contains("重新登录"))
+            assertFalse(message.contains("课表"))
+            assertEquals(message, scheduleNotice(reason, false))
+            assertTrue(scheduleNotice(reason, true).contains("上次"))
+        }
+        assertNull(schoolSyncFailure("identity_inactive"))
+    }
+
+    @Test fun portalLoginDoesNotWaitForTheProfileOrSchedule() {
+        assertNull(loginFailureForState("portal", true, ""))
+        assertTrue(canExchange("portal", true))
+        assertNull(loginFailureForState("schedule_failed", true, "profile_unavailable"))
+        assertTrue(canExchange("schedule_failed", true))
+        assertEquals("已登录，个人资料暂时无法同步。", scheduleNotice("profile_unavailable", false))
+        assertTrue(scheduleNotice("profile_unavailable", true).contains("上次"))
+        assertFalse(canExchange("portal", false))
+    }
+
+    @Test fun missingScheduleAndFailedRefreshAreDifferentEvenWithAnOlderCopy() {
+        assertEquals("暂无课表", scheduleNotice("no_schedule", false))
+        assertEquals("课表暂时无法更新，请稍后重试。", scheduleNotice("timeout", false))
+        assertTrue(scheduleNotice("no_schedule", true).contains("上次"))
+        assertTrue(scheduleNotice("timeout", true).contains("上次"))
+        assertFalse(scheduleNotice("timeout", true).contains("暂无课表"))
+    }
+
+    @Test fun aVerifiedWeekWithNoLessonsIsStillAWeek() {
+        val week = parseWeeks("""[{"scope":"秋季","key":"第1周","checkedAt":"2026-09-01T12:00:00+08:00",
+            "data":{"term":"秋季","week":"第1周","entries":[]}}]""", "秋季").single()
+        assertEquals(1, week.number)
+        assertTrue(week.lessons.isEmpty())
+    }
+
     @Test fun storedWeekUsesSchoolDatesAndSurvivesMissingWeek() {
         val weeks = listOf(Week(9,"term","",emptyList(),listOf("12/30")),
             Week(10,"term","",emptyList(),listOf("01/02")))
@@ -53,7 +115,9 @@ class DeviceSessionTest {
         assertTrue(canExchange("portal", true))
         assertFalse(canExchange("schedule_failed", false))
         assertTrue(canExchange("schedule_failed", true))
-        assertTrue(canExchange("ready", false))
+        assertFalse(canExchange("ready", false))
+        assertTrue(canExchange("ready", true))
+        assertFalse(canExchange("failed", true))
     }
 
     @Test fun refreshingNeverRenewsTheAnnualDeadlineOrChangesIdentity() {

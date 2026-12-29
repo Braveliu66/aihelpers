@@ -19,8 +19,8 @@ async fn school_events_keep_sessions_apart_and_follow_source_access() {
     sqlx::raw_sql(r#"
         UPDATE campus.feed_term SET starts=(now() AT TIME ZONE 'Asia/Shanghai')::date-2,
             ends=(now() AT TIME ZONE 'Asia/Shanghai')::date+2;
-        UPDATE campus.feed_source SET enabled=true, approval='test calendar',
-            allowed_until=now()+interval '1 hour' WHERE channel='lecture';
+        UPDATE campus.feed_source SET enabled=true, allowed_until=now()-interval '1 hour'
+            WHERE channel='lecture';
         INSERT INTO campus.feed_article(school,site,channel,external_id,term_start,published,title,link,facts,expires)
         SELECT school,site,channel,'cal-'||n,starts,today,'讲座'||n,'https://example.org/'||n,info::jsonb,now()+interval '2 days'
         FROM campus.feed_access CROSS JOIN (VALUES
@@ -44,6 +44,10 @@ async fn school_events_keep_sessions_apart_and_follow_source_access() {
     assert_eq!(rows[1]["sessions"][0]["start"], "2026-12-30T15:00");
     assert_eq!(rows[1]["sessions"][0]["place"], "报告厅");
     assert_eq!(rows[0]["benefits"], serde_json::json!([]));
+    assert!(sqlx::query_scalar::<_,bool>("SELECT bool_and(expires=campus.feed_expiry((now() AT TIME ZONE 'Asia/Shanghai')::date)) FROM campus.school_event WHERE data->>'link' LIKE 'https://example.org/%'")
+        .fetch_one(&mut *tx).await.unwrap());
+    sqlx::query("UPDATE campus.feed_article SET published=(now() AT TIME ZONE 'Asia/Shanghai')::date-interval '7 months 1 day' WHERE channel='lecture' AND external_id='cal-1'").execute(&mut *tx).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM campus.school_event WHERE data->>'link' LIKE 'https://example.org/%'").fetch_one(&mut *tx).await.unwrap(),1);
     sqlx::query("UPDATE campus.feed_source SET enabled=false WHERE channel='lecture'")
         .execute(&mut *tx)
         .await

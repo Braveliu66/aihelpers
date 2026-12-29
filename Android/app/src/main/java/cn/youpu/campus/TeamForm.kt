@@ -28,18 +28,6 @@ private fun TeamDateInput(label:String,value:Long,change:(Long)->Unit){
 }
 
 @Composable
-internal fun TeamIdentity(profile:AccountAppearance,change:(AccountAppearance)->Unit){
-    val local=LocalAccountAppearance.current
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        AccountAvatar(profile,"队友",40)
-        OutlinedTextField(profile.nickname,{if(validAccountNickname(it))change(profile.copy(nickname=it))},
-            Modifier.weight(1f),label={Text("组队化名")},singleLine=true)
-        if(local!=AccountAppearance())TextButton({change(local.copy(nickname=local.nickname.ifBlank{profile.nickname}))}){Text("带入资料")}
-    }
-    TeamSmall("头像和化名仅用于申请和队内展示，大厅使用队长代号。")
-}
-
-@Composable
 internal fun TeamForm(h:TeamHub){
     val editing=h.id.isNotEmpty()
     val base=h.room.optJSONObject("draft")?:h.room
@@ -62,13 +50,18 @@ internal fun TeamForm(h:TeamHub){
     var colleges by remember{mutableStateOf(h.room.strings("colleges"))}
     var limited by remember{mutableStateOf(colleges.isNotEmpty())}
     var preview by remember{mutableStateOf(false)}
-    var profile by remember{mutableStateOf(AccountAppearance("同学"+h.setup.str("me").takeLast(4)))}
-    val review=custom.isNotBlank() || note.isNotBlank()
+    val orgs=remember(h.setup){
+        val org=h.setup.optJSONObject("organizations")?:JSONObject()
+        org.keys().asSequence().associateWith {org.getString(it)}
+    }
+    val original=h.room.optJSONObject("byline")
+    var orgId by remember{mutableStateOf(original?.str("orgId").orEmpty())}
+    val review=orgId.isBlank() && (custom.isNotBlank() || note.isNotBlank())
     val problem=when{
         deadline<=nowTeam()||deadline>start||start>=end -> "请确保招募截止早于或等于开始时间，结束晚于开始时间"
         limited && colleges.isEmpty() -> "请至少选择一个学院"
         kind=="拼车" && fields[0]==fields[1] -> "请选择不同的出发和目的区域"
-        profile.nickname.isBlank() -> "请填写组队化名"
+        editing && orgId.isNotEmpty() && orgId !in orgs -> "当前没有该组织的发布权限"
         else -> ""
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -107,10 +100,12 @@ internal fun TeamForm(h:TeamHub){
                         Text(c)
                     }
                 }
-                TeamIdentity(profile){profile=it}
+                if(orgs.isNotEmpty())PublisherChoice(orgs,orgId){orgId=it}
             }
+            if(editing && original!=null)PublishedBy(original)
+            else TeamSmall(if(orgId.isEmpty())"使用「我的」中已通过的头像和昵称" else "认证组织直接发布 · "+orgs[orgId].orEmpty())
             OutlinedTextField(note,{note=it.take(500)},Modifier.fillMaxWidth(),label={Text("补充说明 · 不要填写联系方式和精确地点")})
-            TeamSmall(if(review)"公开自填内容需审核，原版本在审核期间保持可见。" else "仅使用预设内容，可以立即发布。")
+            TeamSmall(if(review)"公开自填内容需审核，原版本在审核期间保持可见。" else "可以立即发布。")
         }
         if(problem.isNotEmpty())Text(problem,color=MaterialTheme.colorScheme.error)
         Button({preview=true},Modifier.fillMaxWidth(),enabled=problem.isEmpty()&&!h.sending){Text("预览并发布")}
@@ -123,20 +118,20 @@ internal fun TeamForm(h:TeamHub){
             Text(teamTime(start)+" — "+teamTime(end)+"\n"+teamTime(deadline)+" 截止")
             if(note.isNotBlank()) Text(note)
             HorizontalDivider()
-            TeamSmall("队内可见 · 成员化名与头像、公告、留言和集合点。群聊从各自入队时开始。")
+            TeamSmall("发布身份 · "+if(orgId.isEmpty())"个人" else orgs[orgId].orEmpty())
+            TeamSmall("队内可见 · 成员昵称与头像、公告、留言和集合点。群聊从各自入队时开始。")
         }
     },confirmButton={Button({
         val info=JSONObject().put("kind",kind).put("fields",org.json.JSONArray(fields)).put("custom",custom)
             .put("deadline",deadline).put("start",start).put("end",end).put("capacity",capacity).put("note",note)
         preview=false
-        h.send(teamAction(if(editing)"edit" else "create").put("info",info).put("profile",profile.encode()).put("colleges",org.json.JSONArray(colleges)))
+        h.send(teamAction(if(editing)"edit" else "create").put("info",info).put("colleges",org.json.JSONArray(colleges)).apply{if(!editing && orgId.isNotEmpty())put("orgId",orgId)})
     },enabled=!h.sending){Text(if(review)"提交审核" else "立即发布")}},dismissButton={TextButton({preview=false}){Text("修改")}})
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TeamApply(h:TeamHub){
-    var profile by remember{mutableStateOf(AccountAppearance("同学"+h.setup.str("me").takeLast(4)))}
     var role by remember{mutableStateOf("")}
     var experience by remember{mutableStateOf("第一次参加")}
     var note by remember{mutableStateOf("")}
@@ -144,8 +139,8 @@ internal fun TeamApply(h:TeamHub){
     ModalBottomSheet(onDismissRequest={h.showForm=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
         Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
             TeamHeading("申请加入 · "+h.room.str("title"))
-            TeamIdentity(profile){profile=it}
-            Text("在读认证 · "+listOf("college","grade").joinToString(" · "){h.setup.str(it).ifBlank{"未核验"}})
+            TeamSmall("申请和入队后使用「我的」中已通过的头像和昵称")
+            Text("教务已认证 · "+listOf("college","grade").joinToString(" · "){h.setup.str(it).ifBlank{"待同步"}})
             OutlinedTextField(role,{role=it.take(80)},Modifier.fillMaxWidth(),label={Text("角色或技能（选填）")})
             TeamChoices(listOf("第一次参加","有相关经验"),experience){experience=it}
             OutlinedTextField(note,{note=it.take(200)},Modifier.fillMaxWidth(),label={Text("给队长的话（选填）")})
@@ -155,8 +150,8 @@ internal fun TeamApply(h:TeamHub){
             }
             if(h.error.isNotBlank())Text(h.error,color=MaterialTheme.colorScheme.error)
             Button({h.send(teamAction("apply").put("consent",consent).put("role",role).put("experience",experience)
-                .put("note",note).put("profile",profile.encode())){h.showForm=false}},
-                Modifier.fillMaxWidth(),enabled=consent && profile.nickname.isNotBlank()&&!h.sending){Text("提交申请")}
+                .put("note",note)){h.showForm=false}},
+                Modifier.fillMaxWidth(),enabled=consent && !h.sending){Text("提交申请")}
         }
     }
 }

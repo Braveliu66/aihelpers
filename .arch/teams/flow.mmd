@@ -1,13 +1,22 @@
 ---
-title: 临时组队 · 公网开关与在读资格
+title: 临时组队 · 教务身份、署名与队内权限
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql
+%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/TeamForm.kt Android/app/src/main/java/cn/youpu/campus/TeamHall.kt
 %% @test Android/app/src/test/java/cn/youpu/campus/TeamsTest.kt | onlyHallPagesCanBeRevalidatedInMemory | 仅大厅页可在内存中复用并复核
+%% @test server/crates/demo/src/team_tests.rs | teams_lifecycle | 有效绑定即可组队，组织撤销后旧招募可读、新发编辑均被拒绝
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
 flowchart TD
-    Enter["进入组队"] --> Gate{"入口开放且资格有效？"}
+    Enter["进入组队"] --> Gate{"开关已开启且教务直登或绑定有效？"}
     Gate -->|否| Stop["不提供队内资料"]
-    Gate -->|是| Hall["浏览大厅或创建队伍"]
+    Gate -->|是| Hall["一次返回大厅卡片、四种模板与本人待审和未读数"]
+    Hall -->|公共卡片| Cache["按学院、筛选与版本复用，截止后失效"]
+    Hall --> Create["大厅或我的队伍发起招募"]
+    Create --> Check{"提交时核对发布身份，编辑沿用原身份"}
+    Check -->|个人自填公开内容| Moderate["审核通过后展示"]
+    Check -->|个人预设或有效组织| Publish["使用统一署名发布"]
+    Check -->|组织已撤销| Reject["拒绝提交，旧招募保留原署名"]
+    Moderate --> Publish
+    Publish --> Hall
     Hall --> Apply["提交加入申请"]
     Apply --> Review{"队长批准且仍有名额？"}
     Review -->|否| Out["未成为成员"]

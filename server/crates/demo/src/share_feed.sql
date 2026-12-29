@@ -28,19 +28,31 @@ WITH matches AS (
     LIMIT 21 OFFSET $14
 )
 SELECT (jsonb_build_object(
-    'id',p.id,'tab',p.tab,'category',p.category,'title',p.title,'cents',p.cents,
-    'priceType',p.price_type,'link',p.link,'place',p.place,'body',p.body,'tried',p.tried,
+    'id',p.id,
     'photos',(SELECT jsonb_agg(f.id ORDER BY f.position) FROM sharing.photo f WHERE f.post=p.id),
-    'author',(SELECT alias FROM sharing.member WHERE account=p.author),
+    'author',b.byline->>'nickname','byline',b.byline,
     'createdAt',floor(extract(epoch FROM p.created_at))::bigint,
     'owned',p.author=$2,'liked',p.liked,'favorited',p.favorited,
     'likes',p.likes,'favorites',p.favorites,
     'commentCount',(SELECT count(*) FROM sharing.comment c WHERE c.post=p.id)
-) || CASE WHEN $3 IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
-    'comments',coalesce((
-        SELECT jsonb_agg(jsonb_build_object('id',c.id,'author',m.alias,'body',c.body,
+) || CASE WHEN $3 IS NULL AND coalesce($6,'')='' AND $12 IS NULL THEN jsonb_build_object('_card',p.card_version)
+    ELSE jsonb_build_object('tab',p.tab,'category',p.category,'title',p.title,'cents',p.cents,
+        'priceType',p.price_type,'tried',p.tried) END
+    || CASE WHEN $3 IS NULL THEN jsonb_build_object('link','','place','','body','') ELSE jsonb_build_object(
+    'link',p.link,'place',p.place,'body',p.body,'comments',coalesce((
+        SELECT jsonb_agg(jsonb_build_object('id',c.id,'author',cb.byline->>'nickname','byline',cb.byline,'body',c.body,
                    'createdAt',floor(extract(epoch FROM c.created_at))::bigint,'replyTo',c.reply_to)
                    ORDER BY c.created_at,c.id)
-        FROM sharing.comment c JOIN sharing.member m ON m.account=c.author WHERE c.post=p.id
+        FROM sharing.comment c JOIN sharing.member m ON m.account=c.author
+        JOIN campus.appearance ca ON ca.account=c.author
+        CROSS JOIN LATERAL (SELECT campus.signature(ca,NULL,CASE WHEN c.legacy THEN m.alias END) byline) cb
+        WHERE c.post=p.id
     ),'[]'::jsonb)
 ) END)::text FROM page p
+JOIN sharing.member m ON m.account=p.author
+JOIN campus.appearance a ON a.account=p.author
+LEFT JOIN campus.event_org o ON o.id=p.org
+CROSS JOIN LATERAL (SELECT campus.signature(a,o,CASE WHEN p.legacy THEN m.alias END) byline) b
+ORDER BY CASE $13 WHEN 'likes' THEN p.likes WHEN 'favorites' THEN p.favorites END DESC,
+         CASE $13 WHEN 'asc' THEN p.cents END ASC,
+         CASE $13 WHEN 'desc' THEN p.cents END DESC,p.created_at DESC,p.id DESC

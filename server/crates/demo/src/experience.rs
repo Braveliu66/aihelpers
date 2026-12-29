@@ -1,7 +1,7 @@
 use crate::auth::{Accounts, Reply, bearer};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, FromRequestParts, Path, Query},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State},
     http::{StatusCode as Code, request::Parts},
     routing::get,
 };
@@ -84,7 +84,7 @@ struct Filter {
     sort: String,
     offset: u32,
 }
-async fn feed(mut r: Reader, Query(f): Query<Filter>) -> Reply {
+async fn feed(mut r: Reader, State(s): State<Accounts>, Query(f): Query<Filter>) -> Reply {
     if !matches!(f.kind.as_str(), "" | "story" | "help")
         || !matches!(
             f.mine.as_str(),
@@ -118,11 +118,14 @@ async fn feed(mut r: Reader, Query(f): Query<Filter>) -> Reply {
     let more = rows.len() > 20;
     rows.truncate(20);
     r.tx.commit().await.map_err(fail)?;
+    crate::appearance::cards::Cards::Experience
+        .fill(&s.db, Some(&s.browse), &mut rows)
+        .await?;
     Ok(Json(json!({"items":rows,"more":more})))
 }
 
 async fn me(mut r: Reader) -> Reply {
-    let v:Value=sqlx::query_scalar("SELECT jsonb_build_object('alias',m.alias,'useCollege',college_enabled,'college',u.college,
+    let v:Value=sqlx::query_scalar("SELECT jsonb_build_object('alias',a.nickname,'byline',campus.signature(a,NULL),'useCollege',college_enabled,'college',u.college,
  'orgs',ARRAY(SELECT jsonb_build_object('id',o.id,'name',o.name)
     FROM campus.event_org o WHERE o.active AND o.account=m.account ORDER BY o.name),
  'answers',answers,'replies',replies,'accepted',accepted,
@@ -133,21 +136,47 @@ async fn me(mut r: Reader) -> Reply {
  'archives',ARRAY(SELECT jsonb_build_object('source',c.source,'story',c.story,'finished',c.finished,'saved',c.saved,'state',v.state)
  FROM conversion c JOIN post p ON p.id=c.story JOIN post_version v ON v.post=p.id AND v.state<>'old'
  WHERE p.author=m.account AND visible(p,m.account) AND (NOT c.finished OR v.state='published') ORDER BY c.source))
- FROM member m JOIN people u USING(account) WHERE m.account=$1")
+ FROM member m JOIN people u USING(account) JOIN campus.appearance a USING(account) WHERE m.account=$1")
  .bind(r.account).fetch_one(&mut *r.tx).await.map_err(fail)?;
     r.tx.commit().await.map_err(fail)?;
     Ok(Json(v))
 }
-async fn photo(mut r: Reader, Path(id): Path<Uuid>) -> Reply {
-    let s:String=sqlx::query_scalar("SELECT replace(encode(f.jpeg,'base64'),chr(10),'') FROM photo f JOIN post_version v ON v.id=f.version JOIN post p ON p.id=v.post WHERE f.id=$1 AND visible(p,$2) AND (v.state='published' OR (p.author=$2 AND v.state<>'old'))")
- .bind(id).bind(r.account).fetch_optional(&mut *r.tx).await.map_err(fail)?.ok_or(GONE)?;
-    Ok(Json(json!({"jpeg":s})))
+async fn photo(
+    mut r: Reader,
+    State(state): State<Accounts>,
+    Path(id): Path<Uuid>,
+) -> crate::appearance::PhotoReply {
+    let published:bool=sqlx::query_scalar("SELECT v.state='published' FROM photo f
+        JOIN post_version v ON v.id=f.version JOIN post p ON p.id=v.post
+        WHERE f.id=$1 AND visible(p,$2) AND (v.state='published' OR (p.author=$2 AND v.state<>'old'))")
+        .bind(id).bind(r.account).fetch_optional(&mut *r.tx).await.map_err(fail)?.ok_or(GONE)?;
+    if !published {
+        return crate::appearance::photo_json(None, String::new(), async {
+            sqlx::query_scalar("SELECT jpeg FROM photo WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&mut *r.tx)
+                .await
+                .map_err(fail)?
+                .ok_or(GONE)
+        })
+        .await;
+    }
+    r.tx.commit().await.map_err(fail)?;
+    crate::appearance::photo_json(Some(&state.browse), format!("experience:{id}"), async {
+        sqlx::query_scalar("SELECT jpeg FROM experience.photo WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(fail)?
+            .ok_or(GONE)
+    })
+    .await
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Action {
-    #[serde(rename="orgId")]
+    #[serde(rename = "orgId")]
     org: Option<Uuid>,
     op: String,
     id: Option<Uuid>,
@@ -255,6 +284,9 @@ async fn submit(r: &mut Reader, mut a: Action) -> Answer {
     if n != a.colleges.len() as i64 {
         return Err(BAD);
     }
+    if let Some(org) = a.org {
+        crate::appearance::organization(db, org, who).await?;
+    }
     if let Some(source) = a.source {
         if a.kind != "story" || a.id.is_some() || a.device.is_none() || a.revision.is_none() {
             return Err(BAD);
@@ -265,9 +297,9 @@ async fn submit(r: &mut Reader, mut a: Action) -> Answer {
             return Ok(json!({"id":story,"finished":true}));
         }
         let allowed:Option<Vec<Uuid>>=sqlx::query_scalar("SELECT ARRAY(SELECT college FROM post_college WHERE post=p.id ORDER BY college) FROM post p JOIN post_version v ON v.post=p.id AND v.state='published'
-  WHERE p.id=$1 AND p.author=$2 AND visible(p,$2) AND p.kind='help' AND (manual OR accepted IS NOT NULL) AND p.revision=$3 AND v.id=$4
+  WHERE p.id=$1 AND p.author=$2 AND visible(p,$2) AND p.org IS NOT DISTINCT FROM $5 AND p.kind='help' AND (manual OR accepted IS NOT NULL) AND p.revision=$3 AND v.id=$4
   AND NOT EXISTS(SELECT FROM post_version WHERE post=p.id AND state='pending') FOR UPDATE OF p")
-  .bind(source).bind(who).bind(a.revision).bind(a.version).fetch_optional(&mut *db).await.map_err(fail)?;
+  .bind(source).bind(who).bind(a.revision).bind(a.version).bind(a.org).fetch_optional(&mut *db).await.map_err(fail)?;
         if allowed.as_ref() != Some(&a.colleges) {
             return Err(STALE);
         }
@@ -284,12 +316,6 @@ async fn submit(r: &mut Reader, mut a: Action) -> Answer {
             }
             a.id = Some(story);
         }
-    }
-    if let Some(org)=a.org {
-        if a.kind!="story" {return Err(BAD)}
-        let granted=sqlx::query("SELECT FROM campus.event_org WHERE id=$1 AND account=$2 AND active FOR SHARE")
-            .bind(org).bind(who).fetch_optional(&mut *db).await.map_err(fail)?;
-        if granted.is_none(){return Err(Code::FORBIDDEN)}
     }
     let post: Uuid = if let Some(id) = a.id {
         let ok:Option<Uuid>=sqlx::query_scalar("SELECT id FROM post p WHERE id=$1 AND author=$2 AND visible(p,$2) AND kind=$3 AND org IS NOT DISTINCT FROM $6
@@ -359,14 +385,24 @@ async fn submit(r: &mut Reader, mut a: Action) -> Answer {
             return Err(STALE);
         }
     }
-    let state=if a.org.is_some(){
+    let state = if a.org.is_some() {
         sqlx::query("UPDATE post_version SET state='approved' WHERE id=$1 AND state='pending'")
-            .bind(version).execute(&mut *db).await.map_err(fail)?;
-        if !sqlx::query_scalar::<_,bool>("SELECT publish($1)").bind(post).fetch_one(db).await.map_err(fail)?{
-            return Err(STALE)
+            .bind(version)
+            .execute(&mut *db)
+            .await
+            .map_err(fail)?;
+        if !sqlx::query_scalar::<_, bool>("SELECT publish($1)")
+            .bind(post)
+            .fetch_one(db)
+            .await
+            .map_err(fail)?
+        {
+            return Err(STALE);
         }
         "published"
-    } else {"pending"};
+    } else {
+        "pending"
+    };
     Ok(json!({"id":post,"version":version,"state":state}))
 }
 

@@ -14,10 +14,18 @@ internal class FriendshipRepository(private val app: Application, val owner: Str
     // 仅缓存本人资料与报名摘要。揭晓和好友卡必须在线核实权限，不落盘。
     private fun active() = app.getSharedPreferences("active-session", Application.MODE_PRIVATE)
         .getString("owner",null) == owner
-    var snapshotAllowed = true
+    var snapshotAllowed = false
     suspend fun snapshot(): JSONObject? = lock.withLock {
         if (!snapshotAllowed || !active()) return@withLock null
-        try { file("snapshot").load()?.takeIf { active() && it.optLong("updated") > 0 } }
+        try {
+            val store=file("snapshot")
+            val data=store.load() ?: return@withLock null
+            val now=System.currentTimeMillis()
+            if(!active() || !snapshotAllowed || now-data.optLong("used",data.optLong("updated")) !in 0..604800000L)return@withLock null
+            data.put("used",now)
+            store.save(data)
+            data.takeIf {active() && snapshotAllowed}
+        }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { null }
     }
@@ -26,9 +34,10 @@ internal class FriendshipRepository(private val app: Application, val owner: Str
         require(name in setOf("round","portrait","profile"))
         if (!snapshotAllowed || !active()) return@withLock
         val store = file("snapshot")
-        val current = store.load() ?: JSONObject()
-        if (current.optJSONObject(name)?.toString() == value.toString()) return@withLock
-        current.put(name,value).put("updated", System.currentTimeMillis())
+        val now=System.currentTimeMillis()
+        val current = store.load()?.takeIf { now-it.optLong("used",it.optLong("updated")) in 0..604800000L } ?: JSONObject()
+        if (current.optJSONObject(name)?.toString() != value.toString()) current.put(name,value).put("updated",now)
+        current.put("used",now)
         store.save(current)
     }
 
