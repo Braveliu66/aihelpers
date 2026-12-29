@@ -24,6 +24,7 @@ export function loadCatalog(root = rootDir) {
   const files = new Set(readdirSync(resolve(root,'.arch'), {recursive:true})
     .filter(f=>f.endsWith('.mmd')).map(f=>f.replaceAll('\\','/')))
   const diagrams = []
+  const topicsByName = new Set()
   for (const section of docs.split(/^## /m)) {
     const group = section.split('\n')[0].replace(/^# /,'')
     for (const match of section.matchAll(/\[([^\]]+)\]\(\.\.\/\.arch\/([^)]+\.mmd)\)/g)) {
@@ -45,7 +46,16 @@ export function loadCatalog(root = rootDir) {
       if (!title || !refs || !/^(flowchart |sequenceDiagram|stateDiagram-v2|classDiagram|erDiagram)/m.test(source))
         fail('缺少标题、核对依据或图类型')
       refs.forEach(check)
-      const tests=[], adrs=[], patterns=[], scope={}, gaps=[]
+      function sectionLink(value) {
+        const [path,label,...extra]=value.split('#')
+        if (!path.startsWith('docs/') || !path.endsWith('.md') || !label || extra.length) fail('专题章节格式错误 '+value)
+        const headings=read(check(path)).split('\n').filter(s=>/^#{1,6} /.test(s)).map(s=>s.replace(/^#+ +/,'').trim())
+        const slug=s=>s.toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu,'').replaceAll(' ','-')
+        if (!headings.includes(label) || headings.filter(s=>slug(s)===slug(label)).length!==1)
+          fail('专题章节不存在或不唯一 '+value)
+        return {label,path:path+'#'+slug(label)}
+      }
+      const tests=[], adrs=[], patterns=[], scope={}, gaps=[], topics=[]
       for (const line of source.split('\n').filter(l=>l.startsWith('%% @'))) {
         const parts = line.slice(3).trim().split(/\s*\|\s*/)
         const [kind,...rest] = parts[0].split(/\s+/)
@@ -55,6 +65,12 @@ export function loadCatalog(root = rootDir) {
           const [,name,rule] = parts
           if (!declared(path,read(check(path)),name)) fail('缺少测试 '+path+' · '+name)
           tests.push({path,name,rule})
+        } else if (kind==='@topic' && parts.length===5) {
+          if (!/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u.test(path) || topicsByName.has(path.toLowerCase()))
+            fail('专题名重复或包含不安全字符 '+path)
+          topicsByName.add(path.toLowerCase())
+          topics.push({ name:path, requirement:sectionLink(parts[1]), acceptance:sectionLink(parts[2]),
+            related:parts[3].split(/\s+/), rule:parts[4] })
         } else if (kind==='@adr' && parts.length===1) {
           check(path)
           adrs.push(path)
@@ -71,11 +87,13 @@ export function loadCatalog(root = rootDir) {
       const domain = file.includes('/') ? file.split('/')[0] : ''
       const row = section.slice(match.index).split('\n')[0]
       const acceptance = row.match(/\[([^\]]+)\]\((05-测试与验收\.md#[^)]+)\)/)
-      diagrams.push({group,domain,label,file,source,title,refs,tests,adrs,patterns,scope,gaps,
+      diagrams.push({group,domain,label,file,source,title,refs,tests,adrs,patterns,scope,gaps,topics,
         acceptance:acceptance && {label:acceptance[1],path:'docs/'+acceptance[2]}})
     }
   }
   if (files.size || !diagrams.length) throw Error('请在系统架构中链接所有图 '+[...files].join(', '))
+  for (const d of diagrams) for (const t of d.topics) for (const file of t.related)
+    if (file===d.file || !diagrams.some(g=>g.file===file)) throw Error('专题关联图错误 '+t.name+' · '+file)
   const overview = diagrams.find(g=>g.file==='domains.mmd')
   if (overview) {
     const ids = new Set(diagrams.filter(d=>d.file.endsWith('/flow.mmd')).map(d=>d.domain))
@@ -93,11 +111,15 @@ export function selectContext(graphs, query) {
   const path=isAbsolute(normalized) ? relative(rootDir,normalized).replaceAll('\\','/') : normalized
   const q=path.toLowerCase().replace(/^\.\//,'').replace(/^\.arch\//,'')
   if (!q) return []
+  const exact=graphs.filter(g=>g.topics.some(t=>t.name.toLowerCase()===q))
+  if (exact.length) return exact
   const hits=graphs.filter(g=>[g.file,g.domain,...g.refs,...g.adrs,...g.tests.map(t=>t.path)]
     .some(x=>x.toLowerCase()===q || x.toLowerCase().endsWith('/'+q)))
   const primary=hits.filter(g=>g.domain)
   if (hits.length) return (primary.length ? primary : hits).sort((a,b)=>a.file.length-b.file.length)
   if (q.includes('/') || /\.\w+$/.test(q)) return []
+  const named=graphs.filter(g=>g.topics.some(t=>q.includes(t.name.toLowerCase())))
+  if (named.length) return named
   const words=[...new Intl.Segmenter('zh',{granularity:'word'}).segment(q)]
     .filter(w=>w.isWordLike && w.segment.length>1).map(w=>w.segment)
   const ranked=graphs.map(g=>{

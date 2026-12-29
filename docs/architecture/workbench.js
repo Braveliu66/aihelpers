@@ -54,14 +54,22 @@ const tests=[...indexedTests.values()]
 const testBadge=t=>badge(statusNames[t.status],t.status)
 let current=graphs[0], generation=0, scale=1, serial=0
 const query=$('input')
+query.placeholder='搜专题、业务或源码'
+query.setAttribute('aria-label',query.placeholder)
 for(const el of document.querySelectorAll('[data-icon]')) el.innerHTML=icon(el.dataset.icon)
 $('#branch').innerHTML=icon('branch')+'<span class="truncate">'+esc(data.branch)+'</span> · '+esc(data.revision)
 $('#branch').title=data.branch+' · '+data.revision+' 工作区'
 $('#total').innerHTML=`<i></i>本地图谱　${graphs.length} 张图 · ${graphs.filter(g=>g.file.endsWith('/flow.mmd')).length} 个域`
 const groups=Object.groupBy(graphs,d=>d.group)
+const topics=graphs.flatMap(g=>(g.topics||[]).map(t=>({name:t.name,graph:g})))
+const selectedTopic=()=>topics.find(t=>page()==='topic/'+t.name)
 function menu(){
   const q=query.value.trim().toLowerCase()
-  let html=''
+  const selected=selectedTopic()
+  const matches=topics.filter(t=>t.name.toLowerCase().includes(q))
+    .sort((a,b)=>Number(b.name.toLowerCase()===q)-Number(a.name.toLowerCase()===q))
+  let html=matches.length?`<details ${q||selected?'open':''}><summary>${icon('down')}专题阅读<small>${matches.length}</small></summary>
+    ${matches.map(t=>`<a href="#topic/${encodeURIComponent(t.name)}" class="${t===selected?'active':''}">${icon('book')}${esc(t.name)}</a>`).join('')}</details>`:''
   for(const [group,list] of Object.entries(groups)){
     const sorted=list.filter(g=>!g.file.includes('/impl/')).flatMap(d=>[d,...list.filter(t=>t.domain===d.domain&&t.file.includes('/impl/'))])
     const hits=sorted.filter(g=>!q||[g.group,g.file,g.title,g.label,g.source,...platforms(g)].join(' ').toLowerCase().includes(q))
@@ -71,11 +79,19 @@ function menu(){
       return `<a href="#${d.file}" class="${sub?'sub ':''}${d===current&&byFile(page()||'context.mmd')?'active':''}">${sub?'':icon(symbol[d.domain]||(d===graphs[0]?'context':'network'))}${esc(d.label)}</a>`
     }).join('')}</details>`
   }
-  $('#catalog').innerHTML=html||'<p class="card">没有匹配项，请尝试业务名或源码名。</p>'
+  $('#catalog').innerHTML=html||'<p class="card">没有匹配项，请尝试专题、业务名或源码名。</p>'
 }
-query.oninput=menu
+query.oninput=()=>{menu();$('#catalog').scrollTop=0}
+query.onkeydown=e=>{
+  if(e.key==='Enter'&&!e.isComposing&&query.value.trim())$('#catalog a')?.click()
+}
 $('#menu').onclick=()=>$('#side').classList.toggle('open')
-$('#catalog').onclick=e=>{if(e.target.closest('a')) $('#side').classList.remove('open')}
+$('#catalog').onclick=e=>{
+  const link=e.target.closest('a')
+  if(!link)return
+  $('#side').classList.remove('open')
+  if(link.hash===location.hash&&selectedTopic())$('.panel').classList.add('show')
+}
 document.onkeydown=e=>{
   if(e.key==='Escape'){document.body.classList.remove('focus');$('#side').classList.remove('open');$('.panel')?.classList.remove('show')}
   if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!$('dialog').open&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){
@@ -163,6 +179,30 @@ async function render(source){
   if(!body||/^---|%%\{|^\s*click\s/im.test(body))throw Error('请使用不含设置或脚本的 Mermaid 图。')
   return (await mermaid.render('diagram'+(++serial),body)).svg
 }
+function topicPanel(d){
+  if(!d.topics?.length)return ''
+  const active=selectedTopic()?.name||d.topics[0].name
+  return `<div class="block topics"><h3>${icon('book')}专题阅读</h3>${d.topics.map(t=>`
+    <details class="topic" name="topic" data-topic="${esc(t.name)}" ${t.name===active?'open':''}>
+      <summary>${icon('down')}${esc(t.name)}</summary>
+      <p>${esc(t.rule)}</p>
+      ${fileLink(t.requirement.path,'需求 · '+t.requirement.label)}
+      ${fileLink(t.acceptance.path,'验收 · '+t.acceptance.label)}
+      ${t.related.map(f=>graphLink(byFile(f))).join('')}
+      <button class="btn" data-command="node docs/architecture/build.mjs --context &quot;${esc(t.name)}&quot;">${icon('code')}复制选读命令</button>
+    </details>`).join('')}</div>`
+}
+async function copyContext(button){
+  const command=button.dataset.command
+  try{
+    await navigator.clipboard.writeText(command)
+    button.textContent='已复制'
+    setTimeout(()=>button.innerHTML=icon('code')+'复制选读命令',1800)
+  }catch{
+    modal('选读命令',`<input class="field" readonly aria-label="选读命令" value="${esc(command)}">`)
+    $('#modal input').select()
+  }
+}
 function dependenciesFor(d){
   const nodes=dependencies.filter(e=>d.domain&&(e.from===d.domain||e.to===d.domain))
   const same=graphs.filter(t=>t!==d&&t.domain===d.domain)
@@ -186,6 +226,7 @@ function dependenciesFor(d){
       <p style="margin-top:12px">${esc(d.title)}</p>
       <div class="pills">${chips}</div>${Object.keys(d.scope).length?jump('platforms/'+d.file,'查看多端差异 ↗'):'<small>按核对依据标注涉及的端</small>'}
     </div>
+    ${topicPanel(d)}
     ${section('关联图谱',same.map(graphLink).join('')+neighbors)}
     ${section('验证依据',d.gaps.map(s=>`<p class="warning">${esc(s)}</p>`).join('')+tests+(d.acceptance?fileLink(d.acceptance.path,'验收 · '+d.acceptance.label):''))}
     ${section('实现与契约 '+refs.length,links)}
@@ -230,6 +271,15 @@ async function mapPage(d,version){
     ${dependenciesFor(d)}`
   $('#info').onclick=()=>$('.panel').classList.add('show')
   $('#dismiss').onclick=()=>$('.panel').classList.remove('show')
+  for(const button of main.querySelectorAll('[data-command]'))button.onclick=()=>copyContext(button)
+  for(const title of main.querySelectorAll('.topic summary'))title.onclick=()=>{
+    const {open,dataset:{topic}}=title.parentElement
+    if(open||selectedTopic()?.name===topic)return
+    history.replaceState(null,'','#topic/'+encodeURIComponent(topic))
+    if(!topic.toLowerCase().includes(query.value.trim().toLowerCase()))query.value=''
+    menu()
+  }
+  if(selectedTopic())$('.panel').classList.add('show')
   $('#raw').onclick=()=>modal(d.file,`<pre>${esc(d.source)}</pre>`)
   $('#fit').onclick=()=>zoom()
   $('#larger').onclick=()=>zoom(scale*1.25)
@@ -424,7 +474,7 @@ function route(){
   const file=rest.join('/')
   const handlers={changes:changePage,tests:testPage,patterns:patternPage,sandbox:sandboxPage,platforms:platformPage}
   const handler=Object.hasOwn(handlers,type)&&handlers[type]
-  if(byFile(hash))current=byFile(hash)
+  current=selectedTopic()?.graph||byFile(hash)||current
   $('#tabs').innerHTML=nav.map(([id,key,text,short])=>`<a href="#${id}" aria-label="${text}" class="${(handler?id===type:id==='context.mmd')?'active':''}">${icon(key)}<span>${text}</span><b>${short}</b></a>`).join('')
   menu()
   $('#tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})

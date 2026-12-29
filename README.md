@@ -6,7 +6,7 @@
 
 **架构工作台 2.0**　Windows 双击 [open.cmd](docs/architecture/open.cmd)，首次需 Node.js 22 和 npm 联网下载 Mermaid。可沿依赖看源码和验证结果、对照三端、复核 Git 变更，在沙盘试改后导出提案。页面离线运行，图源、代码或报告变动后重新生成。其他系统、命令和证据口径见[工作台指南](docs/architecture/README.md)。
 
-只想找相关流程时，在仓库根目录运行 `node docs/architecture/build.mjs --context 奶蛙记忆`。交付前用 `node docs/architecture/build.mjs --check` 反查受影响的图。这两步无需安装 Mermaid。
+在仓库根目录运行 `node docs/architecture/build.mjs --context 奶蛙推荐`，先看专题约束、需求和验收入口，加 `--full` 展开相关图源。交付前用 `node docs/architecture/build.mjs --check` 反查受影响的图。这两步无需安装 Mermaid。
 
 | 要解决的问题 | 维护位置 |
 |---|---|

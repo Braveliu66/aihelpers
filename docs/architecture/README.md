@@ -15,8 +15,12 @@ node docs/architecture/build.mjs
 
 ## 按任务选读
 
+从[流沙交接](../guides/平台配置.md#流沙交接)取得当前专题，在「架构图谱 → 专题阅读」按名查找，也可在本地页面地址末尾加 `#topic/奶蛙推荐`。详情里能打开需求、验收和关联图，或复制命令。比如奶蛙推荐和组织认证共用活动日历主图，前者要查外发和费用，后者要查组织身份和审核。网页和命令只读仓库材料，不连接流沙。
+
 ```sh
-node docs/architecture/build.mjs --context 奶蛙记忆
+node docs/architecture/build.mjs --context 奶蛙推荐
+node docs/architecture/build.mjs --context 奶蛙推荐 --full
+node docs/architecture/build.mjs --context TaskSync.kt --brief --depth 跨端
 node docs/architecture/build.mjs --context TaskSync.kt --json
 node docs/architecture/build.mjs --context 奶蛙记忆 --tokens
 node docs/architecture/build.mjs --check
@@ -24,8 +28,10 @@ node docs/architecture/build.mjs --check --base origin/main
 node docs/architecture/build.mjs --base HEAD^ --head HEAD
 ```
 
-- 前五条不依赖 Mermaid。优先匹配业务域、图路径、文件名或仓库路径，再按中文主题匹配，最多展示六张相关图。文件未命中时回到业务索引核查。选读结果带直接相邻依赖，`--json` 可取结构化数据。
-- `--tokens` 可选，依赖 Python 和 `tiktoken`，首次获取 `o200k_base` 词表可能需要联网。比较范围为图路径与图源文本。实际对话还包含指令、代码、工具结果等，不能用这个比例推算总费用。
+- 选读和检查无需 Mermaid。专题默认列出关键约束、正式章节、关联图、相邻依赖与验证缺口。也可按业务域、图路径、文件名、仓库路径或中文关键词找图，默认附图源。未命中时查[业务入口](../02-系统架构.md)。
+- `--brief` 只列提要，`--full` 展开全部命中图及其源码路径、测试声明。普通检索先选最多六张，专题、授权、跨端、架构或 `--full` 不受此限。`--json` 提供选中图、用例状态和复核提示。
+- `--depth` 可指定咨询、界面、功能、跨端、授权或架构。按任务措辞与图中线索追加跨端或敏感数据检查。架构调整补两张总图。提示仅用于定位，仍须按[理解校验](../guides/按需协作.md#理解校验)核实实际范围，证据不足就继续查原文、代码和测试。
+- `--tokens` 可选，依赖 Python 和 `tiktoken`，首次获取 `o200k_base` 词表可能需要联网。字符和 Token 比较均只统计图路径与图源文本，不含流沙、提要和完整会话，不能据此推算总费用。
 - 默认比较本地 main（缺失时取 origin/main）与 HEAD 的共同祖先到工作区，含暂存、未暂存及筛选后的未跟踪图源、代码、文档和工作流。干净 main 显示最近一次交付。指定 `--base` 固定起点，再加 `--head` 时只比较两个提交。Windows 命令提示符中给 `"HEAD^"` 加引号。
 - 最后一条生成历史对比页面。**变更范围与图源前后版本**来自指定提交，**目录、反查依据和本地测试**始终来自当前工作树。运行普通构建即可回到默认范围。
 
@@ -55,9 +61,27 @@ node docs/architecture/build.mjs --base HEAD^ --head HEAD
 %% @adr 已接受决策的文档路径
 %% @platform Android | 该端可用范围和限制
 %% @pattern 共性名称 | 本域的适用条件和例外
+%% @topic 专题名 | docs/需求.md#章节原题 | docs/验收.md#章节原题 | 域/flow.mmd 域/impl/机制.mmd | 本题关键约束
 ```
 
+一个专题只在最直接的主图或机制图上声明一次。关联图路径相对 `.arch/`，空格分隔，不能指回自身。章节使用完整标题，构建会核对唯一性和路径。变更分析按文件反查专题需求、验收和关联图，涉及同一文档的其他章节时需人工判断影响。参见[同图多专题](../../.arch/events/flow.mmd)。
+
 端名使用 Android、鸿蒙、学生 Web。测试声明按项目现有 Kotlin、Rust 和 Node 测试写法核对。引入其他写法时同时补识别规则及用例。图源注释只作数据，不能提供可执行命令。
+
+## 续谈准确性回放
+
+运行 `node --test docs/architecture/reading.test.mjs docs/architecture/replay.test.mjs`。先按专题记录结论，再对照正式要求、原图、实现和用例。检查已实现、已验证、待验证与暂缓是否分清。旧交接与实现冲突时追查对应提交，不能用排序代替核对。自动检查覆盖已列明的约束、章节、源码片段和用例引用，仍需复核语义与实际测试结果。授权、隐私、费用或数据边界漏掉任何一项即失败。
+
+首轮在仅 AIHelper 活跃时逐题比较流沙接口返回的文本字符数。原读法为默认 `get_project` 加对应 `get_note`，精简读法为 `list_projects` 加唯一标记的 `search_notes(limit=3)`。每题独立计数，常规续谈目标为减少 70% 以上。多项目、补读历史或核对仓库证据需另计。
+
+| 专题 | 原读法 | 精简读法 | 减少 |
+|---|---:|---:|---:|
+| 奶蛙推荐 | 8,603 | 1,031 | 88.0% |
+| 账号同步 | 7,134 | 1,069 | 85.0% |
+| 教务采集 | 21,796 | 1,017 | 95.3% |
+| 组织认证 | 8,603 | 1,071 | 87.6% |
+| 跨端待办 | 7,134 | 1,023 | 85.7% |
+| 模型授权 | 8,947 | 1,069 | 88.1% |
 
 ## 验证与边界
 
