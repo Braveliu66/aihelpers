@@ -117,8 +117,9 @@ function modal(title,body){
 const colors=['#3777df','#6451dc','#008b77','#b56b19']
 const contextLayout={
   Admin:[100,57,'users',0,'admin'],PC:[300,57,'book',0,'library'],Lab:[500,57,'phone',0,'access'],
-  Android:[700,57,'phone',0,'access'],Web:[900,57,'screen',0,'access'],Harmony:[1100,57,'phone',0,'access'],
-  Console:[100,181,'lock',1,'admin'],Personal:[400,181,'lock',1,'access'],Student:[1000,181,'network',1,'access'],
+  Android:[700,57,'phone',0,'access'],Harmony:[900,57,'phone',0,'access'],
+  Browser:[1100,57,'screen',0,'access'],Hosted:[1100,181,'network',1,'ops'],Web:[1300,57,'screen',0,'access'],
+  Console:[100,181,'lock',1,'admin'],Personal:[400,181,'lock',1,'access'],Student:[1300,181,'network',1,'access'],
   Edge:[700,181,'globe',1,'access'],Tunnel:[700,288,'network',1,'ops'],Beijing:[505,288,'network',3,'ops'],
   Monitor:[100,411,'pulse',2,'ops'],API:[700,411,'server',1,'domains'],ModelClient:[1100,411,'spark',0,'assistant'],
   DB:[270,553,'db',2,'domains'],Relay:[480,553,'mail',2,'market'],Cache:[690,553,'db',2,'browse'],
@@ -134,15 +135,15 @@ function contextSvg(source){
   const data=contextData(source)
   if(!data)return null
   const {nodes,links}=data
-  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 0 1220 744" font-family="Microsoft YaHei, sans-serif">
+  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 0 1420 744" font-family="Microsoft YaHei, sans-serif">
     <defs><marker id="tip" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="#899bb7"/></marker></defs>`
   for(const [,a,label,b] of links){
     if(!contextLayout[a]||!contextLayout[b])return null
     let [x,y]=contextLayout[a],[u,v]=contextLayout[b]
     y+=32;v-=36
     const mid=(y+v)/2
-    const side=a==='Personal'?-1:a==='Student'?1:0
-    const path=side&&b==='API'?`M${x} ${y} Q${x} ${v+36} ${u+side*108} ${v+36}`:
+    const path=a==='Student'&&b==='API'?`M${x} ${y} Q${x-200} ${y+110} ${u+108} ${v+36}`:
+      a==='Personal'&&b==='API'?`M${x} ${y} Q${x} ${v+36} ${u-108} ${v+36}`:
       a==='Console'&&b==='DB'?`M${x+55} ${y}Q225 ${y+15} 225 295V${v}`:
       `M${x} ${y} C${x} ${mid+22} ${u} ${mid-22} ${u} ${v}`
     svg+=`<path d="${path}" stroke="#93a4c1" stroke-width="1.9" fill="none" marker-end="url(#tip)"/>`

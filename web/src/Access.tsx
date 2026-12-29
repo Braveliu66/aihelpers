@@ -413,6 +413,11 @@ export function Access({ children }: { children: (user: Identity) => ReactNode }
               ))}
             </div>
           )}
+          {location.hostname === 'wenxiaodong.braveniu.top' && (
+            <p className="auth-step">
+              公网版由 Cloudflare 解密网页请求，再经加密隧道转发至个人服务器。请在自己的设备上使用，退出后本地学习记录仍会保留。
+            </p>
+          )}
           {stage && (
             <p className="auth-step" role="status">
               {(state === 'login' && progress[stage.step || '']) || steps[state!] || '正在验证'}{' '}

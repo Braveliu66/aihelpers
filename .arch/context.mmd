@@ -14,7 +14,9 @@ flowchart TB
     Beijing -->|frpc 透传 TLS| API
     Lab["独立测试包"] --> Personal["本机入口 · 配对演练"]
     Student["旧学生路径 · 日常公网未开放"]
-    Web["学生 Web 同源网关"] --> Student
+    Web["本机 Web 网关"] --> Student
+    Browser["学生浏览器"] -->|独立 Cloudflare 域名| Hosted["student-web · 同源会话"]
+    Hosted -->|限定学生路径| API
     Harmony["鸿蒙原生端"] --> Edge
     PC["本机知识库网页"] -->|限知识库范围| Personal
     Personal --> API["Rust appa · edge 和 data 网络"]

@@ -2,6 +2,17 @@
 
 这里记录待发布变更和已发布版本的链接。产品发布后以 GitHub Releases 为准。研发规范版本与产品版本分别编号。
 
+## [问小懂学生网页版](https://wenxiaodong.braveniu.top/)
+
+- 学生可直接在浏览器中登录，与安卓共用账号。待办同步需本人开启。入口已加入[公开下载页](https://github.com/Braveliu66/wenxiaodong)。
+- 修复校园通知缺少核实时间时无法打开正文的问题。
+
+## [问小懂 Android 0.28 与问小懂管理 0.3](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.28)
+
+- 学生端与管理端优先通过北京 FRP 连接，建连失败时自动切换到 Cloudflare。学生端新增「我的 → 问题反馈」。
+- 原有谱审核更名为问小懂管理。两种管理员均可搜索、筛选和下架六类帖子，超级管理员还可查看反馈、处理举报和交友申诉。
+- 两款正式 APK 分别沿用学生端 0.27 和审核端 0.1 的包名与签名。版本页提供 SHA-256 校验文件。
+
 ## [问小懂 Android 0.27 与有谱审核 0.1](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.27)
 
 - 学生端可直接发起临时组队，在「我的」统一设置头像昵称。同频交友优先分配符合条件的首张推荐卡，好物购买链接与美食位置改为选填。

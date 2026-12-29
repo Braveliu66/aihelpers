@@ -1,7 +1,7 @@
 ---
 title: 运行与监控 · 服务、采集和告警的边界
 ---
-%% 核对依据（仓库根目录） infra/linux/https.yaml scripts/move-compose.py scripts/set-tunnel.ps1 infra/linux/start-https.sh scripts/windows-server.py scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml infra/linux/frp.yaml infra/linux/frpc.example.toml scripts/set-frp-token.ps1 scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt
+%% 核对依据（仓库根目录） infra/linux/student-web.yaml web/serve.mjs web/public_smoke.py infra/linux/https.yaml scripts/move-compose.py scripts/set-tunnel.ps1 infra/linux/start-https.sh scripts/windows-server.py scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml infra/linux/frp.yaml infra/linux/frpc.example.toml scripts/set-frp-token.ps1 scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt
 %% @gap 学生端 0.28 已验证断线回退与恢复，管理端 0.3 需单独核对。移动网络长期表现及换证仍待核验
 %% @test server/crates/admin/src/monitor.rs | live_sampling_expires_without_heartbeats | 失去心跳后恢复常规采样频率
 %% @adr docs/decisions/ADR-0005-个人公网配对与迁移.md
@@ -11,6 +11,8 @@ flowchart TD
     Core --> API["学生业务、手机审核、举报与反馈、授权采集任务"]
     Compare["匿名线路复测"] --> Public["原域名和 Cloudflare Tunnel"]
     Public --> API
+    Browser["学生浏览器 · wenxiaodong.braveniu.top"] -->|HTTPS 经 Cloudflare Tunnel| Web["独立 student-web · 仅 edge 网络"]
+    Web -->|学生路由白名单 · 校验 appa 证书| API
     Compare --> Beijing["Sealos 北京 frps"]
     Android["Android 学生端 0.28 与问小懂管理 0.3"] -->|优先| Beijing
     Android -->|建连失败，30 秒内走备用线路| Public
