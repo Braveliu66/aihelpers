@@ -22,9 +22,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 private const val NAME = "youpu.review"
+private const val FEEDBACK_CHANNEL = "$NAME.feedback"
+internal const val OPEN_FEEDBACK = "cn.youpu.admin.OPEN_FEEDBACK"
+internal const val OPEN_REVIEW = "cn.youpu.admin.OPEN_REVIEW"
 @Volatile internal var foreground = false
 
-// 仅存系统密钥库保护的审核令牌和已提醒的版本键。稿件、图片、退回原因均不落盘。
+// 仅存系统密钥库保护的令牌、已提醒的版本键和最新反馈编号。原文和图片均不落盘。
 internal class Device(private val context: Context) {
     private val prefs = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     private val manager = context.getSystemService(NotificationManager::class.java)
@@ -65,21 +68,36 @@ internal class Device(private val context: Context) {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP,work)
     }
 
-    fun remember(queue: Queue): Int {
+    fun remember(queue: Queue, background: Boolean = false): Int {
         val previous = prefs.getStringSet("seen", emptySet()).orEmpty()
         val current = queue.keys
-        prefs.edit().putStringSet("seen",current).apply()
-        return (current - previous).size
+        val added = (current - previous).size
+        val latest = prefs.getString("feedback", null)
+        val unread = queue.feedback?.unread ?: 0
+        prefs.edit().putStringSet("seen",current).putString("feedback",queue.feedback?.latestId).apply()
+        if (unread == 0 && latest != null) manager.cancel(2)
+        if (background && !foreground) {
+            if (added > 0) notify(1, NAME, "新增待审", "新增 $added 条待审内容", OPEN_REVIEW)
+            if (queue.hasNewFeedback(latest)) notify(2, FEEDBACK_CHANNEL, "用户反馈",
+                "收到新反馈，当前有 $unread 条未读", OPEN_FEEDBACK)
+        }
+        return added
     }
 
-    fun notify(count: Int) {
-        if (count == 0 || (Build.VERSION.SDK_INT >= 33 &&
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) return
-        manager.createNotificationChannel(NotificationChannel(NAME,"新增待审", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(context,0, Intent(context,MainActivity::class.java)
+    fun notificationsEnabled() = manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+
+    fun mutedChannel(feedback: Boolean) = listOfNotNull(NAME, FEEDBACK_CHANNEL.takeIf { feedback }).firstOrNull {
+        manager.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE
+    }
+
+    private fun notify(id: Int, channel: String, label: String, text: String, action: String) {
+        if (!notificationsEnabled()) return
+        manager.createNotificationChannel(NotificationChannel(channel,label, NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(context,id, Intent(context,MainActivity::class.java).setAction(action)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE)
-        manager.notify(1, Notification.Builder(context,NAME).setSmallIcon(R.drawable.ic_review)
-            .setContentTitle("有谱审核").setContentText("新增 $count 条待审内容")
+        manager.notify(id, Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_review)
+            .setContentTitle("问小懂管理").setContentText(text)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open).setAutoCancel(true).build())
     }
 }
@@ -92,7 +110,7 @@ class ReviewWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val token = device.load() ?: return Result.success()
             try {
                 val queue = Queue().update(request("queue",token))
-                if (!foreground && token == device.load()) device.notify(device.remember(queue))
+                if (!foreground && token == device.load()) device.remember(queue, background = true)
             } catch (e: ResponseError) {
                 if (e.status == 401 && !foreground && token == device.load()) device.clear()
             }

@@ -238,6 +238,19 @@ pub async fn init(db: &PgPool) -> Result<()> {
             .await
             .map_err(|_| "feedback_schema_failed")?;
     }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid='management.feedback'::regclass
+         AND conname='feedback_platform_allowed')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/044_feedback_android.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "feedback_schema_failed")?;
+    }
     tx.commit().await.map_err(|_| "schema_failed")
 }
 

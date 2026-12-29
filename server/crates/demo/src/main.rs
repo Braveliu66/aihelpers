@@ -218,6 +218,33 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
         .fetch_one(&mut *tx).await? {
         sqlx::raw_sql(include_str!("../../../migrations/041_moderation.sql")).execute(&mut *tx).await?;
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('management.feedback_read') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/045_mobile_feedback.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='sharing.post'::regclass
+         AND attname='hidden' AND NOT attisdropped)",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/046_post_visibility.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('management.report_queue') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/047_mobile_reports.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await
 }
 

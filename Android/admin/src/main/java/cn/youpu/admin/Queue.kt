@@ -17,15 +17,27 @@ internal data class Item(val kind: String, val id: String, val version: String, 
 
 internal fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 
-internal data class Queue(val items: List<Item> = emptyList()) {
+internal data class Queue(val items: List<Item> = emptyList(), val role: String = "",
+                          val feedback: FeedbackSummary? = null, val reports: ReportSummary? = null) {
+    val superAdmin get() = role == "super_admin"
+    val canManagePosts get() = superAdmin || role == "admin"
     val keys get() = items.mapTo(mutableSetOf()) { it.key }
 
     fun update(event: JSONObject): Queue {
         val byKey = if (event.optBoolean("reset")) mutableMapOf() else items.associateByTo(mutableMapOf()) { it.key }
         event.optJSONArray("removed")?.rows()?.forEach { byKey.remove(Item(it).key) }
         event.getJSONArray("items").rows().map(::Item).forEach { byKey[it.key] = it }
-        return Queue(byKey.values.sortedBy { it.created })
+        // 每次事件重新核对角色和摘要，缺少授权的入口立即收回。
+        val role = event.optString("role")
+        val feedback = if (role == "super_admin") event.optJSONObject("feedback")?.let(::FeedbackSummary) else null
+        val reports = if (role == "super_admin") event.optJSONObject("reports")?.let(::ReportSummary) else null
+        return Queue(byKey.values.sortedBy { it.created }, role, feedback, reports)
     }
 
-    fun remove(item: Item) = Queue(items.filterNot { it.key == item.key })
+    fun remove(item: Item) = copy(items = items.filterNot { it.key == item.key })
+
+    fun hasNewFeedback(previous: String?): Boolean {
+        val latest = feedback?.latestId ?: return false
+        return feedback.unread > 0 && (previous == null || latest > previous)
+    }
 }

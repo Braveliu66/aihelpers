@@ -83,7 +83,7 @@ pub async fn contact(
     let reserved: bool = sqlx::query_scalar(
         "SELECT i.reserved IS NOT NULL FROM market.item i
          JOIN market.grp g ON g.id=i.id JOIN market.visible_items($1,$2) v ON v.id=i.id
-         WHERE i.id=$3 AND g.seller<>$1 FOR UPDATE OF i",
+         WHERE i.id=$3 AND NOT i.hidden AND g.seller<>$1 FOR UPDATE OF i",
     )
     .bind(me.id)
     .bind(&me.school)
@@ -224,7 +224,7 @@ pub async fn action(db: &PgPool, me: &User, body: &Value) -> Reply {
             if body["favorite"].as_bool().ok_or(INVALID)? {
                 sqlx::query_scalar::<_, Uuid>(
                     "SELECT i.id FROM market.item i JOIN market.visible_items($1,$2) v ON v.id=i.id
-                     WHERE i.id=$3 FOR KEY SHARE OF i",
+                     WHERE i.id=$3 AND NOT i.hidden FOR SHARE OF i",
                 )
                 .bind(me.id)
                 .bind(&me.school)
@@ -256,7 +256,7 @@ pub async fn action(db: &PgPool, me: &User, body: &Value) -> Reply {
                 .transpose()?;
             let result=sqlx::query(
                 "UPDATE market.item i SET reserved=$3 FROM market.grp g
-                 WHERE g.id=i.id AND i.id=$1 AND g.seller=$2 AND ($3::uuid IS NULL OR
+                 WHERE g.id=i.id AND i.id=$1 AND NOT i.hidden AND g.seller=$2 AND ($3::uuid IS NULL OR
                    (g.school=$4 AND (i.reserved IS NULL OR i.reserved=$3) AND EXISTS(
                     SELECT FROM market.thread t WHERE t.id=$3 AND t.group_id=i.id AND t.state='accepted'
                     AND NOT EXISTS (SELECT FROM market.relation WHERE mode='block' AND
@@ -269,7 +269,7 @@ pub async fn action(db: &PgPool, me: &User, body: &Value) -> Reply {
         }
         "sold" | "withdraw" => {
             let result=sqlx::query(
-                "DELETE FROM market.item i USING market.grp g WHERE i.id=$1 AND g.id=i.id AND g.seller=$2",
+                "DELETE FROM market.item i USING market.grp g WHERE i.id=$1 AND NOT i.hidden AND g.id=i.id AND g.seller=$2",
             ).bind(item).bind(me.id).execute(&mut *tx).await.map_err(|_| ERROR)?;
             if result.rows_affected() == 0 {
                 return Err(MISSING);
@@ -523,5 +523,36 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(statuses, ["waiting", "cancelled"]);
+
+        // 管理下架保留商品与图片用于追溯，卖家、收藏者、公开列表均不可再读取或修改。
+        let hidden = action(&db, &seller, &post).await.unwrap().0["id"].clone();
+        let key = uuid(&hidden).unwrap();
+        sqlx::query("UPDATE market.item SET hidden=true WHERE id=$1")
+            .bind(key)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(photo(&db, &seller, key).await.is_err());
+        assert!(photo(&db, &campus, key).await.is_err());
+        for (user, scope) in [(&seller, "mine"), (&campus, "campus")] {
+            let visible = list(&db, user, scope).await.unwrap();
+            assert!(
+                !visible.0["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["id"] == hidden)
+            );
+        }
+        for op in ["release", "sold", "withdraw"] {
+            assert!(
+                action(&db, &seller, &json!({"op":op, "item":hidden}))
+                    .await
+                    .is_err()
+            );
+        }
+        let mut tx = db.begin().await.unwrap();
+        assert!(contact(&mut tx, &campus, key).await.is_err());
+        tx.rollback().await.unwrap();
     }
 }

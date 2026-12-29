@@ -1,0 +1,25 @@
+---
+title: 用户举报 · 超级管理员结案与帖子下架分开处理
+---
+%% 核对依据（仓库根目录） contracts/openapi/admin.yaml server/crates/demo/src/moderation.rs server/crates/demo/src/moderation/posts.rs server/crates/admin/src/friendship.rs server/crates/demo/src/friendship/moderation.rs Android/admin/src/main/java/cn/youpu/admin/MainActivity.kt Android/admin/src/main/java/cn/youpu/admin/Queue.kt server/migrations/047_mobile_reports.sql server/crates/demo/src/moderation/reports.rs server/crates/demo/src/moderation/reports.sql server/crates/demo/src/teams.rs Android/admin/src/main/java/cn/youpu/admin/Reports.kt Android/admin/src/main/java/cn/youpu/admin/ReportsScreen.kt Android/admin/src/main/java/cn/youpu/admin/Device.kt
+%% @test Android/admin/src/test/java/cn/youpu/admin/QueueTest.kt | reportAlertsRequireSuperAdminAndTrackNewVersions | 仅超级管理员保留举报摘要，数量相同也要核对版本
+%% @test Android/admin/src/test/java/cn/youpu/admin/ReportsTest.kt | friendshipAppealsRequireCurrentEvidenceAndPublicReply | 交友申诉核对当前详情，区分内部原因和可见回复
+%% @test Android/admin/src/test/java/cn/youpu/admin/ReportsTest.kt | reportsKeepPostRemovalSeparateFromResolution | 结案仅提交对应举报，帖子下架另行确认
+%% @test server/crates/demo/src/moderation/reports_tests.rs | mobile_reports_are_private_versioned_and_audited | 学生令牌和普通管理员均不得查看或处理举报
+%% @adr docs/decisions/ADR-0008-学生测试入口.md
+flowchart TD
+    Device["问小懂管理 · 请求队列或接收 SSE"] --> Role{"设备授权有效且账号是超级管理员？"}
+    Role -->|否| Stop["隐藏举报入口，拒绝读取和处理"]
+    Role -->|是| Summary["仅接收待处理总数和版本"]
+    Summary -->|打开或版本变更| List["单独鉴权，按全部或六类来源分页"]
+    List -->|处理交友举报或申诉| Detail["按编号读取主动提交的证据、申诉及原回复"]
+    Detail --> Reply["填写举报人可见的回复"]
+    Reply --> Reason["填写内部处理原因并确认"]
+    List -->|处理其他举报| Reason
+    Reason --> Check{"事务内复核角色、编号、版本与待处理状态"}
+    Check -->|通过| Resolve["结案并写入审计，交友回复供举报人查看"]
+    Check -->|权限失效| Stop
+    Check -->|版本变化或已处理| Refresh["刷新列表核对，不自动重发"]
+    Resolve -->|回执丢失| Refresh
+    List -->|被举报的发布版本仍可见| Post["另行填写下架原因并二次确认"]
+    Post --> Remove["复用帖子下架事务与审计"]

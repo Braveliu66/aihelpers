@@ -276,7 +276,7 @@ async fn sharing_filters_ownership_and_interactions() {
     draft["cents"] = 2000.into();
     draft["title"] = json!("更新后的小店");
     request(&db, &bob, "PUT", &path, draft.clone(), 404).await;
-    request(&db, &alice, "PUT", &path, draft, 200).await;
+    request(&db, &alice, "PUT", &path, draft.clone(), 200).await;
     let updated = &call(&db, "shares?tab=food", None, &bob, 200).await["items"][0];
     assert_eq!(updated["title"], "更新后的小店");
     assert_eq!(updated["cents"], 2000);
@@ -328,7 +328,26 @@ async fn sharing_filters_ownership_and_interactions() {
     )
     .await;
     request(&db, &bob, "DELETE", &path, Value::Null, 404).await;
-    sqlx::query("UPDATE sharing.post SET school='other' WHERE author=$1")
+    // 此前已读取图片和详情。下架后本人和收藏者都不能通过旧入口访问。
+    for token in [&alice, &bob] {
+        assert_ne!(call(&db, "notices", None, token, 200).await["activities"], json!([]));
+    }
+    sqlx::query("UPDATE sharing.post SET hidden=true WHERE author=$1")
+        .bind(a)
+        .execute(&db)
+        .await
+        .unwrap();
+    for token in [&alice, &bob] {
+        assert_eq!(call(&db, "shares", None, token, 200).await["items"], json!([]));
+        assert_eq!(call(&db, "notices", None, token, 200).await["activities"], json!([]));
+        for target in [&url, &path] {
+            request(&db, token, "GET", target, Value::Null, 404).await;
+        }
+        request(&db, token, "POST", &comments, json!({"body":"test"}), 404).await;
+    }
+    request(&db, &alice, "PUT", &path, draft, 404).await;
+    request(&db, &alice, "DELETE", &path, Value::Null, 404).await;
+    sqlx::query("UPDATE sharing.post SET hidden=false,school='other' WHERE author=$1")
         .bind(a)
         .execute(&db)
         .await

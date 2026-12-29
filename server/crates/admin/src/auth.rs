@@ -190,24 +190,7 @@ pub async fn handle(s: &Service, h: &HeaderMap, path: &str, v: Value) -> Result<
     }
     match path {
         "auth/review-device" => {
-            let label = field(&v, "label")?.trim();
-            if label.chars().count() > 40 || label.chars().any(char::is_control) {
-                return Err(INVALID);
-            }
-            let code = hex::encode(random::<16>());
-            let mut tx = s.db.begin().await?;
-            let id: String = sqlx::query_scalar(
-                "INSERT INTO management.review_device(actor,label,pair_digest)
-                 VALUES($1,$2,$3) RETURNING id::text",
-            )
-            .bind(&name)
-            .bind(label)
-            .bind(Sha256::digest(&code).to_vec())
-            .fetch_one(&mut *tx)
-            .await?;
-            data::audit(&mut *tx, &name, path, &id, "签发手机审核配对码", true).await?;
-            tx.commit().await?;
-            return Ok(Json(json!({"id":id,"code":code})).into_response());
+            return Ok(Json(issue_device(&s.db, &name, &v).await?).into_response());
         }
         "auth/login" => {
             let raw = hex::encode(random::<32>());
@@ -270,11 +253,63 @@ pub async fn handle(s: &Service, h: &HeaderMap, path: &str, v: Value) -> Result<
     Ok(response)
 }
 
+async fn issue_device(db: &PgPool, owner: &str, v: &Value) -> Result<Value> {
+    let label = field(v, "label")?.trim();
+    let role = match v.get("role") {
+        None => "admin",
+        Some(value) => value.as_str().ok_or(INVALID)?,
+    };
+    let account = match v.get("account") {
+        Some(_) => field(v, "account")?.trim(),
+        None if role == "super_admin" => owner,
+        None => label,
+    };
+    if [label, account]
+        .iter()
+        .any(|v| v.chars().count() > 40 || v.chars().any(char::is_control))
+    {
+        return Err(INVALID);
+    }
+    let reason = match role {
+        "admin" if !account.eq_ignore_ascii_case(owner) => "签发普通管理员配对码",
+        "super_admin" if account == owner => "签发本人超级管理员配对码",
+        _ => return Err(INVALID),
+    };
+    let code = hex::encode(random::<16>());
+    let mut tx = db.begin().await?;
+    // 同名账号只能复用原角色。签发配对码不能变更权限。
+    sqlx::query(
+        "INSERT INTO management.mobile_admin(name,role) VALUES($1,$2) ON CONFLICT DO NOTHING",
+    )
+    .bind(account)
+    .bind(role)
+    .execute(&mut *tx)
+    .await?;
+    let id: String = sqlx::query_scalar(
+        "INSERT INTO management.review_device(actor,label,pair_digest,admin_id)
+         SELECT $1,$2,$3,id FROM management.mobile_admin WHERE name=$4 AND role=$5
+         RETURNING id::text",
+    )
+    .bind(owner)
+    .bind(label)
+    .bind(Sha256::digest(&code).to_vec())
+    .bind(account)
+    .bind(role)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CONFLICT)?;
+    data::audit(&mut *tx, owner, "auth/review-device", &id, reason, true).await?;
+    tx.commit().await?;
+    Ok(json!({"id":id,"code":code}))
+}
+
 pub async fn devices(db: &PgPool, actor: &str) -> Result<Value> {
     let items: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'label',label,'created',created,'paired',paired)
-         FROM management.review_device WHERE actor=$1 AND revoked IS NULL
-         AND (paired IS NOT NULL OR created>now()-interval '5 minutes') ORDER BY created DESC",
+        "SELECT jsonb_build_object('id',d.id,'label',d.label,'created',d.created,'paired',d.paired,
+         'account',a.name,'role',coalesce(a.role,'admin'))
+         FROM management.review_device d LEFT JOIN management.mobile_admin a ON a.id=d.admin_id
+         WHERE d.actor=$1 AND d.revoked IS NULL
+         AND (d.paired IS NOT NULL OR d.created>now()-interval '5 minutes') ORDER BY d.created DESC",
     )
     .bind(actor)
     .fetch_all(db)
@@ -372,6 +407,8 @@ async fn review_device_requires_origin_fresh_password_and_otp_then_revokes() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     let listed = devices(&db, name).await.map_err(|e| e.0).unwrap();
     assert_eq!(listed["items"][0]["id"], body["id"]);
+    assert_eq!(listed["items"][0]["account"], "审核测试");
+    assert_eq!(listed["items"][0]["role"], "admin");
     assert!(!listed.to_string().contains(body["code"].as_str().unwrap()));
     let revoke = Json(json!({"id":body["id"],"reason":"撤销合成手机"}));
     assert!(
@@ -390,6 +427,41 @@ async fn review_device_requires_origin_fresh_password_and_otp_then_revokes() {
             .unwrap()
             .is_empty()
     );
+    for invalid in [
+        json!({"label":"本人","role":"owner"}),
+        json!({"label":"本人","role":"super_admin","account":"审核测试"}),
+        json!({"label":name}),
+        json!({"label":"冒用","role":"admin","account":name.to_ascii_uppercase()}),
+    ] {
+        assert!(matches!(
+            issue_device(&db, name, &invalid).await,
+            Err(Error(Code::BAD_REQUEST, _))
+        ));
+    }
+    for label in ["第一台", "第二台"] {
+        issue_device(&db, name, &json!({"label":label,"role":"super_admin"}))
+            .await
+            .map_err(|e| e.0)
+            .unwrap();
+    }
+    let listed = devices(&db, name).await.map_err(|e| e.0).unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(
+        items
+            .iter()
+            .all(|d| d["role"] == "super_admin" && d["account"] == name)
+    );
+    sqlx::query("DELETE FROM management.review_device WHERE actor=$1")
+        .bind(name)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM management.mobile_admin WHERE name IN ($1,'审核测试')")
+        .bind(name)
+        .execute(&db)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM management.owner WHERE username=$1")
         .bind(name)
         .execute(&db)

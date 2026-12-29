@@ -1,21 +1,28 @@
 ---
 title: 身份与授权 · 同一设备的多种入口
 ---
-%% 核对依据（仓库根目录） infra/linux/https.yaml infra/linux/start-https.sh server/crates/demo/src/main.rs scripts/set-tunnel.ps1 Android/app/src/main/AndroidManifest.xml Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/app/src/main/java/cn/youpu/campus/CampusScreen.kt Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/CampusModel.kt server/crates/demo/src/auth.rs server/crates/demo/src/paired.rs harmony/entry/src/main/ets/Session.ets web/serve.mjs harmony/entry/src/main/ets/Account.ets harmony/entry/src/main/ets/Mine.ets harmony/entry/src/main/ets/SignIn.ets harmony/entry/src/main/ets/ProfilePanel.ets harmony/entry/src/main/ets/ProfileData.ets harmony/entry/src/main/ets/ProfileAvatar.ets harmony/entry/src/main/ets/Detail.ets harmony/entry/src/main/ets/Preview.ets harmony/entry/src/main/ets/pages/Index.ets
+%% 核对依据（仓库根目录） infra/linux/https.yaml infra/linux/start-https.sh server/crates/demo/src/main.rs scripts/set-tunnel.ps1 Android/app/src/main/AndroidManifest.xml Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/app/src/main/java/cn/youpu/campus/CampusScreen.kt Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/CampusModel.kt server/crates/demo/src/auth.rs server/crates/demo/src/paired.rs harmony/entry/src/main/ets/Session.ets web/serve.mjs harmony/entry/src/main/ets/Account.ets harmony/entry/src/main/ets/Mine.ets harmony/entry/src/main/ets/SignIn.ets harmony/entry/src/main/ets/ProfilePanel.ets harmony/entry/src/main/ets/ProfileData.ets harmony/entry/src/main/ets/ProfileAvatar.ets harmony/entry/src/main/ets/Detail.ets harmony/entry/src/main/ets/Preview.ets harmony/entry/src/main/ets/pages/Index.ets Android/app/src/main/java/cn/youpu/campus/CampusApi.kt Android/app/src/main/java/cn/youpu/campus/PersonalLibrary.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/shared/src/main/resources/frp_origin.cer
 %% @test harmony/test/account.test.mjs | unverified ready and inactive identities cannot exchange a ticket | 校方未确认身份时禁止换票
 %% @test harmony/test/profile.test.mjs | a pending or rejected draft is editable but only approved bylines reach the local cache | 送审草稿不能替换已通过署名
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | refreshingNeverRenewsTheAnnualDeadlineOrChangesIdentity | 续期不改变身份或延长设备期限
-%% @test Android/app/src/test/java/cn/youpu/campus/CampusTransportTest.kt | publicInstallHasOneHttpsOriginAndNoDevicePairing | 正式包统一 HTTPS
+%% @test Android/app/src/test/java/cn/youpu/campus/CampusTransportTest.kt | publicInstallKeepsCloudflareAndNoDevicePairing | 正式包保留 Cloudflare，无需设备配对
+%% @test Android/app/src/test/java/cn/youpu/campus/CampusTransportTest.kt | frpPrefersPinnedOriginAndFallsBackBeforeWriting | 优先验证固定证书，写入前可回退，已发送的写操作不重放
 %% @test server/crates/demo/src/tests.rs | https_listener_is_private_outside_linux_containers | 容器 HTTPS 入口与 Windows 回环隔离
 %% @test server/crates/demo/src/tests.rs | https_app_uses_accounts_without_device_or_desktop_access | 公网账号与电脑入口隔离
 %% @test harmony/test/session.test.mjs | an old response cannot cross logout or restart token renewal | 鸿蒙退出后旧响应不得恢复会话
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
+%% @platform Android | 学生端与问小懂管理共用线路选择逻辑，管理设备另行配对，令牌不共用
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 flowchart TD
-    Android["Android 和鸿蒙，无需配对"] --> Edge["appa.braveniu.top · Cloudflare 终止 HTTPS"]
+    Android["Android 0.28 学生端，无需配对"] --> Route{"距上次 FRP 建连失败不足 30 秒？"}
+    Route -->|否| Pin{"FRP 透传，appa 叶证书匹配且有效，建连成功？"}
+    Pin -->|是| Start
+    Pin -->|否，开始计时| Edge["appa.braveniu.top · Cloudflare 终止 HTTPS"]
+    Route -->|是| Edge
+    Harmony["鸿蒙，无需配对"] --> Edge
     Edge --> Origin["cloudflared 校验 appa 回源证书"]
     Origin --> Start
-    Start["选择入口"] --> Guest["访客或离线演示"]
+    Start["同一账号服务，切换线路不改变缓存分区"] --> Guest["访客或离线演示"]
     Guest --> Local["仅展示对应的本机或演示内容"]
     Start --> Login["平台账号登录"]
     Start --> Verify["本人授权并完成教务验证"]

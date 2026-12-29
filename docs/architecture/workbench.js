@@ -119,7 +119,7 @@ const contextLayout={
   Admin:[100,57,'users',0,'admin'],PC:[300,57,'book',0,'library'],Lab:[500,57,'phone',0,'access'],
   Android:[700,57,'phone',0,'access'],Web:[900,57,'screen',0,'access'],Harmony:[1100,57,'phone',0,'access'],
   Console:[100,181,'lock',1,'admin'],Personal:[400,181,'lock',1,'access'],Student:[1000,181,'network',1,'access'],
-  Edge:[700,181,'globe',1,'access'],Tunnel:[700,288,'network',1,'ops'],
+  Edge:[700,181,'globe',1,'access'],Tunnel:[700,288,'network',1,'ops'],Beijing:[505,288,'network',3,'ops'],
   Monitor:[100,411,'pulse',2,'ops'],API:[700,411,'server',1,'domains'],ModelClient:[1100,411,'spark',0,'assistant'],
   DB:[270,553,'db',2,'domains'],Relay:[480,553,'mail',2,'market'],Cache:[690,553,'db',2,'browse'],
   School:[900,553,'school',1,'academic'],Model:[1110,553,'spark',3,'assistant'],Source:[900,684,'globe',3,'campus']

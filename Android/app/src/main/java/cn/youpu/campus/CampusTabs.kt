@@ -166,6 +166,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             "首页卡片" -> site = "home-edit"
             "消息通知", "消息中心" -> site = "messages"
             "组织认证" -> if (model.academic && owner != GUEST) site = "organization"
+            "问题反馈" -> site = "feedback"
             "通知设置" -> site = "message-settings"
             "考试安排", "空闲教室", "查成绩", "教务个人数据" -> {
                 if (reader == null || model.preview) dialog = "教务登录"
@@ -257,6 +258,15 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
         }
         if (site == "organization" && model.academic && owner != GUEST) {
             key(owner) { OrganizationScreen(model.getApplication(), owner) { site = "" } }
+            return@Box
+        }
+        if (site == "feedback") {
+            key(owner) {
+                FeedbackScreen(model, owner, login = {
+                    site = ""
+                    if (model.preview) model.leavePreview() else leaveGuest()
+                }) { site = "" }
+            }
             return@Box
         }
         if (site == "messages" || site == "message-settings") {
@@ -567,7 +577,8 @@ private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppear
         },
         listOf("我的 AI 伙伴" to Art.mint_sparkles, "模型与 API" to Art.ic_box, "记忆管理" to Art.mint_bookmark,
             "目标与规划" to Art.mint_target, "管理关注" to Art.mint_heart),
-        listOf("数据与同步" to Art.mint_cloud, "消息通知" to Art.mint_bell, "隐私与安全" to Art.mint_shield_check)
+        listOf("数据与同步" to Art.mint_cloud, "消息通知" to Art.mint_bell, "隐私与安全" to Art.mint_shield_check,
+            "问题反馈" to Art.mint_messages_square)
     )
     for (group in groups) {
         Panel {
@@ -615,7 +626,7 @@ private fun CampusSettings(title: String, model: CampusModel, journal: JournalSe
             when (title) {
                 "应用设置" -> {
                     AgentGroup {
-                        for (item in listOf("首页卡片", "通知设置", "数据与同步", "隐私与安全", "模型与 API")) {
+                        for (item in listOf("首页卡片", "通知设置", "数据与同步", "隐私与安全", "模型与 API", "问题反馈")) {
                             Row(Modifier.fillMaxWidth().mintPress().clickable { open(item) }.heightIn(min = 46.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Text(item, Modifier.weight(1f))

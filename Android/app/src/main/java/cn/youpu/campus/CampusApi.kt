@@ -17,20 +17,24 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
 
     private suspend fun raw(path: String, body: JSONObject? = null, token: String? = null,
                             method: String = if (body == null) "GET" else "POST",
-                            cached: ContentPage? = null, received: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
-        val connection = transport.open(path)
-        try {
-            connection.readTimeout = if (path == "friendship/portrait/generate") 60000 else 10000
-            if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
-            cached?.let { connection.setRequestProperty("If-None-Match", it.tag) }
-            connection.requestMethod = method
-            if (body != null) {
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                val payload = body.toString().toByteArray()
-                connection.setFixedLengthStreamingMode(payload.size)
-                connection.outputStream.use { it.write(payload) }
+                            cached: ContentPage? = null, received: (String) -> Unit = {},
+                            checkAccess: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+        val payload = body?.toString()?.toByteArray()
+        val connection = transport.connect(path) {
+            checkAccess()
+            readTimeout = if (path == "friendship/portrait/generate") 60000 else 10000
+            if (token != null) setRequestProperty("Authorization", "Bearer $token")
+            cached?.let { setRequestProperty("If-None-Match", it.tag) }
+            requestMethod = method
+            if (payload != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setFixedLengthStreamingMode(payload.size)
             }
+        }
+        try {
+            if (method != "GET") checkAccess()
+            if (payload != null) connection.outputStream.use { it.write(payload) }
             if (connection.responseCode == 304 && cached != null) {
                 if (path == "friendship/status") {
                     val now = connection.getHeaderField("X-Youpu-Time")?.toLongOrNull() ?: throw ApiError(502)
@@ -55,8 +59,9 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
         }
     }
 
-    internal suspend fun authenticated(path: String, method: String, body: JSONObject?, token: String) =
-        JSONObject(raw(path, body, token, method))
+    internal suspend fun authenticated(path: String, method: String, body: JSONObject?, token: String,
+                                       checkAccess: suspend () -> Unit = {}) =
+        JSONObject(raw(path, body, token, method, checkAccess = checkAccess))
 
     internal suspend fun schoolData(section: String, token: String): JSONObject {
         val raw = raw("school/$section", token = token)
@@ -64,8 +69,8 @@ class CampusApi internal constructor(transport: Lazy<CampusTransport>) {
     }
 
     // 每个 data 帧只是增量提示。正文与游标统一走已鉴权的补查接口。
-    internal fun liveEvents(token: String) =
-        transport.open("live").apply {
+    internal suspend fun liveEvents(token: String) =
+        transport.connect("live") {
             // 服务端每 45 秒发一次空闲心跳，允许丢一次心跳。
             readTimeout = 105_000
             setRequestProperty("Accept", "text/event-stream")

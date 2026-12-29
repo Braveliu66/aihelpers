@@ -3,10 +3,11 @@ package cn.youpu.campus
 import android.app.Application
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import cn.youpu.network.ApiRoute
+import cn.youpu.network.PUBLIC_ORIGIN
 import java.io.InputStream
 import java.net.Socket
 import java.net.URI
-import java.net.URL
 import java.security.*
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -43,39 +44,25 @@ internal class DeviceIdentity(private val key: PrivateKey, private val cert: X50
 internal fun useStudentGateway(hasKey: Boolean, studentInstall: Boolean, hasPairFiles: Boolean) =
     !hasPairFiles && (studentInstall || !hasKey)
 
-private const val PUBLIC_ORIGIN = "https://appa.braveniu.top"
-
-internal class CampusTransport(endpoint: String, authority: X509Certificate?, identity: DeviceIdentity?,
-                               student: Boolean = false, allowStudentRegistration: Boolean = false) {
+internal class CampusTransport private constructor(endpoint: String, private val route: ApiRoute,
+                                                   private val registration: Lazy<ApiRoute>? = null) {
     val cacheScope = readOwner("endpoint", endpoint)
-    private val base = if (authority == null) {
-        require(endpoint == PUBLIC_ORIGIN && identity == null && !student && !allowStudentRegistration)
-        "$PUBLIC_ORIGIN/api/v1/"
-    } else campusBase(endpoint, student)
-    // 注册仅在学生路由开放。沿用同一服务与 CA，单独建立无设备证书的连接。
-    private val registration = if (allowStudentRegistration) lazy {
-        CampusTransport(endpoint,authority,null,student=true)
-    } else null
-    private val tls: SSLSocketFactory? = authority?.let {
-        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null, null)
-            setCertificateEntry("server", authority)
-        }
-        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
-        SSLContext.getInstance("TLS").apply {
-            init(identity?.let { arrayOf<KeyManager>(it) }, trust.trustManagers, null)
-        }.socketFactory
-    }
 
-    fun open(path: String): HttpsURLConnection = if (path == "auth/register" && registration != null)
-        registration.value.open(path)
-    else (URL(base + path).openConnection() as HttpsURLConnection).apply {
-        tls?.let { sslSocketFactory = it }
-        instanceFollowRedirects = false
-        useCaches = false
-        connectTimeout = 5000
-        readTimeout = 10000
-    }
+    // 本地配对测试只有学生注册走单独的无设备证书连接。
+    constructor(endpoint: String, authority: X509Certificate, identity: DeviceIdentity?,
+                student: Boolean = false, allowStudentRegistration: Boolean = false,
+                pinLeaf: Boolean = false, preferred: CampusTransport? = null) : this(
+        endpoint, ApiRoute(campusBase(endpoint, student), authority, identity, pinLeaf, preferred?.route),
+        if (allowStudentRegistration) lazy { ApiRoute(campusBase(endpoint, true), authority) } else null
+    )
+
+    private fun service(path: String) =
+        if (path == "auth/register" && registration != null) registration.value else route
+
+    fun open(path: String) = service(path).open(path)
+    fun inCooldown() = route.inCooldown()
+    suspend fun connect(path: String, prepare: suspend HttpsURLConnection.() -> Unit) =
+        service(path).connect(path, prepare)
 
     companion object {
         private const val ALIAS = "campus-device-tls"
@@ -89,7 +76,7 @@ internal class CampusTransport(endpoint: String, authority: X509Certificate?, id
             CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
         }
 
-        internal fun publicApp() = CampusTransport(PUBLIC_ORIGIN, null, null)
+        internal fun publicApp() = CampusTransport(PUBLIC_ORIGIN, ApiRoute.publicApp())
 
         private fun create(app: Application): CampusTransport {
             if (BuildConfig.STUDENT_API) return publicApp()

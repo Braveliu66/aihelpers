@@ -1,45 +1,78 @@
 ---
 title: 本机管理与手机审核 · 管理会话、审核设备和学生账号分开
 ---
-%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml server/crates/admin/src/review.rs server/crates/admin/src/friendship.rs server/crates/admin/web/app.js server/crates/demo/src/main.rs server/crates/demo/src/moderation.rs server/migrations/041_moderation.sql infra/linux/https.yaml Android/settings.gradle.kts Android/admin/build.gradle.kts Android/admin/src/main/AndroidManifest.xml Android/admin/src/main/java/cn/youpu/admin/MainActivity.kt Android/admin/src/main/java/cn/youpu/admin/Queue.kt Android/admin/src/main/java/cn/youpu/admin/Device.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/admin/src/main/java/cn/youpu/admin/Detail.kt server/crates/admin/src/friendship_tests.rs Android/admin/src/main/res/drawable/ic_review.xml harmony/entry/src/main/ets/Feedback.ets server/crates/demo/src/feedback.rs server/migrations/043_feedback.sql
+%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml server/crates/admin/src/review.rs server/crates/admin/src/friendship.rs server/crates/admin/web/app.js server/crates/demo/src/main.rs server/crates/demo/src/moderation.rs server/migrations/041_moderation.sql infra/linux/https.yaml Android/settings.gradle.kts Android/admin/build.gradle.kts Android/admin/src/main/AndroidManifest.xml Android/admin/src/main/java/cn/youpu/admin/MainActivity.kt Android/admin/src/main/java/cn/youpu/admin/Queue.kt Android/admin/src/main/java/cn/youpu/admin/Device.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/admin/src/main/java/cn/youpu/admin/Detail.kt server/crates/admin/src/friendship_tests.rs Android/admin/src/main/res/drawable/ic_review.xml harmony/entry/src/main/ets/Feedback.ets server/crates/demo/src/feedback.rs server/migrations/043_feedback.sql server/migrations/044_feedback_android.sql Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt Android/app/src/main/java/cn/youpu/campus/FeedbackScreen.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/shared/src/main/resources/frp_origin.cer server/migrations/045_mobile_feedback.sql Android/admin/src/main/java/cn/youpu/admin/Feedback.kt Android/admin/src/main/java/cn/youpu/admin/FeedbackScreen.kt server/crates/demo/src/moderation/posts.rs server/migrations/046_post_visibility.sql Android/admin/src/main/java/cn/youpu/admin/Posts.kt Android/admin/src/main/java/cn/youpu/admin/PostsScreen.kt
+%% @test server/crates/demo/src/moderation/posts_tests.rs | both_mobile_roles_remove_only_current_published_posts | 按脱敏文本和时间筛选，按当前发布版本下架，拒绝旧版及撤权设备
+%% @test Android/admin/src/test/java/cn/youpu/admin/PostsTest.kt | submittedPostSearchEncodesLiteralTextAndKeepsFiltersOnEachPage | 按字面编码关键词，翻页保留已提交的筛选条件
+%% @test Android/admin/src/test/java/cn/youpu/admin/PostsTest.kt | publishedPostsRequireKindVersionAndValidReason | 下架校验类型、版本和原因
+%% @test Android/admin/src/test/java/cn/youpu/admin/PostsTest.kt | postRemovalNeverReplaysWhenTheReceiptIsMissing | 下架回执丢失不能重复发送
+%% @test server/crates/demo/src/moderation_tests.rs | moderation_feedback_requires_permission_and_tracks_read_per_device | 反馈按管理员角色核验，已读按设备记录
+%% @test server/crates/demo/src/moderation_tests.rs | student_credentials_do_not_grant_review_access | 学生凭据不能访问手机管理接口
+%% @test Android/admin/src/test/java/cn/youpu/admin/QueueTest.kt | feedbackPermissionChangesAndReadEventsDoNotRepeatAlerts | 角色变化与已读不重复提醒
+%% @test Android/admin/src/test/java/cn/youpu/admin/FeedbackTest.kt | feedbackPagesMarkOnlyVisibleUnreadIds | 仅标记本页未读编号
 %% @test server/crates/demo/src/feedback_tests.rs | feedback_is_private_limited_and_idempotent_per_account | 反馈按账号限次并支持同内容重试
 %% @test server/crates/admin/src/feedback_tests.rs | feedback_lists_only_the_selected_category_and_no_account_data | 仅按分类返回反馈，不展示账号
 %% @test harmony/test/feedback.test.mjs | failed feedback keeps text and retries the same request until content changes | 不确认接收时保留正文与请求编号
+%% @test Android/app/src/test/java/cn/youpu/campus/FeedbackTest.kt | feedbackRequiresCurrentLoginAndValidText | 安卓仅当前登录用户可提交有效正文
+%% @test Android/app/src/test/java/cn/youpu/campus/FeedbackTest.kt | retriesKeepOnlyTheAllowedFieldsAndReuseTheIdUntilTheDraftChanges | 反馈重试复用编号，外发仅限约定字段
 %% @test server/crates/admin/src/event_tests.rs | events_require_admin_session_and_same_origin | 本机审核需要管理会话与同源请求
 %% @test server/crates/admin/src/auth.rs | review_device_requires_origin_fresh_password_and_otp_then_revokes | 本机重新核对密码和动态码并允许撤销
 %% @test server/crates/demo/src/moderation_tests.rs | moderation_pair_once_details_version_audit_and_revoke | 配对码仅可领取一次，审核绑定版本和审计，撤销后拒绝访问
 %% @test server/crates/demo/src/moderation_tests.rs | moderation_all_types_same_size_replacement_and_concurrent_approval | 断线恢复、同量替换和并发审批
 %% @test Android/admin/src/test/java/cn/youpu/admin/QueueTest.kt | sameSizeReplacementAndReconnectUseVersionedIds | 按编号和版本合并提醒
+%% @test Android/admin/src/test/java/cn/youpu/admin/ReviewApiTest.kt | publicRouteLoadsTheBundledCertificateAndKeepsCloudflare | 审核端可加载共用叶证书并保留 Cloudflare 入口
+%% @test Android/admin/src/test/java/cn/youpu/admin/ReviewApiTest.kt | moderationUsesFrpAndFailsOverWithoutReplayingDecisions | 审核实时连接与提交换线
+%% @adr docs/decisions/ADR-0008-学生测试入口.md
 %% @gap 真机公网配对、通知权限、后台调度与断线恢复尚待核验
-%% @platform Android | 审核为独立安装包，仅持有审核令牌，原稿和图片只在详情内存中展示
+%% @platform Android | 问小懂管理单独安装，只持有设备令牌，原稿、图片和反馈正文不落盘
 %% @test server/crates/admin/src/data.rs | public_collector_lifecycle_is_explicit | 历史采集账号仅可移除
 flowchart TD
     Local["本机管理页面"] --> Login["独立登录与验证器核验"]
     Login --> Session{"管理会话有效？"}
     Session -->|否| Stop["要求重新验证"]
     Session -->|是| Scope["根据管理操作访问对应数据"]
-    Feedback["鸿蒙本人登录后主动提交"] --> Limit["核验账号、去重和每小时限次"]
+    Feedback["安卓和鸿蒙学生端，本人登录后主动提交反馈"] --> Limit["核验账号与平台版本，按账号去重且每小时最多新增 5 条"]
     Limit --> Store["管理库留存正文、类型、平台与版本"]
     Scope -->|本机管理会话| List["分类查看反馈，不返回账号和请求号"]
     Store --> List
     Scope --> Accounts["账号、会话与来源控制"]
     Scope --> Review["投稿、组织、举报与公告"]
     Scope --> View["资源、指标与历史告警"]
-    Scope --> Pair["重新核验密码与动态码，签发一次性配对码"]
-    Pair --> App["独立 Android 审核端"]
-    App --> Mobile{"Cloudflare HTTPS 手机审核入口已启用？"}
+    Scope --> Pair["默认普通管理员，仅本人可选超级管理员，核验密码与动态码"]
+    Pair --> App["问小懂管理 0.3 · 独立安装"]
+    App --> Route["审核、帖子、举报和反馈优先走 FRP，建连失败回退 Cloudflare 30 秒"]
+    Route --> Mobile{"appa 的手机审核入口已启用？"}
     Mobile -->|否| Closed["拒绝访问"]
-    Mobile -->|是| Token["一次性配对，令牌仅授予审核权限"]
+    Mobile -->|是| Token["一次性配对，设备令牌不能换取电脑管理会话"]
     Token --> Active{"请求时复核设备授权"}
     Scope --> Revoke["撤销设备或待领取配对码"]
     Revoke --> Active
     Active -->|已撤销| Closed
-    Active -->|有效| Pending["前台推送版本增删，重连或后台补查编号集合"]
+    Active -->|有效| Pending["前台 SSE 提示版本增删，重连或后台补查队列"]
+    Active -->|有效| Role{"关联账号是超级管理员？"}
+    Role -->|否或未关联| NoFeedback["普通管理员，无举报、反馈及其摘要"]
+    Role -->|是| Reports["用户举报 · 按来源查看，交友申诉按编号核对"]
+    Reports -->|单独结案| Resolve["复核举报版本，记录内部原因，交友另填可见回复"]
+    Resolve --> Evidence
+    Role -->|是| Summary["队列和 SSE 提供反馈摘要与未读数"]
+    Summary -->|前台| Page["另行鉴权刷新列表，不返回账号与请求编号"]
+    Page --> Read["手动标记本页已读，按设备记录"]
+    Summary -->|后台| Alert["系统约每 15 分钟检查，仅提醒新增，不含正文"]
     Pending --> Draft["查看选中版本的投稿和图片"]
     Draft --> Decision{"当前版本仍待审？"}
     Decision -->|否| Expired["拒绝旧版本或重复审批"]
     Decision -->|是| Record["同一事务通过或退回并记录审计"]
+    Record -->|回执丢失| Result["先查处理结果，不自动重发审批"]
     Record --> Evidence
+    Active -->|两种角色| Filter["默认跨六类搜索，可按类型和时间筛选，只匹配可见标题和摘要"]
+    Filter --> Posts["服务端筛选后分页展示已发布帖子摘要"]
+    Reports -->|另行下架关联帖子| Reason
+    Posts --> Reason["点击删除，填写 1 至 150 字原因，二次确认"]
+    Reason --> Current{"设备授权有效且发布版本仍匹配？"}
+    Current -->|否| Reject["拒绝下架，复核授权和最新列表"]
+    Current -->|是| Remove["同一事务下架并记录原因、版本和审计"]
+    Remove -->|回执丢失| Reload["只重查列表，不重发下架请求"]
+    Remove --> Evidence
     Accounts --> News["八栏公开资讯独立匿名更新"]
     Accounts --> Rooms["当日教室采集状态与最近完整快照"]
     Accounts --> Retired["旧配置仅允许清理，停止验证码和自动续登"]

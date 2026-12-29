@@ -10,17 +10,18 @@ android {
         applicationId = "cn.youpu.admin"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1"
-        manifestPlaceholders["appName"] = "有谱审核"
+        versionCode = 3
+        versionName = "0.3"
+        manifestPlaceholders["appName"] = "问小懂管理"
     }
     // 已配对的开发包使用调试签名。正式版独立安装，保留原设备授权。
     buildTypes {
         release {
             applicationIdSuffix = ".review"
-            manifestPlaceholders["appName"] = "有谱审核·正式版"
         }
     }
+    sourceSets["main"].kotlin.srcDir("../shared/src/main/java")
+    sourceSets["main"].resources.srcDir("../shared/src/main/resources")
     buildFeatures { compose = true }
 }
 

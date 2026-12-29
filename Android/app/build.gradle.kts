@@ -18,8 +18,8 @@ android {
         minSdk = 26
         targetSdk = 37
         buildConfigField("int", "API_PORT", if (accountApi) "443" else "18765")
-        versionCode = 27
-        versionName = "0.27"
+        versionCode = 28
+        versionName = "0.28"
         testInstrumentationRunner = "cn.youpu.campus.AgentLifecycleProbe"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
         buildConfigField("boolean", "PAIRED_API", "false")
@@ -47,7 +47,9 @@ android {
         else manifestPlaceholders["appName"] = "问小懂·调试"
     } }
     val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"
+    sourceSets["main"].kotlin.srcDir("../shared/src/main/java")
     if (accountApi) {
+        sourceSets["main"].resources.srcDir("../shared/src/main/resources")
         for (name in listOf("debug", "release")) sourceSets[name].manifest.srcFile("src/paired/AndroidManifest.xml")
     } else if (linuxProbe) sourceSets["debug"].manifest.srcFile("src/paired/AndroidManifest.xml")
     else sourceSets["debug"].assets.srcDir("../../.local/$demo/public")

@@ -2,14 +2,17 @@ package cn.youpu.admin
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -18,16 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.time.Instant
@@ -35,36 +37,66 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.random.Random
 
-private val Green = Color(0xFF12684F)
-private val Mint = Color(0xFFE3F4E8)
-private val Ink = Color(0xFF14382D)
+internal val Green = Color(0xFF12684F)
+internal val Mint = Color(0xFFE3F4E8)
+internal val Ink = Color(0xFF14382D)
+internal val publishedTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.of("Asia/Shanghai"))
+internal enum class InboxTab(val label: String) {
+    REVIEW("待审核"), POSTS("帖子管理"), REPORTS("用户举报"), FEEDBACK("用户反馈")
+}
 
 class MainActivity : ComponentActivity() {
+    private val screen by lazy { ComposeView(this) }
+    private var destination by mutableStateOf<String?>(null)
+
+    private fun notification(intent: Intent) = intent.action?.takeIf { it == OPEN_FEEDBACK || it == OPEN_REVIEW }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        notification(intent)?.let { destination = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        destination = if (savedInstanceState == null) notification(intent) else savedInstanceState.getString("destination")
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        setContent {
+        setContentView(screen)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("destination", destination)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        screen.setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary=Green, secondaryContainer=Mint,
                 background=Color(0xFFF5F8F5), onBackground=Ink, surface=Color.White)) {
                 Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) {
-                    val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-                    if (phase.isAtLeast(Lifecycle.State.STARTED)) {
-                        ReviewApp(remember { Device(applicationContext) })
-                    }
+                    ReviewApp(remember { Device(applicationContext) }, destination) { destination = null }
                 }
             }
         }
     }
+
+    override fun onStop() {
+        // 后台可能不再绘制下一帧。立即释放正文、确认框和前台连接。
+        screen.setContent {}
+        screen.disposeComposition()
+        super.onStop()
+    }
 }
 
 @Composable
-private fun ReviewApp(device: Device) {
+private fun ReviewApp(device: Device, destination: String?, consume: () -> Unit) {
     val context = LocalContext.current
     var ready by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf("") }
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) notice = "系统通知未开启，前台仍会显示新增待审。"
+    var notificationsOn by remember { mutableStateOf(device.notificationsEnabled()) }
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsOn = device.notificationsEnabled()
     }
     DisposableEffect(Unit) {
         foreground = true
@@ -75,6 +107,7 @@ private fun ReviewApp(device: Device) {
         try { token = withContext(Dispatchers.IO) { device.load() } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { notice = "无法读取本机授权，请重新配对。" }
+        if (token == null) consume()
         ready = true
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp)) {
@@ -96,7 +129,8 @@ private fun ReviewApp(device: Device) {
             }
         } else {
             LaunchedEffect(current) { device.schedule() }
-            Inbox(device, current, notice, { notice = it }) {
+            Inbox(device, current, notice, { notice = it }, notificationsOn, destination, consume) {
+                consume()
                 token = null
                 notice = "本机授权已失效，请在管理后台重新配对。"
                 withContext(NonCancellable + Dispatchers.IO) { device.clear() }
@@ -113,7 +147,7 @@ private fun PairPhone(notice: String, pair: suspend (String) -> Unit) {
     val scope = rememberCoroutineScope()
     Column(Modifier.verticalScroll(rememberScrollState()).padding(top=64.dp),
         verticalArrangement=Arrangement.spacedBy(16.dp)) {
-        Text("有谱审核",style=MaterialTheme.typography.headlineLarge, fontWeight=FontWeight.Bold)
+        Text("问小懂管理",style=MaterialTheme.typography.headlineLarge, fontWeight=FontWeight.Bold)
         Text("在电脑管理后台打开「安全设置 → 配对审核手机」，核验密码与动态码后，将一次性配对码输入下方。")
         OutlinedTextField(code,{ code=it.lowercase().filter { c -> c in "0123456789abcdef" }.take(32) },
             Modifier.fillMaxWidth(),label={ Text("32 位配对码") }, supportingText={ Text("5 分钟内有效    "+code.length+"/32") },
@@ -133,13 +167,14 @@ private fun PairPhone(notice: String, pair: suspend (String) -> Unit) {
             }
         }) { Text(if (busy) "正在配对…" else "配对这部手机") }
         Text(problem.ifEmpty { notice },color=MaterialTheme.colorScheme.error)
-        Text("仅可审核投稿。待审原文和图片不会保存在手机上。",style=MaterialTheme.typography.bodySmall)
+        Text("普通管理员可审核投稿、管理帖子。超级管理员还可处理举报、申诉和查看用户反馈。原文和图片不会保存在手机上。",
+            style=MaterialTheme.typography.bodySmall)
     }
 }
 
 @Composable
 private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say: (String) -> Unit,
-                              revoked: suspend () -> Unit) {
+                              notificationsOn: Boolean, destination: String?, consume: () -> Unit, revoked: suspend () -> Unit) {
     val scope = rememberCoroutineScope()
     var queue by remember { mutableStateOf(Queue()) }
     var connection by remember { mutableStateOf("正在连接…") }
@@ -148,6 +183,8 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
     var detail by remember { mutableStateOf<Pair<Item,JSONObject>?>(null) }
     var results by remember { mutableStateOf<List<JSONObject>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(InboxTab.REVIEW) }
+    var refreshList by remember { mutableIntStateOf(0) }
     fun perform(block: suspend () -> Unit) {
         if (!online || busy) return
         busy=true
@@ -171,7 +208,15 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
                 updates(token).collect { event ->
                     val fresh = queue.update(event)
                     val added = device.remember(fresh)
+                    if (online && fresh.role != queue.role) {
+                        detail=null
+                        results=null
+                        tab=InboxTab.REVIEW
+                        say("")
+                    }
                     queue=fresh
+                    if (!fresh.canManagePosts || (tab == InboxTab.FEEDBACK && fresh.feedback == null) ||
+                        (tab == InboxTab.REPORTS && fresh.reports == null)) tab=InboxTab.REVIEW
                     online=true
                     connection="实时更新"
                     backoff=1000L
@@ -181,6 +226,7 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 online=false
+                queue=queue.copy(feedback=null, reports=null)
                 detail=null
                 results=null
                 when ((e as? ResponseError)?.status) {
@@ -197,17 +243,51 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
     val history=results
     val home=selected==null && history==null
     fun back() { detail=null; results=null }
-    BackHandler(!home) { if (!busy) back() }
+    // 通知仅指明目标页。连接成功后依据本次授权决定是否打开。
+    LaunchedEffect(destination, online, busy) {
+        if (online && !busy && (destination == OPEN_FEEDBACK || destination == OPEN_REVIEW)) {
+            back()
+            tab = if (destination == OPEN_FEEDBACK && queue.feedback != null) InboxTab.FEEDBACK else InboxTab.REVIEW
+            consume()
+        }
+    }
+    val summary = queue.feedback
+    val reports = queue.reports
+    suspend fun restricted(status: Int) {
+        if (status == 401) return revoked()
+        tab=InboxTab.REVIEW
+        queue=queue.copy(role="admin", feedback=null, reports=null)
+        device.remember(queue)
+        say("管理员权限已变化，正在重新核对。")
+        refresh++
+    }
+    BackHandler(!home || tab != InboxTab.REVIEW) {
+        if (!busy) {
+            if (home) tab=InboxTab.REVIEW else back()
+        }
+    }
     Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
         if (!home) TextButton(onClick={back()},enabled=!busy) { Text("返回") }
-        Text(when { selected!=null -> categories.getValue(selected.first.kind)
-            history!=null -> "处理结果"; else -> "有谱审核" },
-            style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(when { selected!=null -> categories.getValue(selected.first.kind)
+                history!=null -> "处理结果"; else -> "问小懂管理" },
+                style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+            if (home && online) Text(if (queue.superAdmin) "超级管理员" else "普通管理员",
+                style=MaterialTheme.typography.labelMedium,color=Green)
+        }
         if (home) {
+            val muted = remember(summary != null, notificationsOn) {
+                if (notificationsOn) device.mutedChannel(summary != null) else null
+            }
+            if (!notificationsOn || muted != null) NotificationSettings(muted)
             if (!online) TextButton({ refresh++ }) { Text("重连") }
+            else if (tab != InboxTab.REVIEW) TextButton({ refreshList++ }) { Text("刷新") }
             else TextButton({ perform { results=request("results",token).getJSONArray("items").rows() } },
                 enabled=!busy) { Text("处理结果") }
         }
+    }
+    if (home && online && queue.canManagePosts) {
+        InboxTabs(tab, summary?.unread, reports?.total, !busy) { tab=it; say("") }
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (notice.isNotBlank()) Surface(Modifier.fillMaxWidth().padding(bottom=10.dp),
@@ -242,10 +322,38 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
             } }
         }
         history!=null && online -> Results(history)
+        online && tab == InboxTab.POSTS && queue.canManagePosts -> PostsScreen(token, refreshList, revoked)
+        online && tab == InboxTab.FEEDBACK && summary != null -> FeedbackScreen(token, summary, refreshList, ::restricted)
+        online && tab == InboxTab.REPORTS && reports != null -> ReportsScreen(token, reports, refreshList, ::restricted)
         else -> Pending(queue,connection,online && !busy) { item -> perform {
             val content=request("detail",token,item.request())
             if (online && item.key in queue.keys) detail=item to content
         } }
+    }
+}
+
+@Composable
+private fun NotificationSettings(channel: String?) {
+    val context = LocalContext.current
+    TextButton({
+        val intent = if (channel == null) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            else Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, channel)
+        try {
+            context.startActivity(intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        } catch (_: ActivityNotFoundException) {
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+        }
+    }, contentPadding=PaddingValues(horizontal=8.dp)) { Text("开启通知") }
+}
+
+@Composable
+internal fun PageButtons(page: Int, hasMore: Boolean, enabled: Boolean, change: (Int) -> Unit) {
+    if (!hasMore && page == 1) return
+    Row(Modifier.fillMaxWidth().padding(bottom=6.dp), horizontalArrangement=Arrangement.SpaceBetween,
+        verticalAlignment=Alignment.CenterVertically) {
+        TextButton({ change(page-1) }, enabled=enabled && page > 1) { Text("上一页") }
+        Text("第 $page 页", style=MaterialTheme.typography.bodySmall, color=Ink)
+        TextButton({ change(page+1) }, enabled=enabled && hasMore) { Text("下一页") }
     }
 }
 
