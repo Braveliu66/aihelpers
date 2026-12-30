@@ -18,8 +18,8 @@ android {
         minSdk = 26
         targetSdk = 37
         buildConfigField("int", "API_PORT", if (accountApi) "443" else "18765")
-        versionCode = 28
-        versionName = "0.28"
+        versionCode = 29
+        versionName = "0.29"
         testInstrumentationRunner = "cn.youpu.campus.AgentLifecycleProbe"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
         buildConfigField("boolean", "PAIRED_API", "false")
