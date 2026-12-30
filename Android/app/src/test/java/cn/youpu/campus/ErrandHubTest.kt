@@ -77,6 +77,43 @@ class ErrandHubTest {
         assertNotEquals(writes[0].getString("nonce"), writes[1].getString("nonce"))
     }
 
+    @Test fun switchingChatTargetsDropsDraftAndRejectsLateMessagesFromThePreviousHelper() {
+        val pending = CompletableDeferred<Unit>()
+        var delayRead = false
+        var allow = true
+        val writes = mutableListOf<JSONObject>()
+        val hub = ErrandHub(scope) { path, body ->
+            if (body != null) writes.add(body)
+            val target = path.substringAfter("&target=", "")
+            if (target == "first" && delayRead) withContext(NonCancellable) { pending.await() }
+            fun helper(id: String) = JSONObject().put("id", id).put("state", "accepted")
+                .put("progress", "active").put("canMessage", allow)
+            JSONObject().put("id", "a").put("mine", true).put("state", "open").put("capacity", 3).put("filled", 2)
+                .put("applications", JSONArray().put(helper("first")).put(helper("second")))
+                .put("canMessage", target.isNotEmpty() && allow)
+                .put("messages", JSONArray().put(JSONObject().put("body", target)))
+        }
+        hub.open("详情", "a")
+        hub.openChat("first")
+        assertEquals("first", hub.detail!!.rows("messages").single().getString("body"))
+        hub.input = "只给第一位"
+        delayRead = true
+        hub.load(silent = true)
+        hub.openChat("second")
+        pending.complete(Unit)
+        assertEquals("", hub.input)
+        assertEquals("second", hub.detail!!.rows("messages").single().getString("body"))
+        hub.input = "第二位"
+        hub.sendMessage()
+        assertEquals("second", writes.single().getString("target"))
+        hub.input = "未发送"
+        allow = false
+        hub.load()
+        assertFalse(hub.chat)
+        assertFalse(hub.detail!!.has("messages"))
+        assertEquals("", hub.input)
+    }
+
     @Test fun cancelledReadCannotRecoverSensitiveDetailInBackground() {
         val pending = CompletableDeferred<Unit>()
         val hub = ErrandHub(scope) { _, _ ->

@@ -37,7 +37,7 @@ fn projection(kind: &str) -> Result<String, Code> {
             concat('闲置集市 · ',round(i.price/100.0,2),' 元') summary,g.created_at created
             FROM market.item i JOIN market.grp g ON g.id=i.id WHERE NOT i.hidden AND g.ended IS NULL",
         "errand" => "SELECT 'errand'::text kind,id,version::text,title,
-            concat(category,' · ',CASE WHEN reward=0 THEN '无偿' ELSE concat('报酬 ',round(reward/100.0,2),' 元') END) summary,created
+            concat(category,' · 招募 ',capacity,' 人 · ',CASE WHEN reward=0 THEN '无偿' ELSE concat('每人 ',round(reward/100.0,2),' 元 · 招满 ',round(reward*capacity/100.0,2),' 元') END) summary,created
             FROM errands.job WHERE state='open' AND deadline>extract(epoch FROM now())",
         _ => return Err(BAD),
     };
@@ -157,8 +157,9 @@ pub(super) async fn remove(
              AND EXISTS(SELECT FROM market.grp WHERE id=$1 AND ended IS NULL)",
         "errand" => {
             lock_errand(&mut tx, id, &version).await?;
-            "UPDATE errands.job SET state='removed' WHERE id=$1 AND version::text=$2
-             AND state='open' AND deadline>extract(epoch FROM statement_timestamp())"
+            "UPDATE errands.job j SET unlisted=true,state=CASE WHEN s.filled>0 THEN s.closed_state ELSE 'removed' END
+             FROM errands.status s WHERE s.id=j.id AND j.id=$1 AND j.version::text=$2
+             AND j.state='open' AND j.deadline>extract(epoch FROM statement_timestamp())"
         }
         _ => return Err(BAD),
     };

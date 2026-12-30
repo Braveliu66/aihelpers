@@ -15,6 +15,8 @@ contact = dict(id=thread, peer=peer, unread=2, at=now, commonActivities=[dict(id
 recalls, reads, paths, errors = [], [], [], []
 contacts = [contact]
 choice = ['pending']
+offers = []
+seen = '/friendship/matches/card/seen'
 
 
 def route_api(route):
@@ -39,8 +41,12 @@ def route_api(route):
         data = dict(eligible=True, authenticated=True, registered=True, paused=False, unread=contact['unread'],
                     roundId='2027-01-01', cutoffAt=now, revealAt=now, resultRoundId='2026-12-25', resultState='ready')
     elif path == '/friendship/rounds/2026-12-25/candidates':
-        data = dict(items=[dict(matchId='card', peer=dict(peer, publicId='peer'), decision=choice[0],
-                              decisionUntil=now+999999, state='ready', scores=dict(friendship=84), reasons=['都喜欢读书'])])
+        data = dict(items=[dict(card, decision=choice[0]) for card in offers])
+    elif path == seen:
+        assert req.method == 'POST'
+        if paths.count(seen) == 1:
+            return route.fulfill(status=503, json={})
+        data = {'ok': True}
     elif path == '/friendship/matches/card/decision':
         assert req.method == 'PUT'
         choice[0] = req.post_data_json['decision']
@@ -88,7 +94,36 @@ with sync_playwright() as pw, pw.chromium.launch(executable_path=os.environ.get(
     page.goto(url)
     expect(page.locator('.welcome')).to_be_visible(timeout=12000)
     page.evaluate("location.hash='#'+['校园生活','同频交友',''].map(encodeURIComponent).join('/')")
-    expect(page.locator('.friend-cards')).to_contain_text('同频 84 分')
+    expect(page.locator('.friends-list button')).to_be_visible()
+    assert seen not in paths and not reads
+    offscreen = page.add_style_tag(content='.friend-cards { margin-top: 1500px }')
+    offers.append(dict(matchId='card', peer=dict(peer, publicId='peer'), decisionUntil=now+999999, state='ready',
+                       scores=dict(friendship=84), relaxed=True, commonCount=8, reasons=['都喜欢读书'],
+                       sourceCategories=None, mySourceCategories=['questionnaire', 'private-fixture']))
+    page.get_by_text('刷新状态', exact=True).click()
+    cards = page.locator('.friend-cards')
+    expect(cards).to_contain_text('同频 84 分')
+    expect(cards).to_contain_text('放宽')
+    expect(cards).not_to_be_in_viewport()
+    assert seen not in paths
+    page.evaluate("Object.defineProperty(document, 'hidden', {configurable: true, value: true})")
+    offscreen.evaluate('e=>e.remove()')
+    cards.scroll_into_view_if_needed()
+    expect(cards).to_be_in_viewport()
+    assert seen not in paths
+    with page.expect_response('**' + seen) as first:
+        page.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+        cards.scroll_into_view_if_needed()
+    assert first.value.status == 503
+    with page.expect_response('**' + seen) as retry:
+        page.get_by_text('刷新状态', exact=True).click()
+        cards.scroll_into_view_if_needed()
+    assert retry.value.ok
+    cards.get_by_text('查看匹配依据').click()
+    expect(cards).to_contain_text('共同回答 8 题')
+    expect(cards).to_contain_text('对方 · 仅基本条件')
+    expect(cards).to_contain_text('我 · 性格问答')
+    expect(cards).not_to_contain_text('private-fixture')
     assert not reads
     page.locator('.friend-cards').get_by_text('想认识', exact=True).click()
     expect(page.locator('.friend-cards')).to_contain_text('撤回选择')
@@ -126,5 +161,6 @@ with sync_playwright() as pw, pw.chromium.launch(executable_path=os.environ.get(
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(page.locator('.ll-state')).to_contain_text('权限已变化')
     expect(page.locator('.friend-chat')).to_have_count(0)
+    assert paths.count(seen) == 2
     assert '/friendship/messages/ack' not in paths and not errors, errors
-    print('friend cards, scoped pending, read, send, recall, relationships and revocation passed')
+    print('friend scores, visibility, seen retry, scoped pending, read, send, recall, relationships and revocation passed')

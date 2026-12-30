@@ -253,6 +253,10 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
             "management.mobile_review_queue",
             include_str!("../../../migrations/050_errand_review.sql"),
         ),
+        (
+            "errands.accepted_by_job",
+            include_str!("../../../migrations/052_errand_capacity.sql"),
+        ),
     ] {
         if sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NULL")
             .bind(relation)

@@ -409,7 +409,7 @@ async fn detail(State(s): State<Service>, h: HeaderMap, Json(key): Json<Key>) ->
             FROM teams.room t WHERE t.id=q.id)
         WHEN 'errand' THEN (SELECT jsonb_build_object('data',jsonb_build_object(
             'category',category,'title',title,'body',body,'area',area,'reward',reward,
-            'budget',budget,'instant',instant,'deadline',deadline)) FROM errands.job WHERE id=q.id)
+            'capacity',capacity,'budget',budget,'instant',instant,'deadline',deadline)) FROM errands.job WHERE id=q.id)
         WHEN 'friendship' THEN (SELECT jsonb_build_object('data',r.content-'avatar','photos',
             CASE WHEN r.content->>'avatar' LIKE 'data:image/jpeg;base64,%'
             THEN jsonb_build_array(r.content->>'avatar') ELSE '[]'::jsonb END)

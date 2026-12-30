@@ -29,7 +29,7 @@ internal fun ErrandsScreen(app: Application, owner: String, close: () -> Unit) {
     fun back() {
         if (!h.sending) {
             when {
-                h.chat -> h.chat = false
+                h.chat -> h.closeChat()
                 h.page == "大厅" -> close()
                 else -> h.back()
             }
@@ -67,7 +67,7 @@ internal fun ErrandsScreen(app: Application, owner: String, close: () -> Unit) {
     }
 }
 
-private val errandStates = mapOf(
+internal val errandStates = mapOf(
     "pending" to "审核中", "rejected" to "已退回", "open" to "待接单", "active" to "进行中",
     "submitted" to "待确认完成", "done" to "已完成", "cancelled" to "已取消", "removed" to "已下架", "expired" to "已截止"
 )
@@ -76,8 +76,11 @@ private val errandStates = mapOf(
 internal fun ErrandSummary(job: JSONObject) {
     val c = MaterialTheme.colorScheme
     val fee = job.optInt("reward")
-    val application = job.optJSONObject("myApplication")?.str("state")
-    val state = when (application) {
+    val capacity = job.optInt("capacity", 1)
+    val filled = job.optInt("filled", if (job.str("state") in listOf("active", "submitted", "done")) 1 else 0)
+    val application = job.optJSONObject("myApplication")
+    val state = when (application?.str("state")) {
+        "accepted" -> errandStates[application.str("progress")]
         "withdrawn" -> "已撤回"
         "declined" -> "未选中"
         "pending" -> if (job.str("state") == "open") "等待选人" else null
@@ -88,14 +91,15 @@ internal fun ErrandSummary(job: JSONObject) {
         Text(state, Modifier.background(c.tertiaryContainer, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp), color = c.onTertiaryContainer, fontSize = 13.sp)
         Spacer(Modifier.weight(1f))
-        Text(if (fee == 0) "无偿" else "报酬 " + errandPrice(fee), color = c.primary, fontWeight = FontWeight.Bold)
+        Text("已接 $filled / $capacity 人", color = c.primary, fontWeight = FontWeight.Bold)
     }
     TeamHeading(job.str("title"))
+    val finalCount = filled.takeIf { job.str("state") in listOf("active", "submitted", "done", "cancelled") }
+    Text(errandPay(fee, capacity, finalCount), color = c.primary, fontWeight = FontWeight.Bold)
     TeamSmall(job.str("area") + " · " + teamTime(job.optLong("deadline")) + " 接单截止")
-    if (job.str("category") == "代购") Text("商品款上限 " + errandPrice(job.optInt("budget")), fontSize = 14.sp)
+    if (job.str("category") == "代购") Text("整单商品款上限 " + errandPrice(job.optInt("budget")), fontSize = 14.sp)
     val mode = if (job.optBoolean("instant")) "先到先接" else "发布者选人"
-    val helper = job.str("helper")
-    TeamSmall("委托人 " + job.str("owner") + "  ·  " + if (helper.isEmpty()) mode else "接单人 $helper")
+    TeamSmall("委托人 " + job.str("owner") + "  ·  " + mode)
 }
 
 @Composable

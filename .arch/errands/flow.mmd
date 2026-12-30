@@ -1,7 +1,7 @@
 ---
 title: 任务委托 · 发布审核、单人接单与站内沟通
 ---
-%% 核对依据（仓库根目录） contracts/openapi/aihelper.yaml contracts/openapi/admin.yaml server/crates/demo/src/main.rs server/crates/demo/src/errands.rs server/crates/demo/src/errands/rules.rs server/crates/demo/src/errands/cards.sql server/crates/demo/src/errands/job.sql server/crates/demo/src/tasks.rs server/migrations/029_browse_cache.sql server/migrations/039_appearance.sql server/migrations/049_errands.sql server/migrations/050_errand_review.sql server/crates/demo/src/moderation.rs server/crates/demo/src/moderation/posts.rs server/crates/demo/src/moderation/reports.rs server/crates/demo/src/moderation/reports.sql Android/app/src/main/java/cn/youpu/campus/CampusTools.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt Android/app/src/main/java/cn/youpu/campus/Errands.kt Android/app/src/main/java/cn/youpu/campus/ErrandHub.kt Android/app/src/main/java/cn/youpu/campus/ErrandRules.kt Android/app/src/main/java/cn/youpu/campus/ErrandForm.kt Android/app/src/main/java/cn/youpu/campus/ErrandDetail.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/admin/src/main/java/cn/youpu/admin/Detail.kt harmony/entry/src/main/ets/Preview.ets harmony/entry/src/main/ets/Features.ets harmony/entry/src/main/ets/Detail.ets
+%% 核对依据（仓库根目录） contracts/openapi/aihelper.yaml contracts/openapi/admin.yaml server/crates/demo/src/main.rs server/crates/demo/src/errands.rs server/crates/demo/src/errands/rules.rs server/crates/demo/src/errands/cards.sql server/crates/demo/src/errands/applications.sql server/migrations/052_errand_capacity.sql server/crates/demo/src/errands/job.sql server/crates/demo/src/tasks.rs server/migrations/029_browse_cache.sql server/migrations/039_appearance.sql server/migrations/049_errands.sql server/migrations/050_errand_review.sql server/crates/demo/src/moderation.rs server/crates/demo/src/moderation/posts.rs server/crates/demo/src/moderation/reports.rs server/crates/demo/src/moderation/reports.sql Android/app/src/main/java/cn/youpu/campus/CampusTools.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt Android/app/src/main/java/cn/youpu/campus/Errands.kt Android/app/src/main/java/cn/youpu/campus/ErrandHub.kt Android/app/src/main/java/cn/youpu/campus/ErrandRules.kt Android/app/src/main/java/cn/youpu/campus/ErrandForm.kt Android/app/src/main/java/cn/youpu/campus/ErrandDetail.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/admin/src/main/java/cn/youpu/admin/Detail.kt harmony/entry/src/main/ets/Preview.ets harmony/entry/src/main/ets/Features.ets harmony/entry/src/main/ets/Detail.ets
 %% @test server/crates/demo/src/errand_tests.rs | errands_require_authorization | 无会话拒绝进入
 %% @test server/crates/demo/src/errand_tests.rs | errands_from_offer_to_confirmation_and_simultaneous_claims | 发布待审、仅双方可读消息、并发接单只成功一次、撤权后允许另一方取消
 %% @test server/crates/demo/src/errands/rules.rs | only_current_participants_can_chat_and_the_remaining_party_can_cancel | 已提交时对方失去资格仍可取消，终态不可再读消息
@@ -12,11 +12,15 @@ title: 任务委托 · 发布审核、单人接单与站内沟通
 %% @test Android/app/src/test/java/cn/youpu/campus/ErrandHubTest.kt | failedMessageRequiresManualRetryWithUnchangedNonceAndNoStaleChat | 回执丢失不自动重发，相同内容手动重试复用消息编号
 %% @test harmony/test/preview.test.mjs | Android actions have destinations in the demo catalog | 鸿蒙演示目录覆盖安卓导航入口
 %% @test harmony/test/features.test.mjs | feature tiles use the Android glyph and tone in both themes and when pinned | 复用安卓入口图标和配色
+%% @test server/crates/demo/src/errand_tests.rs | errand_capacity_is_atomic_and_progress_and_messages_are_per_application | 竞争最后名额、私聊与履约隔离
+%% @test server/crates/demo/src/errand_tests.rs | errand_partial_recruitment_stop_deadline_and_rebinding | 未满停招、截止与撤权
+%% @test Android/app/src/test/java/cn/youpu/campus/ErrandRulesTest.kt | capacityMultipliesPayButNotThePurchaseLimit | 按人计算报酬，商品款整单单列
+%% @test Android/app/src/test/java/cn/youpu/campus/ErrandHubTest.kt | switchingChatTargetsDropsDraftAndRejectsLateMessagesFromThePreviousHelper | 切换私聊时清空原草稿并丢弃迟到响应
 %% @gap 学生与独立审核设备真机联调、断线重试及撤权后的页面清理尚待验证
 %% @platform 鸿蒙 | 目录仅提供说明，未接入委托接口
 %% @platform Android | 学生端发布、申请与履约，独立审核端处理发布和举报
 %% @pattern 版本审核 | 待审、下架和举报分别核对当前对象及版本，管理端不读取接单留言和私信
-%% @topic 任务委托 | docs/01-产品需求.md#任务委托 | docs/05-测试与验收.md#任务委托 | access/flow.mmd admin/flow.mmd admin/impl/reports.mmd | 教务直登或绑定有效才可使用。发布必审，一单一人，截止时间只限制接单。双方自行结算，消息加密保存，任一方失去资格后停止沟通。
+%% @topic 任务委托 | docs/01-产品需求.md#任务委托 | docs/05-测试与验收.md#任务委托 | access/flow.mmd admin/flow.mmd admin/impl/reports.mmd | 教务直登或绑定有效才可使用。发布必审，每单可招募 1 至 10 人，截止时间只限制接单。双方自行结算，消息加密保存，任一方失去资格后停止沟通。
 flowchart TD
     Entry["Android 任务委托"] --> Identity{"当前会话与教务主体有效？"}
     Identity -->|否| Hidden["拒绝访问并清空页面"]
@@ -32,8 +36,10 @@ flowchart TD
     Mode -->|默认| Apply["申请留言只给委托人，撤回后可重新申请"]
     Apply -->|委托人选定| Lock["锁定委托并复核身份、状态与截止时间"]
     Mode -->|跑腿或代购可选先到先接| Lock
-    Lock -->|成功| Active["一次只接纳一人，同时结束其他申请"]
-    Lock -->|截止或已有人接单| Stop["拒绝接单并刷新状态"]
+    Lock -->|有名额| Active["每人按自己的申请独立履约"]
+    Active -->|仍有名额且未停招| Hall
+    Lock -->|满员、截止或提前停招| Stop["停止新接单，保留已接人员的履约"]
+    Active -->|委托人提前停招| Stop
     Active --> Check{"双方教务主体仍有效？"}
     Check -->|否| Cancel["停止沟通，仍有资格的一方可取消"]
     Check -->|是| Chat["仅双方可读最近 100 条消息，按发送者和编号去重并加密保存"]

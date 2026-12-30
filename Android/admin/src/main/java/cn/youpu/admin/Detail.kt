@@ -53,12 +53,17 @@ private fun fields(value: Any?): String = when(value) {
 internal fun errandDetails(data: JSONObject): String = buildString {
     fun yuan(key: String) = BigDecimal.valueOf(data.getLong(key), 2).toPlainString() + " 元"
     val mode = if (data.getBoolean("instant")) "先到先接" else "发布者选人"
-    appendLine("${data.getString("category")} · $mode")
+    val capacity = data.optInt("capacity", 1)
+    appendLine("${data.getString("category")} · $mode · 招募 $capacity 人")
     appendLine("标题　${data.getString("title")}")
     appendLine("区域　${data.getString("area")}")
     appendLine("接单截止　${dateTime.format(Instant.ofEpochSecond(data.getLong("deadline")))}")
-    appendLine(if (data.getLong("reward") == 0L) "无偿" else "报酬　${yuan("reward")}")
-    if (data.getString("category") == "代购") appendLine("商品款上限　${yuan("budget")}")
+    val reward = data.getLong("reward")
+    if (reward == 0L) appendLine("无偿") else {
+        appendLine("每人报酬　${yuan("reward")}")
+        if (capacity > 1) appendLine("招满报酬总额　${BigDecimal.valueOf(reward * capacity, 2).toPlainString()} 元")
+    }
+    if (data.getString("category") == "代购") appendLine("整单商品款上限　${yuan("budget")}")
     append("说明　${data.getString("body")}")
 }
 

@@ -45,6 +45,11 @@ async fn errands_are_pre_reviewed_private_and_compatible_with_older_devices() {
     .await
     .unwrap();
     let (id, version, deadline) = pending(&db, owner).await;
+    sqlx::query("UPDATE errands.job SET capacity=3 WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
     let key = json!({"kind":"errand","id":id,"version":version});
     let queue = call(&app, "queue", &token, None, Code::OK).await;
     assert!(queue.to_string().contains(&id.to_string()));
@@ -59,7 +64,7 @@ async fn errands_are_pre_reviewed_private_and_compatible_with_older_devices() {
     assert_eq!(
         detail,
         json!({"data":{"category":"代购","title":"ErrandBook","body":"代买笔记本",
-        "area":"教学区","reward":120,"budget":3500,"instant":false,"deadline":deadline}})
+        "area":"教学区","capacity":3,"reward":120,"budget":3500,"instant":false,"deadline":deadline}})
     );
     let search = "posts?kind=all&q=ErrandBook";
     let visible = |rows: Value| {
@@ -177,6 +182,40 @@ async fn errands_are_pre_reviewed_private_and_compatible_with_older_devices() {
     .unwrap();
     assert!(removed);
 
+    // 未满员的委托下架只结束招募，保留已经建立的履约关系。
+    let (partial, version, _) = pending(&db, owner).await;
+    sqlx::query("UPDATE errands.job SET capacity=3,state='open' WHERE id=$1")
+        .bind(partial)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO errands.application(job,account,subject,state,progress)
+        VALUES($1,$2,sha256('applicant'),'accepted','active')",
+    )
+    .bind(partial)
+    .bind(reporter)
+    .execute(&db)
+    .await
+    .unwrap();
+    call(
+        &app,
+        "posts/remove",
+        &token,
+        Some(json!({"kind":"errand","id":partial,"version":version,
+        "reason":"停止继续招募"})),
+        Code::OK,
+    )
+    .await;
+    let retained: bool = sqlx::query_scalar(
+        "SELECT j.state='active' AND j.unlisted AND a.state='accepted' FROM errands.job j
+        JOIN errands.application a ON a.job=j.id WHERE j.id=$1",
+    )
+    .bind(partial)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(retained);
     let (other, version, _) = pending(&db, owner).await;
     let mut reject =
         json!({"kind":"errand","id":other,"version":version,"action":"return","reason":""});

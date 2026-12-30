@@ -20,7 +20,9 @@ internal class ErrandHub(
     var sending by mutableStateOf(false)
     var error by mutableStateOf("")
     var notice by mutableStateOf("")
-    var chat by mutableStateOf(false)
+    var chatTarget by mutableStateOf<String?>(null)
+        private set
+    val chat get() = chatTarget != null
     private var nonce = UUID.randomUUID().toString()
     private var draft by mutableStateOf("")
     var input: String
@@ -35,8 +37,28 @@ internal class ErrandHub(
     private var submit: Job? = null
 
     private fun clearChat() {
-        chat = false
+        chatTarget = null
         input = ""
+    }
+
+    fun openChat(target: String?) {
+        val current = detail ?: return
+        if (sending || errandAssignments(current).none { it.id == target && "message" in it.actions }) return
+        clearChat()
+        chatTarget = target.orEmpty()
+        detail = null
+        load()
+    }
+
+    fun closeChat() {
+        if (sending) return
+        clearChat()
+        detail = null
+        load()
+    }
+
+    private fun canChat(job: JSONObject) = job.optBoolean("canMessage") && errandAssignments(job).any {
+        it.id.orEmpty() == chatTarget.orEmpty() && "message" in it.actions
     }
 
     fun lock() {
@@ -91,12 +113,12 @@ internal class ErrandHub(
     }
 
     fun load(silent: Boolean = false) {
-        if (sending || page == "发布委托") return
+        if (sending || page == "发布委托" || (silent && fetch?.isActive == true)) return
         fetch?.cancel()
         busy = !silent
         error = ""
         val path = when (page) {
-            "详情" -> "errands?id=$id"
+            "详情" -> "errands?id=$id" + if (chatTarget.isNullOrEmpty()) "" else "&target=$chatTarget"
             "我的" -> "errands?scope=mine"
             else -> "errands?scope=hall"
         }
@@ -105,7 +127,8 @@ internal class ErrandHub(
                 val result = request(path, null)
                 ensureActive()
                 if (page == "详情") {
-                    if ("message" !in errandActions(result, nowTeam())) clearChat()
+                    if (!canChat(result)) clearChat()
+                    if (!chat) result.remove("messages")
                     detail = result
                 } else items = result.rows("items")
             } catch (e: Exception) {
@@ -119,8 +142,10 @@ internal class ErrandHub(
 
     fun sendMessage() {
         val job = detail ?: return
-        if (input.isBlank() || "message" !in errandActions(job, nowTeam())) return
-        send(JSONObject().put("op", "message").put("body", input.trim()).put("nonce", nonce)) {
+        if (input.isBlank() || !canChat(job)) return
+        val body = JSONObject().put("op", "message").put("body", input.trim()).put("nonce", nonce)
+        if (!chatTarget.isNullOrEmpty()) body.put("target", chatTarget)
+        send(body) {
             input = ""
         }
     }

@@ -12,7 +12,19 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
-private class ErrandChoice(val op: String, val label: String, val prompt: String, val target: String? = null, val expectedState: String? = null)
+internal class ErrandChoice(
+    val op: String, val label: String, val prompt: String, val target: String? = null,
+    val expectedState: String? = null, val expectedFilled: Int? = null, val expectedName: String? = null
+) {
+    fun request(input: String = "") = JSONObject().apply {
+        put("op", op)
+        target?.let { put("target", it) }
+        expectedState?.let { put("expectedState", it) }
+        expectedFilled?.let { put("expectedFilled", it) }
+        if (op == "apply") put("note", input.trim())
+        if (op == "report") put("reason", input.trim())
+    }
+}
 
 @Composable
 internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
@@ -26,8 +38,10 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
         }
     }
     val actions = errandActions(job, now)
-    val canMessage = "message" in actions
-    val recheck = canMessage || "accept" in actions || choice != null
+    val assignments = errandAssignments(job)
+    val owner = job.optBoolean("mine")
+    val filled = job.optInt("filled")
+    val recheck = assignments.isNotEmpty() || (owner && job.str("state") == "open") || choice != null
     LaunchedEffect(recheck) {
         if (recheck) {
             while (true) {
@@ -36,8 +50,9 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
             }
         }
     }
-    if (canMessage && h.chat) {
-        ErrandChat(h, job)
+    if (h.chat) {
+        val peer = assignments.firstOrNull { it.id.orEmpty() == h.chatTarget && "message" in it.actions }
+        if (peer != null) ErrandChat(h, job, peer.name)
         return
     }
     val applied = job.optJSONObject("myApplication")
@@ -63,30 +78,20 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
                 if ("withdraw" in actions && applied != null) OutlinedButton({
                     choice = ErrandChoice("withdraw", "撤回申请", "撤回后，委托人将无法选择本次申请。", applied.getString("id"))
                 }, width) { Text("撤回申请") }
-                if (canMessage) {
-                    if (job.optBoolean("mine")) {
-                        job.rows("applications").firstOrNull { it.str("state") == "accepted" }
-                            ?.str("note")?.takeIf { it.isNotBlank() }?.let { TeamSmall("接单留言 · $it") }
-                    }
-                    val size = job.rows("messages").size
-                    Button({ h.chat = true }, width) { Text(if (size > 0) "站内沟通 · $size 条消息" else "站内沟通") }
-                    if ("submit" in actions) OutlinedButton({
-                        choice = ErrandChoice("submit", "提请完成", "确认已按约定完成任务？提交后由委托人核对。")
-                    }, width) { Text("提请完成") }
-                    if ("complete" in actions) OutlinedButton({
-                        choice = ErrandChoice("complete", "确认完成", "请核对任务已完成。确认后结束站内沟通，平台不会扣款。")
-                    }, width) { Text("确认完成") }
-                    if (job.str("state") == "submitted" && !job.optBoolean("mine")) TeamSmall("已提请完成，等待委托人确认。")
-                } else if (job.str("state") in listOf("active", "submitted") && "cancel" in actions) {
-                    TeamSmall("对方的教务身份已失效，无法继续沟通或确认完成。")
-                }
-                if ("cancel" in actions) TextButton({
-                    choice = ErrandChoice("cancel", "取消委托", "取消后不能继续接单或沟通，请先处理已约定的事项。", expectedState = job.str("state"))
+                if ("stop" in actions) OutlinedButton({
+                    choice = ErrandChoice("stop", "停止招募", "已有 $filled 人接单。停止招募后不再补位，已接单人可继续完成任务。",
+                        expectedFilled = filled)
+                }, width) { Text("提前停止招募") }
+                if ("cancel" in actions && job.str("state") in listOf("open", "pending")) TextButton({
+                    choice = ErrandChoice("cancel", "取消委托", "取消后不能再接单，尚未处理的申请将结束。", expectedState = job.str("state"))
                 }) { Text("取消委托") }
                 if (!job.optBoolean("mine")) TextButton({
                     choice = ErrandChoice("report", "举报委托", "请提供具体原因供管理员核查，避免填写私人信息。")
                 }) { Text("举报委托") }
             }
+        }
+        items(assignments, key = { it.id ?: "single" }) { person ->
+            AssignmentCard(h, person, owner) { choice = it }
         }
         if ("accept" in actions && !instant) {
             item { TeamHeading(if (applicants.isEmpty()) "暂无接单申请" else "待选申请 · ${applicants.size}") }
@@ -96,7 +101,7 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
                     TeamHeading(name)
                     TeamSmall(person.str("note").ifBlank { "未填写留言" })
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button({ choice = ErrandChoice("accept", "选定接单人", "选定 $name 后，其他申请将自动结束。", person.getString("id")) }) {
+                        Button({ choice = ErrandChoice("accept", "选定接单人", "确认选择 $name 接单？名额用完时其他申请将自动结束。", person.getString("id")) }) {
                             Text("选这位同学")
                         }
                         TextButton({ choice = ErrandChoice("decline", "拒绝申请", "拒绝后，$name 将无法再次申请本次委托。", person.getString("id")) }) {
@@ -111,7 +116,12 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
         val valid = when (action.op) {
             "accept", "decline" -> action.op in actions && applicants.any { it.str("id") == action.target }
             "withdraw" -> "withdraw" in actions && applied?.str("id") == action.target
-            "cancel" -> "cancel" in actions && action.expectedState == job.str("state")
+            "stop" -> "stop" in actions && action.expectedFilled == filled
+            "cancel" -> if (action.target == null) "cancel" in actions && action.expectedState == job.str("state")
+                else assignments.any {
+                    it.id == action.target && "cancel" in it.actions && it.progress == action.expectedState && it.name == action.expectedName
+                }
+            "submit", "complete" -> assignments.any { it.id == action.target && action.op in it.actions }
             "report" -> !job.optBoolean("mine")
             else -> action.op in actions
         }
@@ -131,18 +141,39 @@ internal fun ErrandDetail(h: ErrandHub, job: JSONObject) {
             }
         }, confirmButton = {
             TextButton({
-                val request = JSONObject().put("op", action.op)
-                action.target?.let { request.put("target", it) }
-                action.expectedState?.let { request.put("expectedState", it) }
-                if (limit > 0) request.put(if (action.op == "apply") "note" else "reason", input.trim())
-                h.send(request) { choice = null }
+                h.send(action.request(input)) { choice = null }
             }, enabled = !h.sending && !h.busy && (action.op != "report" || input.isNotBlank())) { Text(action.label) }
         }, dismissButton = { TextButton({ choice = null }, enabled = !h.sending) { Text("返回") } })
     }
 }
 
 @Composable
-private fun ErrandChat(h: ErrandHub, job: JSONObject) {
+private fun AssignmentCard(h: ErrandHub, person: ErrandAssignment, owner: Boolean, confirm: (ErrandChoice) -> Unit) {
+    val name = person.name.ifBlank { "校园同学" }
+    val width = Modifier.fillMaxWidth()
+    TeamPanel {
+        TeamSmall((if (owner) "接单人 · " else "我的接单 · ") + errandStates[person.progress].orEmpty())
+        if (owner) {
+            TeamHeading(name)
+            if (person.note.isNotBlank()) TeamSmall("接单留言 · " + person.note)
+        }
+        if ("message" in person.actions) Button({ h.openChat(person.id) }, width) { Text("与 $name 沟通") }
+        else if ("cancel" in person.actions) TeamSmall("对方的教务身份已失效，无法继续沟通或确认完成。")
+        if ("submit" in person.actions) OutlinedButton({
+            confirm(ErrandChoice("submit", "提请完成", "确认已完成你的部分？提交后由委托人核对。", person.id))
+        }, width) { Text("提请完成") }
+        if ("complete" in person.actions) OutlinedButton({
+            confirm(ErrandChoice("complete", "确认完成", "确认 $name 已完成约定任务？确认后结束与这位同学的沟通。", person.id))
+        }, width) { Text("确认完成") }
+        if ("cancel" in person.actions) TextButton({
+            val who = if (owner) "$name 的接单" else "你的接单"
+            confirm(ErrandChoice("cancel", "取消接单", "确认取消$who？此操作不会取消其他人的接单。", person.id, person.progress, expectedName = person.name))
+        }) { Text("取消接单") }
+    }
+}
+
+@Composable
+private fun ErrandChat(h: ErrandHub, job: JSONObject, name: String) {
     val messages = job.rows("messages")
     val c = MaterialTheme.colorScheme
     val scroll = rememberLazyListState()
@@ -152,8 +183,9 @@ private fun ErrandChat(h: ErrandHub, job: JSONObject) {
         }
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton({ h.chat = false }) { Text("‹ 返回委托详情") }
-        TeamSmall("仅委托双方可见，最多显示最近 100 条。委托结束后关闭沟通。")
+        TextButton(h::closeChat, enabled = !h.sending) { Text("‹ 返回委托详情") }
+        TeamHeading("与 " + name.ifBlank { "校园同学" } + " 沟通")
+        TeamSmall("仅你和对方可见，最多显示最近 100 条。接单结束后关闭沟通。")
         LazyColumn(Modifier.weight(1f), state = scroll, reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (messages.isEmpty()) item { TeamSmall("还没有消息，可以先确认时间和交接地点。") }

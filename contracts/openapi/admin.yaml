@@ -347,7 +347,7 @@ paths:
     servers: *mobileServers
     post:
       summary: 两种管理员按版本下架已发布帖子并记录原因
-      description: 二次确认后提交。任务委托仅在开放接单且尚未截止时可下架，同步拒绝待处理的申请，下架原因仅供内部审计。帖子变化或已下架返回 409，连接中断只复核列表，不重放提交。
+      description: 二次确认后提交。任务委托仅在开放接单且尚未截止时可下架，同步拒绝待处理的申请，已接单的保留履约和私聊，下架原因仅供内部审计。帖子变化或已下架返回 409，连接中断只复核列表，不重放提交。
       security: [{reviewDevice: []}]
       requestBody:
         required: true
@@ -882,14 +882,15 @@ components:
     ErrandReview:
       type: object
       additionalProperties: false
-      required: [category, title, body, area, reward, budget, instant, deadline]
+      required: [category, title, body, area, capacity, reward, budget, instant, deadline]
       properties:
         category: {type: string, enum: [跑腿, 搬运, 代购, 辅导, 其他]}
         title: {type: string, minLength: 1, maxLength: 40}
         body: {type: string, minLength: 1, maxLength: 500}
         area: {type: string, minLength: 1, maxLength: 40, description: 大致区域}
-        reward: {type: integer, minimum: 0, maximum: 100000, description: 报酬，单位为分，0 表示无偿}
-        budget: {type: integer, minimum: 0, maximum: 100000, description: 代购商品款上限，单位为分，非代购为 0}
+        capacity: {type: integer, minimum: 1, maximum: 10, description: 招募人数}
+        reward: {type: integer, minimum: 0, maximum: 100000, description: 每人报酬，单位为分，0 表示无偿}
+        budget: {type: integer, minimum: 0, maximum: 100000, description: 整单代购商品款上限，单位为分，非代购为 0}
         instant: {type: boolean, description: 是否直接接单，只有跑腿和代购可选}
         deadline: {type: integer, format: int64, description: 接单截止时间的 Unix 秒数}
     ReviewKey:

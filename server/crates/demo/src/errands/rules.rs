@@ -29,6 +29,14 @@ impl Rights<'_> {
             && matches!(self.state, "active" | "submitted")
     }
 
+    pub fn can_submit(&self) -> bool {
+        self.helper && self.both_valid && self.state == "active"
+    }
+
+    pub fn can_complete(&self) -> bool {
+        self.mine && self.both_valid && self.state == "submitted"
+    }
+
     pub fn can_cancel(&self) -> bool {
         match self.state {
             "pending" | "open" => self.mine,
