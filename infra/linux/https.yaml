@@ -47,13 +47,10 @@ services:
     security_opt: ["no-new-privileges:true", "seccomp=../seccomp_profile.json"]
     shm_size: 512mb
     tmpfs: ["/tmp:mode=1777,size=256m"]
-    # Each of the 60 concurrent academic browsers uses about 20 threads.
-    pids_limit: 2048
+    pids_limit: 1024
     mem_limit: 3g
     environment:
       CAMPUS_DB: "${CAMPUS_DB:-youpu_campus}"
-      YOUPU_LIGHTPANDA: /usr/local/bin/lightpanda
-      LIGHTPANDA_DISABLE_TELEMETRY: "true"
       YOUPU_METRICS_HOST: api
       YOUPU_HTTPS_DIR: /run/origin
       YOUPU_STUDENT_TEAMS: "${YOUPU_STUDENT_TEAMS:-0}"

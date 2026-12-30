@@ -340,10 +340,13 @@ pub fn logout_profile(id: uuid::Uuid) -> Result<()> {
 pub async fn verify_existing(db: sqlx::PgPool, student: String, key: String) -> Result<()> {
     let root = Path::new(DAILY_ROOT);
     let id = mobile_id(&student, &key);
+    if !root.join(id.to_string()).join("Default").is_dir() {
+        return Err("profile_unavailable");
+    }
     crate::dispatch::exclusive(&db, async {
         let profile = Profile::for_identity(root, id);
         profile.finish_logout()?;
-        if profile.login_pending()? || !profile.has_mobile_profile() {
+        if profile.login_pending()? {
             return Err("profile_unavailable");
         }
         profile.begin_login()?;
