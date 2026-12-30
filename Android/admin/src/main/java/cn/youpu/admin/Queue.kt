@@ -5,7 +5,8 @@ import org.json.JSONObject
 
 internal val categories = linkedMapOf(
     "event" to "校园活动", "story" to "经验分享", "help" to "求助",
-    "team" to "组队招募", "friendship" to "交友资料", "profile" to "头像昵称"
+    "team" to "组队招募", "friendship" to "交友资料", "profile" to "头像昵称",
+    "errand" to "任务委托"
 )
 
 internal data class Item(val kind: String, val id: String, val version: String, val created: Long) {

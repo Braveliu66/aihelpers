@@ -3,7 +3,7 @@ package cn.youpu.admin
 import org.json.JSONObject
 import java.net.URLEncoder
 
-internal val postKinds = categories.filterKeys { it in setOf("event", "story", "help", "team") } +
+internal val postKinds = categories.filterKeys { it in setOf("event", "story", "help", "team", "errand") } +
     mapOf("share" to "好物分享", "market" to "闲置集市")
 
 internal fun validPostQuery(query: String) = query.codePointCount(0, query.length) <= 80 && query.none { it.isISOControl() }

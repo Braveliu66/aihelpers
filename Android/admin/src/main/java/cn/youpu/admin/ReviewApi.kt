@@ -17,6 +17,7 @@ private suspend fun connection(route: ApiRoute, path: String, token: String, bod
     route.connect("moderation/$path") {
         connectTimeout = 10_000
         readTimeout = if (path == "stream") 45_000 else 20_000
+        setRequestProperty("X-Youpu-Review-Kinds", "errand")
         if (path == "stream") setRequestProperty("Accept", "text/event-stream")
         if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
         if (bodySize != null) {

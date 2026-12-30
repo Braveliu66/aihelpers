@@ -9,6 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,6 +77,7 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
     var conversation by remember { mutableStateOf<JSONObject?>(null) }
     var messages by remember { mutableStateOf(listOf<MarketMessage>()) }
     var text by remember { mutableStateOf("") }
+    var fromOpener by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<String?>(null) }
     var edit by remember { mutableStateOf<JSONObject?>(null) }
     var close by remember { mutableStateOf(false) }
@@ -81,9 +85,15 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
         vm.inThread = thread
         onDispose { vm.inThread = null }
     }
-    LaunchedEffect(thread,updates,revision) {
+    val started = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(thread,updates,revision,started) {
+        if (!started) { conversation = null; return@LaunchedEffect }
         try {
             val item = vm.repo.request("conversations").rows("items").find { it.field("id") == thread }
+            if (fromOpener && (item == null || text !in friendOpeners(item))) {
+                text = ""
+                fromOpener = false
+            }
             if (item == null) {
                 messages = emptyList(); conversation = null; vm.error = "会话已结束。"; return@LaunchedEffect
             }
@@ -97,9 +107,9 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
+            conversation = null
             if (e is ApiError && e.status in setOf(401,403,404)) {
                 messages = emptyList()
-                conversation = null
                 if (e.status == 401) vm.revokeAccess()
             }
             vm.error = friendError(e)
@@ -134,11 +144,19 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
             vm.execute {
                 try {
                     vm.repo.send(thread,outgoing)
-                    if (text.trim() == outgoing) text = ""
+                    if (text.trim() == outgoing) { text = ""; fromOpener = false }
                 } finally { revision++ }
             }
         }
-        if (draft == null) ChatInput(text, { text = it.take(1000) }, "发消息", !vm.busy, true, ::send)
+        if (draft == null) {
+            if (text.isEmpty() && messages.isEmpty() && c.optInt("unread") == 0) {
+                FriendHint("不知道怎么开口？点选后可以编辑，由你决定是否发送。")
+                friendOpeners(c).forEach { suggestion ->
+                    FriendLink(suggestion) { text = suggestion; fromOpener = true }
+                }
+            }
+            ChatInput(text, { text = it.take(1000); fromOpener = false }, "发消息", !vm.busy, true, ::send)
+        }
         else {
             Text("上次发送结果未确认 · $draft", maxLines = 2)
             Row {
@@ -162,7 +180,6 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
                     FriendHint(c.field("weeklyQuestion"))
                     Text(c.field("weeklyAnswer"))
                 }
-                c.strings("reasons").firstOrNull()?.let { FriendHint("从这里聊起 · $it") }
                 if (activities.isNotEmpty()) OutlinedButton({ edit = JSONObject() }, Modifier.fillMaxWidth().mintPress()) {
                     Glyph(R.drawable.mint_calendar_days, size = 18)
                     Spacer(Modifier.width(8.dp))

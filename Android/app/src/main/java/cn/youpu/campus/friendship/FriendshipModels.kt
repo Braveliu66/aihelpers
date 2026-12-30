@@ -53,3 +53,32 @@ internal fun enoughFriendAnswers(items:List<JSONObject>,answers:JSONObject):Bool
     val answered=items.filter{!answers.isNull(it.getString("id"))}
     return answered.size>=4 && answered.map{it.getString("dimension")}.distinct().size>=2
 }
+
+internal fun firstFriendGap(items: List<JSONObject>, answers: JSONObject) =
+    items.indexOfFirst { answers.isNull(it.getString("id")) }.let { if (it < 0) items.size else it }
+
+internal fun friendExtraQuestions(items: List<JSONObject>, answers: JSONObject, core: Int): List<Int> {
+    if (firstFriendGap(items,answers) < core) return emptyList()
+    return items.indices.filter { items[it].optBoolean("weekly",true) && answers.isNull(items[it].getString("id")) }.take(2)
+}
+
+internal fun friendGroupEnd(items: List<JSONObject>, index: Int) =
+    index == 3 || index == 7 || index == items.lastIndex ||
+        items[index].field("group") != items[index + 1].field("group")
+
+internal fun friendPriorities(answers: JSONObject, marked: List<String>) =
+    marked.distinct().filterNot { answers.isNull(it) }.take(2)
+
+internal fun friendOpeners(chat: JSONObject): List<String> = buildList {
+    val activity = chat.rows("commonActivities").firstOrNull()?.field("name").orEmpty()
+    if (activity.isNotBlank()) add("你平时喜欢在哪里参加「$activity」活动？")
+    val peer = chat.obj("peer")
+    if (peer.optBoolean("showInterests", true)) {
+        peer.strings("interests").firstOrNull { it.isNotBlank() && it != activity }?.let {
+            add("你是怎么喜欢上「$it」的？")
+        }
+    }
+    val answer = chat.field("weeklyAnswer").trim()
+    if (answer.isNotEmpty()) add("看到你本周写的「${answer.take(30)}${if (answer.length > 30) "…" else ""}」，愿意多聊聊吗？")
+    addAll(listOf("最近食堂有什么好吃的推荐吗？", "学校里你最喜欢哪个角落？", "如果明天放假，你想怎么过？"))
+}.take(3)

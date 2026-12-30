@@ -2,7 +2,8 @@ use super::{Person, activities::Activity, strings, text};
 use serde_json::{Value, json};
 
 pub(super) struct Rules<'a> {
-    pub questions: Vec<(&'a str, usize)>,
+    pub questions: Vec<(&'a str, usize, &'a str)>,
+    pub v2: bool,
     friend: [u32; 5],
     partner: [u32; 5],
     normal: f64,
@@ -31,12 +32,13 @@ impl<'a> Rules<'a> {
                     "pace" => 4,
                     _ => return None,
                 };
-                Some((text(&row["id"]), dim))
+                Some((text(&row["id"]), dim, text(&row["scoring"])))
             })
             .collect();
         let normal = read(&config["threshold"], 70).max(70);
         Self {
             questions,
+            v2: config.get("questionVersion").is_some(),
             friend: weights("friendWeights", [35, 30, 15, 10, 10]),
             partner: weights("partnerWeights", [30, 25, 15, 15, 15]),
             normal: normal as f64,
@@ -95,29 +97,93 @@ fn weighted(dim: &[Dimension; 5], weights: &[u32; 5]) -> Option<Score> {
     })
 }
 
-fn friendship(a: &Person, b: &Person, rules: &Rules) -> ([Dimension; 5], u32, u32) {
+struct Comparison {
+    dims: [Dimension; 5],
+    count: u32,
+    coverage: u32,
+    priority: [Dimension; 2],
+    similar: u8,
+}
+impl Comparison {
+    fn personal(&self, base: f64) -> f64 {
+        let [a, b] = self.priority.map(|p| {
+            if p.count == 0 {
+                base
+            } else {
+                0.8 * base + 0.2 * p.sum / f64::from(p.count)
+            }
+        });
+        if a == b {
+            a
+        } else {
+            (2.0 * a.min(b) + a.max(b)) / 3.0
+        }
+    }
+}
+fn friendship(a: &Person, b: &Person, rules: &Rules) -> Comparison {
     let mut count = 0;
     let mut dimensions = 0u32;
     let mut d = [Dimension::default(); 5];
-    for (&(id, dim), (&x, &y)) in rules.questions.iter().zip(a.answers.iter().zip(&b.answers)) {
+    let mut priority = [Dimension::default(); 2];
+    for (&(id, dim, kind), (&x, &y)) in rules.questions.iter().zip(a.answers.iter().zip(&b.answers))
+    {
         if let (Some(x), Some(y)) = (x, y) {
-            // 分享与倾听互补，其他题依照选项距离计分。
-            let value = if id == "q2" {
-                if x != y || x == 2 { 100 } else { 60 }
-            } else {
-                100 - 50 * x.abs_diff(y) as u32
+            let ((x, star_a), (y, star_b)) = (x, y);
+            let value = match kind {
+                "complement" => {
+                    if x != y || x == 2 {
+                        100
+                    } else {
+                        60
+                    }
+                }
+                "category" => {
+                    if x == y {
+                        100
+                    } else {
+                        50
+                    }
+                }
+                "" if id == "q2" => {
+                    if x != y || x == 2 {
+                        100
+                    } else {
+                        60
+                    }
+                }
+                _ => 100 - 50 * x.abs_diff(y) as u32,
             };
+            if star_a {
+                priority[0].add(value, ANSWERS);
+            }
+            if star_b {
+                priority[1].add(value, ANSWERS);
+            }
             d[dim].add(value, ANSWERS);
             count += 1;
             dimensions |= 1 << dim;
         }
     }
+    // 只用共同作答的维度给出解释。授权画像不得被用来倒推私人答案。
+    let similar = d.iter().enumerate().fold(0u8, |mask, (i, d)| {
+        if d.count >= 2 && d.sum >= 80.0 * f64::from(d.count) {
+            mask | (1 << i)
+        } else {
+            mask
+        }
+    });
     d[0].tags(&a.values, &b.values, PORTRAIT);
     d[1].tags(&a.communication, &b.communication, PORTRAIT);
     d[2].tags(&a.preference, &b.preference, PORTRAIT);
     d[3].tags(&a.interests, &b.interests, INTERESTS);
     d[3].tags(&a.ai_interests, &b.ai_interests, PORTRAIT);
-    (d, count, dimensions.count_ones())
+    Comparison {
+        dims: d,
+        count,
+        coverage: dimensions.count_ones(),
+        priority,
+        similar,
+    }
 }
 
 fn activity_score(
@@ -158,6 +224,8 @@ pub(super) struct Assessment {
     friend: Option<Score>,
     partner: Option<Score>,
     partner_dims: [Dimension; 5],
+    common_count: u32,
+    similar: u8,
 }
 
 impl Assessment {
@@ -181,7 +249,7 @@ impl Assessment {
         if let Some(score) = self.friend {
             scores["friendship"] = json!(score.value.floor() as u32);
             sources |= score.sources;
-            if score.sources & ANSWERS != 0 {
+            if !rules.v2 && score.sources & ANSWERS != 0 {
                 reasons.push("你们在本轮问答中有相近或互补的相处偏好");
             }
             if score.sources & INTERESTS != 0
@@ -200,7 +268,7 @@ impl Assessment {
             } else {
                 "partner"
             };
-            reasons.push("你们想一起做的事和可用时间有交集");
+            reasons.insert(0, "你们想一起做的事和可用时间有交集");
             for (x, y) in common(a, b) {
                 if let Some(v) = activity_score(x, y, self.partner_dims, &rules.partner)
                     && v.value
@@ -214,6 +282,19 @@ impl Assessment {
                 }
             }
         }
+        if rules.v2 && self.friend.is_some() {
+            for (bit, label) in [
+                (0, "你们在意的事情很相近"),
+                (1, "你们的沟通方式合拍"),
+                (2, "你们对朋友相处方式的期待很接近"),
+                (4, "你们的生活节奏相近"),
+            ] {
+                if self.similar & (1 << bit) != 0 {
+                    reasons.push(label);
+                }
+            }
+        }
+        reasons.truncate(2);
         if reasons.is_empty() {
             reasons.push("你们确认的交友偏好达到了本轮匹配条件");
         }
@@ -222,9 +303,52 @@ impl Assessment {
             .into_iter()
             .map(|(_, item)| item)
             .collect::<Vec<_>>();
-        json!({"resultMode":mode,"relaxed":self.relaxed,"scores":scores,"commonActivities":activities,"reasons":reasons,
+        json!({"resultMode":mode,"commonCount":self.common_count,"relaxed":self.relaxed,"scores":scores,"commonActivities":activities,"reasons":reasons,
             "sourceA":source_labels(a,sources),"sourceB":source_labels(b,sources)})
     }
+}
+
+// 仅用双方授权公开的兴趣、达标活动、共同作答的高分维度去重。
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
+pub(super) enum Highlight<'a> {
+    Interest(&'a str),
+    Activity(&'a str),
+    Dimension(u8),
+}
+pub(super) fn highlights<'a>(
+    a: &'a Person<'a>,
+    b: &'a Person<'a>,
+    rules: &Rules,
+) -> Vec<Highlight<'a>> {
+    let mut out = Vec::new();
+    let both = a.mode == "combined" && b.mode == "combined";
+    if let Some(score) = assess(a, b, rules, both) {
+        if score.friend.is_some() {
+            if a.show_interests && b.show_interests {
+                out.extend(
+                    a.interests
+                        .iter()
+                        .filter(|s| b.interests.contains(s))
+                        .map(|s| Highlight::Interest(s)),
+                );
+            }
+            for bit in 0..5 {
+                if score.similar & (1 << bit) != 0 {
+                    out.push(Highlight::Dimension(bit));
+                }
+            }
+        }
+        if score.partner.is_some() {
+            for (x, y) in common(a, b) {
+                if activity_score(x, y, score.partner_dims, &rules.partner)
+                    .is_some_and(|v| v.value >= rules.normal)
+                {
+                    out.push(Highlight::Activity(x.id));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn source_labels(user: &Person, mask: u8) -> Vec<&'static str> {
@@ -260,12 +384,19 @@ pub(super) fn assess(a: &Person, b: &Person, rules: &Rules, combined: bool) -> O
     } else {
         rules.normal
     };
-    let (friend_dims, count, dimensions) = friendship(a, b, rules);
+    let comparison = friendship(a, b, rules);
+    let Comparison {
+        dims: friend_dims,
+        count,
+        coverage: dimensions,
+        ..
+    } = comparison;
     let friend = if combined || a.mode == "friendship" || b.mode == "friendship" {
         if count < 4 || dimensions < 2 {
             return None;
         }
         let mut score = weighted(&friend_dims, &rules.friend)?;
+        score.value = comparison.personal(score.value);
         if score.value > 50.0 {
             score.value = 50.0 + (score.value - 50.0) * count.min(8) as f64 / 8.0;
         }
@@ -303,5 +434,7 @@ pub(super) fn assess(a: &Person, b: &Person, rules: &Rules, combined: bool) -> O
         friend,
         partner,
         partner_dims,
+        common_count: if friend.is_some() { count } else { 0 },
+        similar: comparison.similar,
     })
 }

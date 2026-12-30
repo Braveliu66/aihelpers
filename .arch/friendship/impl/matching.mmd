@@ -1,7 +1,8 @@
 ---
 title: 交友轮次 · 并发与互选
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/social.rs
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/profile.rs server/crates/admin/src/friendship.rs server/migrations/051_friendship_v2.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendEditor.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendChat.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendResult.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipModels.kt server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/social.rs
+%% @test server/crates/demo/src/friendship/load.rs | weekly | 合成账号复核双向名额、分数门槛与揭晓通知
 %% @test server/crates/demo/src/friendship/tests.rs | registration_to_mutual_once | 互选不能重复建立关系
 flowchart TD
     A["锁定截止轮次"] --> B["排除不符偏好、拉黑、已有关系与近期推荐"]

@@ -2,14 +2,14 @@ package cn.youpu.campus
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -20,8 +20,9 @@ import java.time.LocalDate
 internal fun List<String>.toggleItem(item:String) = if (item in this) this - item else this + item
 
 @Composable
-internal fun FriendEditor(vm: FriendshipViewModel, page: String, status: JSONObject, done: () -> Unit) {
-    val path = when (page) { "搭子需求" -> "activities"; "性格与价值观" -> "answers"; else -> "profile" }
+internal fun FriendEditor(vm: FriendshipViewModel, page: String, status: JSONObject,
+                          progress: FriendProgress, register: () -> Unit, done: () -> Unit) {
+    val path = when (page) { "搭子需求" -> "activities"; "我的同频问卷" -> "answers"; else -> "profile" }
     var questions by remember { mutableStateOf(JSONObject()) }
     var data by remember { mutableStateOf<JSONObject?>(null) }
     var preview by remember { mutableStateOf<JSONObject?>(null) }
@@ -32,7 +33,10 @@ internal fun FriendEditor(vm: FriendshipViewModel, page: String, status: JSONObj
                 val meta=async {vm.repo.request("questions")}
                 val value=async {vm.repo.request(path)}
                 questions=meta.await()
-                data = value.await().also { if (path == "profile") vm.repo.cache(path,it) }
+                data = value.await().also {
+                    if (path == "profile") vm.repo.cache(path,it)
+                    if (path == "answers" && it.getInt("version") != questions.getInt("version")) throw ApiError(409)
+                }
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -56,7 +60,7 @@ internal fun FriendEditor(vm: FriendshipViewModel, page: String, status: JSONObj
     when (path) {
         "profile" -> ProfileEditor(vm,initial,questions,status,save)
         "activities" -> ActivityEditor(vm,initial,questions,save)
-        else -> QuestionEditor(vm,initial,questions,save)
+        else -> QuestionEditor(vm,initial,questions,progress,register,done)
     }
 }
 
@@ -105,30 +109,135 @@ private fun ProfileEditor(vm: FriendshipViewModel, initial: JSONObject, question
         enabled = !vm.busy) { Text("保存交友卡") }
 }
 
+internal class FriendProgress {
+    var pending by mutableStateOf<JSONObject?>(null)
+    var saved = false
+        private set
+
+    fun save(vm: FriendshipViewModel, next: () -> Unit = {}) {
+        if (vm.busy) return
+        val snapshot = pending ?: return next()
+        vm.execute {
+            vm.repo.request("answers","PUT",snapshot)
+            pending = null
+            saved = true
+            next()
+            vm.refresh()
+        }
+    }
+}
+
 @Composable
 private fun QuestionEditor(vm: FriendshipViewModel, initial: JSONObject, questions: JSONObject,
-                           save: (JSONObject)->Unit) {
+                           progress: FriendProgress, register: () -> Unit, done: () -> Unit) {
+    val items = remember { questions.rows("items") }
+    if (items.isEmpty()) { FriendHint("暂时没有题目，请稍后刷新。"); return }
+    val core = items.count { it.optBoolean("core") }.takeIf { it > 0 } ?: minOf(items.size,8)
+    val supportsImportant = initial.optJSONArray("important") != null
     var answers by remember { mutableStateOf(initial.obj("answers")) }
-    val questionsList = questions.rows("items")
-    FriendPanel(accent = true) {
-        FriendTitle("已答 ${answers.length()} / ${questionsList.size} 题", R.drawable.mint_list_checks)
-        if (questionsList.isNotEmpty()) LinearProgressIndicator(
-            progress = { (answers.length().toFloat() / questionsList.size).coerceAtMost(1f) }, modifier = Modifier.fillMaxWidth())
-        FriendHint("交朋友需共同回答至少 4 题，覆盖至少 2 个维度。答满 8 道共同题目可充分体现契合度。答案不会展示。")
+    var marked by remember { mutableStateOf(friendPriorities(answers,initial.strings("important"))) }
+    var extras by remember { mutableStateOf(if (supportsImportant) friendExtraQuestions(items,answers,core) else emptyList()) }
+    var index by remember { mutableIntStateOf(extras.firstOrNull() ?: firstFriendGap(items,answers)) }
+    var milestone by remember { mutableStateOf(false) }
+    val count = items.take(core).count { !answers.isNull(it.getString("id")) }
+    val total = if (index < core || milestone) core else items.size
+    val answered = if (total == core) count else items.count { !answers.isNull(it.getString("id")) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _,event -> if (event == Lifecycle.Event.ON_STOP) progress.save(vm) }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
-    questionsList.forEachIndexed { index, item ->
-        if (index == 12) FriendTitle("本周补充")
-        val id = item.getString("id")
-        val answer = answers.optInt(id,-1).toString()
+    fun changed() {
+        progress.pending = friendJson("version" to questions.getInt("version"),"answers" to answers).apply {
+            if (supportsImportant) put("important",JSONArray(friendPriorities(answers,marked)))
+        }
+    }
+    FriendPanel(accent = true) {
+        FriendTitle(if (supportsImportant) "已答 $answered / $total" else "已答 ${answers.length()} 题", R.drawable.mint_list_checks)
+        if (supportsImportant) LinearProgressIndicator(progress = { answered.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+        FriendHint("交朋友、综合需至少答 4 题，覆盖 2 个维度。只找搭子可以跳过问卷。" +
+            if (supportsImportant) "答案和标记仅自己可见。" else "答案仅自己可见。")
+        FriendHint(when {
+            vm.busy -> "正在保存…"
+            progress.pending == null -> "进度已同步"
+            else -> "每组结束或退出时自动保存"
+        })
+        if (vm.error != null && progress.pending != null) {
+            TextButton({ progress.save(vm) }) { Text("重试保存") }
+            TextButton({ progress.pending = null; done() }) { Text("放弃未保存的修改并返回") }
+        }
+    }
+    if (milestone || index >= items.size) {
         FriendPanel {
-            Text("${index+1} · ${item.field("text")}",fontWeight = FontWeight.Bold)
-            FriendChips(item.strings("options").mapIndexed { i,text -> i.toString() to text }.toMap(),listOf(answer)) {
-                answers = answers.cloneJson().apply { if (answer == it) remove(id) else put(id,it.toInt()) }
+            val gap = firstFriendGap(items,answers)
+            FriendTitle(when {
+                gap == items.size -> "全部答完了"
+                milestone -> "基础问答已完成"
+                extras.isNotEmpty() -> "本周补充到这里就好"
+                else -> "已走完问卷，还可以补答"
+            })
+            if (enoughFriendAnswers(items,answers)) Button({ progress.save(vm,register) },
+                Modifier.fillMaxWidth(), enabled = !vm.busy) { Text("去报名") }
+            if (gap < items.size) OutlinedButton({ milestone = false; extras = emptyList(); index = gap },
+                Modifier.fillMaxWidth(), enabled = !vm.busy) { Text(if (milestone) "再完善一点" else "继续补答") }
+            TextButton({ milestone = false; extras = emptyList(); index = 0 }, enabled = !vm.busy) { Text("从头查看和修改") }
+            TextButton(done, enabled = !vm.busy) { Text("保存并返回") }
+        }
+        return
+    }
+    val item = items[index]
+    val id = item.getString("id")
+    fun advance() {
+        val checkpoint = friendGroupEnd(items,index)
+        milestone = index < core && count < core && items.take(core).all { !answers.isNull(it.getString("id")) }
+        val extra = extras.indexOf(index)
+        index = if (extra < 0) index + 1 else extras.getOrNull(extra + 1) ?: items.size
+        if (checkpoint || milestone || index == items.size) progress.save(vm)
+    }
+    key(id) {
+        FriendPanel {
+            val group = if (index < core) "认识一下 · 第 ${index / 4 + 1} 组" else item.field("group","自愿补充")
+            FriendHint(if (index in extras) "本周补充 · ${extras.indexOf(index)+1} / ${extras.size}" else "$group · 第 ${index + 1} 题")
+            FriendTitle(item.field("text"))
+            if (supportsImportant) {
+                TextButton({
+                    marked = marked.toggleItem(id)
+                    if (!answers.isNull(id)) changed()
+                }, enabled = !vm.busy && (id in marked || marked.size < 2)) {
+                    Text((if (id in marked) "★" else "☆") + " 这对我很重要 · ${marked.size}/2")
+                }
+            }
+            item.strings("options").forEachIndexed { i,label ->
+                val active = answers.optInt(id,-1) == i
+                OutlinedButton({
+                    answers = answers.cloneJson().put(id,i)
+                    changed()
+                    advance()
+                }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !vm.busy) {
+                    Text((if (active) "✓ " else "") + label, fontWeight = FontWeight.Medium)
+                }
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton({
+                    if (answers.isNull(id)) marked = marked - id
+                    index--
+                },enabled = !vm.busy && index > 0) { Text("上一题") }
+                if (!answers.isNull(id)) TextButton({
+                    answers = answers.cloneJson().apply { remove(id) }
+                    marked = marked - id
+                    changed()
+                },enabled = !vm.busy) { Text("清除回答") }
+                TextButton({
+                    if (answers.isNull(id)) marked = marked - id
+                    advance()
+                },enabled = !vm.busy) { Text(if (answers.isNull(id)) "跳过" else "下一题") }
             }
         }
     }
-    Button({ save(friendJson("version" to questions.getInt("version"),"answers" to answers)) },
-        Modifier.fillMaxWidth().heightIn(min = 50.dp).mintPress(),enabled = !vm.busy) { Text("保存 · 已答 ${answers.length()} 题") }
+    if (enoughFriendAnswers(items,answers)) Button({ progress.save(vm,register) },
+        Modifier.fillMaxWidth(),enabled = !vm.busy) { Text("去报名") }
+    TextButton(done,enabled = !vm.busy) { Text("保存并返回") }
 }
 
 @Composable

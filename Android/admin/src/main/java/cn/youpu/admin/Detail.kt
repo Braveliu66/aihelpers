@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -49,8 +50,27 @@ private fun fields(value: Any?): String = when(value) {
     else -> value.toString()
 }
 
+internal fun errandDetails(data: JSONObject): String = buildString {
+    fun yuan(key: String) = BigDecimal.valueOf(data.getLong(key), 2).toPlainString() + " 元"
+    val mode = if (data.getBoolean("instant")) "先到先接" else "发布者选人"
+    val capacity = data.optInt("capacity", 1)
+    appendLine("${data.getString("category")} · $mode · 招募 $capacity 人")
+    appendLine("标题　${data.getString("title")}")
+    appendLine("区域　${data.getString("area")}")
+    appendLine("接单截止　${dateTime.format(Instant.ofEpochSecond(data.getLong("deadline")))}")
+    val reward = data.getLong("reward")
+    if (reward == 0L) appendLine("无偿") else {
+        appendLine("每人报酬　${yuan("reward")}")
+        if (capacity > 1) appendLine("招满报酬总额　${BigDecimal.valueOf(reward * capacity, 2).toPlainString()} 元")
+    }
+    if (data.getString("category") == "代购") appendLine("整单商品款上限　${yuan("budget")}")
+    append("说明　${data.getString("body")}")
+}
+
 @Composable
-internal fun Detail(content: JSONObject, busy: Boolean, decide:(String,String)->Unit) {
+internal fun Detail(kind: String, content: JSONObject, busy: Boolean, decide:(String,String)->Unit) {
+    val errand = kind == "errand"
+    val returnLabel = if (errand) "退回委托" else "退回修改"
     var reason by remember { mutableStateOf("") }
     var action by remember { mutableStateOf("") }
     val photos=content.optJSONArray("photos")
@@ -59,7 +79,13 @@ internal fun Detail(content: JSONObject, busy: Boolean, decide:(String,String)->
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=24.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text("投稿内容",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-        Text(remember(content) { fields(content.opt("data")) })
+        Text(remember(content) {
+            if (errand) errandDetails(content.getJSONObject("data")) else fields(content.opt("data"))
+        })
+        if (errand) {
+            Text("辅导可讲解答疑。请退回代课、代考、代写、代签到、违法违禁或危险物品、预付押金、刷单等委托。" +
+                "公开内容不得包含联系方式、详细地址或取件码。", style=MaterialTheme.typography.bodySmall)
+        }
         repeat(count) { index ->
             var unreadable by remember(content,index) { mutableStateOf(false) }
             val image by produceState<ImageBitmap?>(null,content,index) {
@@ -82,14 +108,17 @@ internal fun Detail(content: JSONObject, busy: Boolean, decide:(String,String)->
         HorizontalDivider()
         OutlinedTextField(reason,{ if (it.length<=150) reason=it },Modifier.fillMaxWidth(),
             enabled=!busy,label={ Text("处理原因（退回必填）") },minLines=2,
-            supportingText={Text("请勿填写隐私信息    "+reason.length+"/150")})
+            supportingText={
+                val hint = if (errand) "委托人可见退回原因，请勿填写隐私信息" else "请勿填写隐私信息"
+                Text("$hint    ${reason.length}/150")
+            })
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            OutlinedButton({action="return"},Modifier.weight(1f),enabled=!busy && reason.isNotBlank()) { Text("退回修改") }
+            OutlinedButton({action="return"},Modifier.weight(1f),enabled=!busy && reason.isNotBlank()) { Text(returnLabel) }
             Button({action="approve"},Modifier.weight(1f),enabled=!busy && checked==count) { Text("通过审核") }
         }
     }
     if (action.isNotEmpty()) {
-        val label = if (action=="approve") "确认通过审核" else "确认退回修改"
+        val label = if (action=="approve") "确认通过审核" else "确认$returnLabel"
         AlertDialog(onDismissRequest={action=""},title={Text(label)},
             text={Text(reason.trim().ifEmpty { "已核对本版投稿及所有图片。" })},
             confirmButton={ TextButton({

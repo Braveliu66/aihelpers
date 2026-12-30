@@ -20,6 +20,7 @@ export class TeamLive {
     if (topic === 'ready') this.connected = true
     if (topic === 'ready' || topic === 'teams') this.dirty = true
     if (topic === 'ready' || topic === 'tasks') this.topics.add('tasks')
+    if (topic === 'ready' || topic === 'friendship') this.topics.add('friendship')
     if (topic === 'academic') this.topics.add('academic')
     if (['ready','teams','academic','notices','message-states','experience','market','market_message',
       'friendship','campus','daily'].includes(topic)) this.topics.add('inbox')

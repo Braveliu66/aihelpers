@@ -6,6 +6,7 @@ mod tasks;
 mod browse;
 mod campus;
 mod daily;
+mod errands;
 mod events;
 mod experience;
 mod feedback;
@@ -238,13 +239,32 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *tx)
             .await?;
     }
-    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('management.report_queue') IS NOT NULL")
-        .fetch_one(&mut *tx)
-        .await?
-    {
-        sqlx::raw_sql(include_str!("../../../migrations/047_mobile_reports.sql"))
-            .execute(&mut *tx)
-            .await?;
+    // 手机审核队列基于原举报视图，先建立来源表，再扩展支持的类别。
+    for (relation, script) in [
+        (
+            "management.report_queue",
+            include_str!("../../../migrations/047_mobile_reports.sql"),
+        ),
+        (
+            "errands.job",
+            include_str!("../../../migrations/049_errands.sql"),
+        ),
+        (
+            "management.mobile_review_queue",
+            include_str!("../../../migrations/050_errand_review.sql"),
+        ),
+        (
+            "errands.accepted_by_job",
+            include_str!("../../../migrations/052_errand_capacity.sql"),
+        ),
+    ] {
+        if sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NULL")
+            .bind(relation)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            sqlx::raw_sql(script).execute(&mut *tx).await?;
+        }
     }
     if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('market.market_recalls') IS NOT NULL")
         .fetch_one(&mut *tx)
@@ -326,6 +346,7 @@ fn shared_api(
         .merge(appearance::routes())
         .merge(tasks::routes())
         .merge(events::routes())
+        .merge(errands::routes())
         .merge(notices::routes())
         .merge(shares::routes())
         .merge(experience::routes());

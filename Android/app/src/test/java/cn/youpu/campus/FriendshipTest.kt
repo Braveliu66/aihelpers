@@ -4,6 +4,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FriendshipTest {
+    @Test fun questionnaireResumesAtGapsAndSavesOnlyTwoAnsweredPriorities() {
+        val items=(1..10).map { friendJson("id" to "q$it", "dimension" to "d${it%2}",
+            "core" to (it<=8), "group" to if(it<=8) "认识一下" else "校园日常") }
+        val answers=friendJson("q1" to 0, "q3" to 2)
+        assertEquals(1,firstFriendGap(items,answers))
+        assertTrue(friendGroupEnd(items,3))
+        assertTrue(friendGroupEnd(items,7))
+        assertFalse(friendGroupEnd(items,8))
+        val marked=listOf("q2","q3","q1","q3")
+        assertEquals(listOf("q3","q1"),friendPriorities(answers,marked))
+        answers.put("q2",1)
+        assertEquals(listOf("q2","q3"),friendPriorities(answers,marked))
+        assertTrue(friendExtraQuestions(items,answers,8).isEmpty())
+        (4..8).forEach { answers.put("q$it",0) }
+        assertEquals(listOf(8,9),friendExtraQuestions(items,answers,8))
+        answers.put("q9",0)
+        assertEquals(listOf(9),friendExtraQuestions(items,answers,8))
+        items[9].put("weekly",false)
+        assertTrue(friendExtraQuestions(items,answers,8).isEmpty())
+        assertEquals(9,firstFriendGap(items,answers))
+        answers.put("q10",0)
+        assertTrue(friendExtraQuestions(items,answers,8).isEmpty())
+        assertEquals(10,firstFriendGap(items,answers))
+    }
+
+    @Test fun openingSuggestionsUseOnlyCurrentlyPublicConversationFields() {
+        val conversation=friendJson("commonActivities" to org.json.JSONArray().put(friendJson("name" to "跑步")),
+            "peer" to friendJson("interests" to org.json.JSONArray().put("摄影")),
+            "weeklyAnswer" to "散步", "messages" to "私人对话")
+        val tips=friendOpeners(conversation)
+        assertEquals(3,tips.distinct().size)
+        assertTrue(tips[0].contains("跑步"))
+        assertTrue(tips[1].contains("摄影"))
+        assertTrue(tips[2].contains("散步"))
+        conversation.remove("peer")
+        conversation.remove("weeklyAnswer")
+        val fresh=friendOpeners(conversation)
+        assertEquals(3,fresh.distinct().size)
+        assertFalse(fresh.any { it.contains("摄影") || it.contains("散步") || it.contains("私人对话") })
+    }
+
     @Test fun cachedFriendPreviewCannotSurviveAnAccessChange() {
         assertFalse(canPreviewFriend(null,3,3))
         assertTrue(canPreviewFriend(friendJson("eligible" to true),3,3))

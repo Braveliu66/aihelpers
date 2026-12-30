@@ -146,7 +146,15 @@ fn patch_config(mut c: Value, patch: &Value) -> Result<Value> {
                 }
                 let rows = c[list].as_array_mut().ok_or(CONFLICT)?;
                 if let Some(row) = rows.iter_mut().find(|r| r["id"] == v["id"]) {
-                    *row = v.clone();
+                    // 已答题的选项索引和计分方式不能静默改义。
+                    if question && row.get("scoring").is_some() {
+                        if row["options"] != v["options"] || row["dimension"] != v["dimension"] {
+                            return Err(INVALID);
+                        }
+                        row["text"] = v["text"].clone();
+                    } else {
+                        *row = v.clone();
+                    }
                 } else if rows.len() < 200 {
                     rows.push(v.clone());
                 } else {
@@ -173,6 +181,9 @@ fn patch_config(mut c: Value, patch: &Value) -> Result<Value> {
                     (2..=6).contains(&a.len()) && a.iter().all(|s| string(s, 100))
                 }) => {}
             _ => return Err(INVALID),
+        }
+        if matches!(key.as_str(), "weeklyQuestion" | "weeklyOptions") && c[key] != *v {
+            c.as_object_mut().ok_or(INVALID)?.remove("weeklyTopics");
         }
         c[key] = v.clone();
     }

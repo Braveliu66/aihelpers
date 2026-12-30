@@ -78,6 +78,43 @@ use serde_json::json;
 // 2027-01-01 20:00，星期五，东八区。
 const REVEAL: i64 = 1798804800000;
 
+#[test]
+fn priority_preserves_both_sides_and_does_not_leak() {
+    let mut c = config();
+    c["questionVersion"] = json!(2);
+    c["friendWeights"] = json!([0, 80, 20, 0, 0]);
+    let mut a = person(1, "friendship");
+    let mut b = person(2, "friendship");
+    b.data["answers"]["q3"] = json!(2);
+    a.data["important"] = json!(["q3"]);
+    let mut people = [a, b];
+    assert!(allocate(&people, &HashSet::new(), &c, REVEAL).is_empty());
+    for p in &mut people {
+        p.data["allowLowerScore"] = json!(true);
+    }
+    let pairs = allocate(&people, &HashSet::new(), &c, REVEAL);
+    assert_eq!(pairs[0].2["scores"]["friendship"], 69);
+    assert_eq!(pairs[0].2["commonCount"], 8);
+    assert!(!pairs[0].2.to_string().contains("important"));
+    people[1].data["important"] = json!(["q3"]);
+    assert_eq!(
+        allocate(&people, &HashSet::new(), &c, REVEAL)[0].2["scores"]["friendship"],
+        64
+    );
+    people[0].data["important"] = json!([]);
+    people[1].data["important"] = json!([]);
+    c["items"][2]["scoring"] = json!("category");
+    assert_eq!(
+        allocate(&people, &HashSet::new(), &c, REVEAL)[0].2["scores"]["friendship"],
+        90
+    );
+    c["items"][2]["scoring"] = json!("complement");
+    assert_eq!(
+        allocate(&people, &HashSet::new(), &c, REVEAL)[0].2["scores"]["friendship"],
+        100
+    );
+}
+
 fn config() -> Value {
     json!({
          "items":[{"id":"q1","dimension":"values"},{"id":"q2","dimension":"communication"},
@@ -377,4 +414,44 @@ fn sparse_first_cards_beat_extra_high_score_cards() {
     );
     assert!(pairs.iter().any(|p| (p.0, p.1) == (1, 5)));
     assert!((1..=5).all(|id| pairs.iter().any(|p| p.0 == id || p.1 == id)));
+}
+
+#[test]
+fn new_reasons_for_extra_cards_and_fair_ties() {
+    let mut c = config();
+    c["questionVersion"] = json!(2);
+    let mut people = (1..=4)
+        .map(|id| person(id, "friendship"))
+        .collect::<Vec<_>>();
+    for p in &mut people {
+        p.data["request"] = json!({"confirmThree":true});
+    }
+    let same = allocate(&people, &HashSet::new(), &c, REVEAL);
+    assert_eq!(same.len(), 2);
+    for p in &mut people {
+        p.data["profile"]["showInterests"] = json!(true);
+        p.data["profile"]["interests"] = json!([
+            "共同兴趣",
+            format!("兴趣{}", p.account % 2),
+            format!("主题{}", p.account % 3)
+        ]);
+    }
+    let pairs = allocate(&people, &HashSet::new(), &c, REVEAL);
+    assert!(
+        pairs
+            .iter()
+            .all(|(a, b, r)| a < b && r["reasons"].as_array().unwrap().len() <= 2)
+    );
+    people.pop();
+    for p in &mut people {
+        p.data["request"] = json!({});
+        p.data["profile"] = json!({});
+    }
+    people[2].data["emptyRounds"] = json!(3);
+    let result = allocate(&people, &HashSet::new(), &c, REVEAL);
+    assert_eq!(result[0].1, 3);
+    assert_eq!(result, allocate(&people, &HashSet::new(), &c, REVEAL));
+    let excluded = HashSet::from([(1, 3), (2, 3)]);
+    let excluded_result = allocate(&people, &excluded, &c, REVEAL);
+    assert_eq!((excluded_result[0].0, excluded_result[0].1), (1, 2));
 }

@@ -364,6 +364,8 @@ async fn login_is_scoped_revocable_and_expires() {
 
 #[path = "daily_tests.rs"]
 mod daily_tests;
+#[path = "errand_tests.rs"]
+mod errand_tests;
 #[path = "experience_tests.rs"]
 mod experience_tests;
 #[path = "team_tests.rs"]

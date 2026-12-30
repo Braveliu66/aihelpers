@@ -679,7 +679,7 @@ export struct Detail {
         } else if (!this.s.demo && !['首页卡片', '外观与动效'].includes(this.page)) {
           Column({ space: 16 }) {
             Image(icon(this.page)).width(46).height(46)
-            Text(this.page + '正在迁移到鸿蒙').heading()
+            Text(this.page === '任务委托' ? '任务委托仅安卓端开放' : this.page + '正在迁移到鸿蒙').heading()
             if (!this.s.signedIn) {
               Text('可在离线演示中预览，示例内容不会同步到账号。').hint()
               this.primary('进入离线演示', () => { this.s.enterDemo(); this.s.open(this.page, this.param) })

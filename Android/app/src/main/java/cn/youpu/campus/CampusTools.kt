@@ -53,6 +53,7 @@ private val toolGroups = linkedMapOf(
         Tool("活动日历", Art.mint_calendar_days, Tone.Jade, "校园活动 文化素质 创新学分 讲座 志愿服务 报名"),
         Tool("闲置集市", Art.mint_shopping_bag, Tone.Orange, "二手 交易"),
         Tool("临时组队", Art.mint_users_round, Tone.Blue, "比赛 课设 运动 拼车 招募"),
+        Tool("任务委托", Art.mint_list_checks, Tone.Blue, "跑腿 搬运 代购 辅导 接单 互助"),
         Tool("同频交友", Art.mint_users_round, Tone.Violet, "匹配"),
         Tool("好物分享", Art.mint_gift, Tone.Coral, "美食"),
         Tool("经验分享", Art.mint_messages_square, Tone.Jade, "求助 讨论"))

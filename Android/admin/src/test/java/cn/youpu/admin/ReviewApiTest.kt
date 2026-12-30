@@ -50,7 +50,11 @@ class ReviewApiTest {
                         seen.add("$name ${it.requestMethod} $action")
                         it.requestBody.readBytes()
                         if (action == "decision") return@use // 已收到提交，但中途断开。
-                        val status = if (it.requestHeaders.getFirst("Authorization") == "Bearer test") 200 else 401
+                        val status = when {
+                            it.requestHeaders.getFirst("X-Youpu-Review-Kinds") != "errand" -> 400
+                            it.requestHeaders.getFirst("Authorization") != "Bearer test" -> 401
+                            else -> 200
+                        }
                         val bytes = (if (action == "stream" && it.requestHeaders.getFirst("Accept") == "text/event-stream")
                             "data: {\"reset\":true}\n\n" else """{"items":[]}""").toByteArray()
                         it.sendResponseHeaders(status, bytes.size.toLong())

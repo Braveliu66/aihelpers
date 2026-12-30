@@ -28,6 +28,8 @@ fieldset.friends-stack { border: 0; margin: 0; padding: 0 }
 .friends-identity small { flex-wrap: wrap; gap: 4px; margin-top: 3px }
 .friends-identity svg { color: var(--green) }
 .friends-actions span { background: var(--tint); color: var(--green); border-radius: 18px; padding: 6px 11px; font-size: .875rem }
+.friend-cards details { font-size: .875rem; line-height: 1.8 }
+.friend-cards summary { cursor: pointer; color: var(--green) }
 .friend-cards .friends-actions:last-child { margin-top: auto }
 .friends-list > button { width: 100%; text-align: left; padding: 14px; border-radius: 18px }
 .friends-list > button + button { border-top: 1px solid var(--line) }

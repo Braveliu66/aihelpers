@@ -40,12 +40,32 @@ pub(super) async fn config(db: &PgPool) -> Api<Value> {
 pub(super) async fn questions(State(s): State<Market>, h: HeaderMap) -> Reply {
     let id = member(&s.db, &h).await?;
     let mut c = config(&s.db).await?;
-    let n:i64=sqlx::query_scalar("SELECT count(*) FROM friendship.registration WHERE account=$1 AND round_id < (now() AT TIME ZONE 'Asia/Shanghai')::date")
-        .bind(id).fetch_one(&s.db).await.map_err(db_error)?;
-    c["items"]
-        .as_array_mut()
-        .ok_or(CONFLICT)?
-        .truncate(12 + 2 * n as usize);
+    if c.get("questionVersion").is_none() {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM friendship.registration WHERE account=$1 AND round_id < (now() AT TIME ZONE 'Asia/Shanghai')::date")
+            .bind(id).fetch_one(&s.db).await.map_err(db_error)?;
+        c["items"]
+            .as_array_mut()
+            .ok_or(CONFLICT)?
+            .truncate(12 + 2 * n as usize);
+    } else {
+        // 复用最近一次截止时的报名快照。补完两道后同周再进不会继续催答。
+        let previous: Option<Value> = sqlx::query_scalar(
+            "SELECT g.data->'answers' FROM friendship.registration g JOIN friendship.round r ON r.id=g.round_id
+             WHERE g.account=$1 AND r.cutoff<=now() ORDER BY g.round_id DESC LIMIT 1")
+            .bind(id).fetch_optional(&s.db).await.map_err(db_error)?;
+        let previous = previous.unwrap_or_default();
+        let mut left = 2;
+        for q in c["items"].as_array_mut().ok_or(CONFLICT)? {
+            let suggested = left > 0
+                && q["core"] != true
+                && previous.get(q["id"].as_str().ok_or(CONFLICT)?).is_none();
+            q["weekly"] = json!(suggested);
+            if suggested {
+                left -= 1;
+            }
+        }
+    }
+    c.as_object_mut().ok_or(CONFLICT)?.remove("weeklyTopics");
     Ok(Json(c))
 }
 pub(super) async fn get_card(State(s): State<Market>, h: HeaderMap) -> Reply {
@@ -82,12 +102,41 @@ pub(super) async fn review(
 }
 // 撤销资料时，已发卡也不得继续展示旧快照。
 pub(super) async fn redact(tx: &mut Tx<'_>, id: i64, keys: &[&str]) -> Api<()> {
-    sqlx::query("UPDATE friendship.registration SET card=card-$2::text[] WHERE account=$1")
+    // 提交匹配前会再次比较 revision。撤回后仅保留用于计算的私密兴趣。
+    sqlx::query(
+        "WITH changed AS (
+        UPDATE friendship.registration SET card=card-$2::text[],
+        revision=revision+CASE WHEN 'interests'=ANY($2::text[]) AND
+            data#>>'{profile,showInterests}'='true' THEN 1 ELSE 0 END,
+        data=CASE WHEN 'interests'=ANY($2::text[]) THEN
+            jsonb_set(data,'{profile,showInterests}','false') ELSE data END
+        WHERE account=$1 AND (card ?| $2::text[] OR
+            ('interests'=ANY($2::text[]) AND data#>>'{profile,showInterests}'='true'))
+        RETURNING round_id)
+        INSERT INTO friendship.event(account,kind)
+        SELECT DISTINCT CASE WHEN m.a=$1 THEN m.b ELSE m.a END,'profile'
+        FROM changed c JOIN friendship.available_match m ON m.round_id=c.round_id
+        JOIN friendship.round r ON r.id=m.round_id AND r.state='revealed'
+        WHERE $1 IN(m.a,m.b) AND m.reveal_at<=now()
+        AND (m.expires>now() OR EXISTS(SELECT FROM friendship.active_thread t WHERE t.id=m.id))
+        ORDER BY 1",
+    )
+    .bind(id)
+    .bind(keys)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if keys.contains(&"interests") {
+        sqlx::query(
+            "UPDATE friendship.match SET result=jsonb_set(result,'{reasons}',
+            (result->'reasons')-'你们有共同公开的兴趣'::text)
+            WHERE (a=$1 OR b=$1) AND result->'reasons' ? '你们有共同公开的兴趣'",
+        )
         .bind(id)
-        .bind(keys)
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
+    }
     Ok(())
 }
 pub(super) async fn save_card(
@@ -168,17 +217,17 @@ pub(super) async fn save_card(
 pub(super) async fn answers(State(s): State<Market>, h: HeaderMap) -> Reply {
     let id = member(&s.db, &h).await?;
     let c = config(&s.db).await?;
-    let answers: Option<Value> =
-        sqlx::query_scalar("SELECT answers FROM friendship.answer WHERE account=$1 AND version=$2")
-            .bind(id)
-            .bind(c["version"].as_i64().ok_or(CONFLICT)?)
-            .fetch_optional(&s.db)
-            .await
-            .map_err(db_error)?;
-    Ok(Json(
-        json!({"version":c["version"],"answers":answers.unwrap_or(json!({}))}),
-    ))
+    let row: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT friendship.saved_answers(a,$2), a.important FROM friendship.answer a WHERE account=$1")
+        .bind(id).bind(&c).fetch_optional(&s.db).await.map_err(db_error)?;
+    let (answers, important) = row.unwrap_or_else(|| (json!({}), json!([])));
+    let mut response = json!({"version": c["version"], "answers": answers});
+    if c.get("questionVersion").is_some() {
+        response["important"] = important;
+    }
+    Ok(Json(response))
 }
+
 pub(super) async fn save_answers(
     State(s): State<Market>,
     h: HeaderMap,
@@ -189,7 +238,8 @@ pub(super) async fn save_answers(
     if v["version"] != c["version"] {
         return Err(CONFLICT);
     }
-    for (key, a) in v["answers"].as_object().ok_or(INVALID)? {
+    let answers = v["answers"].as_object().ok_or(INVALID)?;
+    for (key, a) in answers {
         if !c["items"].as_array().ok_or(CONFLICT)?.iter().any(|q| {
             q["id"] == *key
                 && q["options"]
@@ -199,13 +249,35 @@ pub(super) async fn save_answers(
             return Err(INVALID);
         }
     }
+    if let Some(stars) = v.get("important") {
+        let list = stars.as_array().ok_or(INVALID)?;
+        if (!list.is_empty() && c.get("questionVersion").is_none())
+            || list.len() > 2
+            || (list.len() == 2 && list[0] == list[1])
+            || list
+                .iter()
+                .any(|x| !x.as_str().is_some_and(|key| answers.contains_key(key)))
+        {
+            return Err(INVALID);
+        }
+    }
+    // 旧客户端不传 important 时保留仍有答案的已标记题。
     sqlx::query(
-        "INSERT INTO friendship.answer(account,version,answers) VALUES($1,$2,$3)
-        ON CONFLICT(account) DO UPDATE SET version=excluded.version,answers=excluded.answers",
+        "INSERT INTO friendship.answer AS a(account,version,answers,important)
+        VALUES($1,$2,$3,coalesce($4,'[]'::jsonb))
+        ON CONFLICT(account) DO UPDATE SET version=excluded.version, answers=excluded.answers,
+        important=coalesce($4,(SELECT jsonb_agg(k) FROM jsonb_array_elements_text(a.important) k
+            WHERE excluded.answers ? k),'[]'::jsonb)",
     )
     .bind(id)
-    .bind(v["version"].as_i64().ok_or(INVALID)?)
+    .bind(
+        c["questionVersion"]
+            .as_i64()
+            .or_else(|| c["version"].as_i64())
+            .ok_or(INVALID)?,
+    )
     .bind(&v["answers"])
+    .bind(v.get("important"))
     .execute(&s.db)
     .await
     .map_err(db_error)?;

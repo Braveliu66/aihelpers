@@ -41,6 +41,8 @@ interface ResultCard {
   decisionUntil: number
   reasons?: string[]
   scores?: Record<string, number>
+  commonCount?: number
+  relaxed?: boolean
   commonActivities?: CommonActivity[]
   peer: Peer
   weeklyQuestion: string
@@ -61,6 +63,7 @@ export class FriendResultCard {
   selected: boolean = false
   deadline: number = 0
   until: string = ''
+  scores: string = ''
   lines: string[] = []
   basis: string[] = []
 }
@@ -110,6 +113,7 @@ export interface FriendInvite {
 }
 
 export interface FriendThread {
+  openers: string[]
   activities: CommonActivity[]
   now: number
   invites: FriendInvite[]
@@ -218,8 +222,8 @@ function identity(peer: Peer): string {
   return peer.nickname + ' · ' + genders[peer.gender] + ' · 教务已认证'
 }
 
-function basis(keys: string[] = []): string {
-  return keys.filter((key: string) => Object.keys(sources).includes(key)).map((key: string) => sources[key]).join('、') || '仅基本条件'
+function basis(keys?: string[]): string {
+  return (keys ?? []).filter((key: string) => Object.keys(sources).includes(key)).map((key: string) => sources[key]).join('、') || '仅基本条件'
 }
 
 function resultCard(row: ResultCard, now: number, started: number): FriendResultCard {
@@ -233,16 +237,18 @@ function resultCard(row: ResultCard, now: number, started: number): FriendResult
   c.matched = row.state === 'matched'
   c.until = stamp(row.decisionUntil)
   c.deadline = started + row.decisionUntil - now
-  c.lines = [modes[row.resultMode]]
+  c.lines = [modes[row.resultMode] + (row.relaxed ? ' · 双方允许放宽 · 补充推荐' : '')]
   if (p.grade && p.showGrade !== false) c.lines.push(p.grade)
   if (p.college && p.showCollege !== false) c.lines.push(p.college)
   if (p.intro) c.lines.push(p.intro)
   if (p.interests?.length && p.showInterests !== false) c.lines.push(p.interests.join(' · '))
+  const labels: string[] = []
   for (const key of ['friendship', 'partner']) {
     const score = row.scores?.[key]
-    if (score !== undefined && Number.isInteger(score)) c.lines.push((key === 'friendship' ? '同频 ' : '搭子 ') + score + ' 分')
+    if (score !== undefined && Number.isInteger(score)) labels.push((key === 'friendship' ? '同频 ' : '搭子 ') + score + ' 分')
   }
-  c.lines = c.lines.concat(row.reasons ?? [])
+  c.scores = labels.join(' · ')
+  c.lines = c.lines.concat((row.reasons ?? []).slice(0, 2))
   for (const activity of row.commonActivities ?? []) {
     c.lines.push(activity.name + ' · ' + activity.time)
     const note = p.notes?.[activity.id]
@@ -255,7 +261,19 @@ function resultCard(row: ResultCard, now: number, started: number): FriendResult
   }
   if (p.weeklyAnswer) c.lines.push(row.weeklyQuestion, p.weeklyAnswer)
   c.basis = ['我 · ' + basis(row.mySourceCategories), '对方 · ' + basis(row.sourceCategories)]
+  if (row.commonCount !== undefined && Number.isInteger(row.commonCount)) c.basis.unshift('共同回答 ' + row.commonCount + ' 题')
   return c
+}
+
+function openers(chat: Conversation): string[] {
+  const tips: string[] = []
+  const activity = chat.commonActivities?.[0]?.name
+  if (activity) tips.push('你平时喜欢在哪里参加「' + activity + '」活动？')
+  const interest = chat.peer.interests?.find((tag: string) => !!tag && tag !== activity)
+  if (interest && chat.peer.showInterests !== false) tips.push('你是怎么喜欢上「' + interest + '」的？')
+  const answer = chat.weeklyAnswer?.trim()
+  if (answer) tips.push('看到你本周写的「' + answer.slice(0, 30) + (answer.length > 30 ? '…' : '') + '」，愿意多聊聊吗？')
+  return tips.concat(['最近食堂有什么好吃的推荐吗？', '学校里你最喜欢哪个角落？', '如果明天放假，你想怎么过？']).slice(0, 3)
 }
 
 export class FriendSocialData {
@@ -303,6 +321,11 @@ export class FriendSocialData {
       .map((r: ResultCard) => resultCard(r, now, start))
   }
 
+  async seen(card: FriendResultCard): Promise<void> {
+    if (card.matched || card.deadline <= Date.now()) return
+    await this.save('matches/' + uuid(card.id) + '/seen', '{}', 'POST')
+  }
+
   async choose(round: string, id: string, decision: string): Promise<void> {
     const card = (await this.cards(round)).find((c: FriendResultCard) => c.id === id)
     if (!card || card.matched || card.deadline <= Date.now() || decision !== (card.selected ? 'pending' : 'accept')) {
@@ -317,7 +340,6 @@ export class FriendSocialData {
     return list.items.map((c: Conversation): FriendThread => {
       const lines: string[] = []
       if (c.weeklyAnswer) lines.push(c.weeklyQuestion, c.weeklyAnswer)
-      if (c.reasons?.length) lines.push('从这里聊起 · ' + c.reasons[0])
       const invites: FriendInvite[] = []
       for (const invite of c.invitations ?? []) {
         const activity = c.commonActivities?.find((a: CommonActivity) => a.id === invite.activity)
@@ -335,7 +357,7 @@ export class FriendSocialData {
       }
       return { id: uuid(c.id), peer: uuid(c.peer.id), name: identity(c.peer), avatarVersion: c.peer.avatarVersion ?? '', unread: c.unread,
         activities: ['partner','combined'].includes(c.resultMode) ? c.commonActivities ?? [] : [], now: now,
-        friendship: c.friendship, partner: c.partner, lines: lines, invites: invites }
+        friendship: c.friendship, partner: c.partner, lines: lines, invites: invites, openers: openers(c) }
     })
   }
 

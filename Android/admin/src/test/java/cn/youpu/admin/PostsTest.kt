@@ -29,7 +29,7 @@ class PostsTest {
     }
 
     @Test fun publishedPostsRequireKindVersionAndValidReason() = runBlocking {
-        val kinds = setOf("event","story","help","team","share","market")
+        val kinds = setOf("event","story","help","team","share","market","errand")
         assertEquals(kinds, postKinds.keys)
         for (kind in kinds) {
             assertEquals("posts?kind=$kind&page=2", postsPath(kind, 2))

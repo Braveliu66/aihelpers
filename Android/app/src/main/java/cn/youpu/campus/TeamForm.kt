@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.time.Instant
 
 @Composable
-private fun TeamDateInput(label:String,value:Long,change:(Long)->Unit){
+internal fun TeamDateInput(label:String,value:Long,change:(Long)->Unit){
     val context=androidx.compose.ui.platform.LocalContext.current
     val at=Instant.ofEpochSecond(value).atZone(teamZone)
     Row(Modifier.fillMaxWidth().clickable{

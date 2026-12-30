@@ -297,7 +297,7 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
     when {
         selected!=null && online -> key(selected.first.key) {
             val item=selected.first
-            Detail(selected.second,busy) { action, reason -> perform {
+            Detail(item.kind,selected.second,busy) { action, reason -> perform {
                 val decision = item.request().put("action",action).put("reason",reason)
                 val completed = try {
                     request("decision",token,decision).getString("action")
@@ -318,7 +318,11 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
                 }
                 queue=queue.remove(item)
                 detail=null
-                say(if (completed=="approve") "已通过审核" else "已退回修改")
+                say(when {
+                    completed=="approve" -> "已通过审核"
+                    item.kind=="errand" -> "已退回，委托人可查看原因"
+                    else -> "已退回修改"
+                })
             } }
         }
         history!=null && online -> Results(history)

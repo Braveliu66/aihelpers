@@ -101,6 +101,22 @@ async fn shortlist_switch_and_lock() {
         .await
         .unwrap();
     }
+    // 旧答案按题号和语义继承。仅修改普通设置不使问卷失效。
+    let inherited: Value = sqlx::query_scalar(
+        "WITH old AS (INSERT INTO friendship.answer(account,version,answers)
+         VALUES($1,1,$2) RETURNING *)
+         SELECT friendship.saved_answers(old::friendship.answer,config||jsonb_build_object('version',999))
+         FROM old,friendship.settings")
+        .bind(a).bind(json!({"q1":1,"q8":2})).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(inherited, json!({"q1":1}));
+    // 公开兴趣撤回会使计算中的快照失效，且不会再次生成公开理由。
+    sqlx::query("UPDATE friendship.registration SET data=data||$2,card=$3 WHERE account=$1")
+        .bind(a)
+        .bind(json!({"profile":{"interests":["摄影"],"showInterests":true}}))
+        .bind(json!({"interests":["摄影"]}))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let mut paths = Vec::new();
     for (peer, score) in [(b, 82), (c, 96), (d, 74)] {
         let mid: Uuid = sqlx::query_scalar(
@@ -109,7 +125,7 @@ async fn shortlist_switch_and_lock() {
         )
         .bind(a)
         .bind(peer)
-        .bind(json!({"resultMode":"friendship","scores":{"friendship":score}}))
+        .bind(json!({"resultMode":"friendship","scores":{"friendship":score},"reasons":["你们有共同公开的兴趣"]}))
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -125,11 +141,20 @@ async fn shortlist_switch_and_lock() {
         .unwrap();
         paths.push(format!("matches/{mid}/decision"));
     }
+    profile::redact(&mut tx, a, &["interests"]).await.unwrap();
+    let hidden: bool = sqlx::query_scalar(
+        "SELECT revision=2 AND NOT card ? 'interests' AND data#>>'{profile,showInterests}'='false'
+        AND NOT EXISTS (SELECT FROM friendship.match WHERE a=$1 AND result->'reasons' ? '你们有共同公开的兴趣')
+        AND EXISTS (SELECT FROM friendship.event WHERE account=$2 AND kind='profile' AND ref IS NULL)
+        FROM friendship.registration WHERE account=$1")
+        .bind(a).bind(b).fetch_one(&mut *tx).await.unwrap();
+    assert!(hidden);
     tx.commit().await.unwrap();
     let list = "rounds/1971-01-01/candidates";
     let before = request(&db, &ta, "GET", list, Value::Null, 200).await;
     assert_eq!(before["items"].as_array().unwrap().len(), 3);
     assert_eq!(before["items"][0]["scores"]["friendship"], 96);
+    assert_eq!(before["items"][0]["sourceCategories"], json!([]));
     assert_eq!(
         request(&db, &ta, "GET", "history", Value::Null, 200).await["items"]
             .as_array()
@@ -223,13 +248,46 @@ async fn registration_to_mutual_once() {
             .bind(if t==&tb{b}else{a}).fetch_one(&db).await.unwrap();
         assert_eq!(pending, json!({"intro":"未审核介绍"}));
         let c = request(&db, t, "GET", "questions", Value::Null, 200).await;
-        assert_eq!(c["items"].as_array().unwrap().len(), 12);
+        assert_eq!(c["items"].as_array().unwrap().len(), 25);
+        assert_eq!(
+            c["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|q| q["core"] == true)
+                .count(),
+            8
+        );
+        assert_eq!(
+            c["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|q| q["weekly"] == true)
+                .count(),
+            2
+        );
+        for bad in [
+            json!(["q1", "q1"]),
+            json!(["q1", "q2", "q3"]),
+            json!(["q4"]),
+        ] {
+            request(
+                &db,
+                t,
+                "PUT",
+                "answers",
+                json!({"version":c["version"],"answers":{"q1":0,"q2":1,"q3":2},"important":bad}),
+                400,
+            )
+            .await;
+        }
         request(
             &db,
             t,
             "PUT",
             "answers",
-            json!({"version":c["version"],"answers":{"q1":0,"q2":2,"q3":1,"q4":0}}),
+            json!({"version":c["version"],"answers":{"q1":0,"q2":2,"q3":1,"q4":0},"important":["q2"]}),
             200,
         )
         .await;
@@ -378,6 +436,45 @@ async fn registration_to_mutual_once() {
     request(&db, &tc, "GET", &result, Value::Null, 404).await;
     let card = request(&db, &ta, "GET", &result, Value::Null, 200).await;
     assert_eq!(card["peer"]["gender"], "female");
+    let seen = format!("matches/{}/seen", card["matchId"].as_str().unwrap());
+    request(&db, &tc, "POST", &seen, Value::Null, 404).await;
+    for _ in 0..2 {
+        request(&db, &ta, "POST", &seen, Value::Null, 200).await;
+    }
+    let checked: bool = sqlx::query_scalar(
+        "SELECT seen FROM friendship.registration WHERE account=$1 AND round_id=$2::text::date",
+    )
+    .bind(a)
+    .bind(round)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(checked);
+    sqlx::query("UPDATE friendship.match SET expires=now()+interval '4 hours' WHERE a=$1 AND b=$2")
+        .bind(a)
+        .bind(b)
+        .execute(&db)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        rounds::tick(&db).await.unwrap();
+    }
+    let expiry: Vec<i64> = sqlx::query_scalar(
+        "SELECT account FROM friendship.event WHERE kind='expiry' AND account IN ($1,$2)",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(expiry, vec![b]);
+    let current = request(&db, &ta, "GET", "status", Value::Null, 200).await;
+    assert_eq!(current["coreCount"], 4);
+    assert_eq!(current["answeredCount"], 4);
+    assert_eq!(
+        request(&db, &ta, "GET", "answers", Value::Null, 200).await["important"],
+        json!(["q2"])
+    );
     assert!(card["peer"].get("avatar").is_none());
     assert!(card["peer"]["avatarVersion"].is_null());
     assert_eq!(card["peer"]["nickname"], "校园同学");

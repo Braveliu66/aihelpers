@@ -97,7 +97,9 @@ test('account changes stop every subsequent call and discard even a late final r
 
 const profile = { nickname: '测试', avatar: 'avatar_01', intro: '', showCollege: false, showGrade: false,
   showInterests: false, paused: false, interests: ['散步'], revision: 3, review: 'pending' }
-const activity = { id: 'walk', slots: ['any'], level: 2, desiredLevel: 0, goal: '散步', frequency: 2, longTerm: true }
+const activity = { id: 'walk', slots: ['any'], level: 2, desiredLevel: 0, goal: '散步', frequency: 2, longTerm: true, confirmed: true }
+const items = Array.from({ length: 10 }, (_, i) => ({ id: 'q' + (i + 1), dimension: i < 4 ? 'values' : 'pace',
+  core: i < 8, group: i < 8 ? '认识一下' : '校园日常', options: ['甲', '乙', '丙'] }))
 function editor(changes = {}) {
   const calls = []
   const data = { ...replies, 'friendship/profile': profile,
@@ -113,8 +115,83 @@ function editor(changes = {}) {
 }
 const active = () => true
 const round = '2027-01-01'
+test('resume at first gap, save only two answered priorities and clear them explicitly', async () => {
+  const { send, calls } = editor({ 'friendship/questions': { version: 2, items },
+    'friendship/answers': { version: 2, answers: { q1: 0, q3: 1 }, important: ['q1'] } })
+  const d = await loadEditor('answers', round, send, active)
+  assert.equal(d.firstGap(), 1)
+  assert.equal(d.groupEnd(3), true)
+  assert.equal(d.groupEnd(7), true)
+  assert.equal(d.groupEnd(8), false)
+  assert.deepEqual(d.important, ['q1'])
+  d.important = ['q1', 'q2', 'q3', 'q1']
+  await submitFriend(d, send, active)
+  assert.deepEqual(calls.at(-1)[2], { version: 2, answers: { q1: 0, q3: 1 }, important: ['q1', 'q3'] })
+  d.important = []
+  await submitFriend(d, send, active)
+  assert.deepEqual(calls.at(-1)[2].important, [])
+})
+
+test('registration requires four answers in two dimensions except partners, preferences do not carry consent', async () => {
+  const { send, calls } = editor({ [current]: { ...replies[current], registered: false,
+      lastPreferences: { mode: 'combined', targetGender: 'male', allowLowerScore: true } },
+    'friendship/questions': { version: 1, items },
+    'friendship/answers': { version: 1, answers: { q1: 0, q2: 1, q3: 1, q4: 2 } } })
+  const d = await loadEditor('register', round, send, active)
+  assert.equal(d.mode, 'combined')
+  assert.equal(d.choice, 'male')
+  assert.equal(d.lower, false)
+  assert.equal(d.display, false)
+  assert.match(d.missing(), /4 题/)
+  d.display = true
+  await assert.rejects(submitFriend(d, send, active))
+  assert.ok(calls.every(c => c[1] === 'GET'))
+  d.answers.q5 = 0
+  assert.equal(d.missing(), '')
+  d.mode = 'partner'
+  d.answers = {}
+  assert.equal(d.missing(), '')
+  d.activities[0].confirmed = false
+  assert.match(d.missing(), /活动/)
+})
+
+test('the two optional prompts skip old answers and stop after completion', async () => {
+  const all = items.concat([{ ...items[9], id: 'q11' }, { ...items[9], id: 'q12' }])
+  const { send } = editor({ 'friendship/questions': { version: 1, items: all } })
+  const d = await loadEditor('answers', round, send, active)
+  assert.deepEqual(d.extraQuestions(), [])
+  d.answers = Object.fromEntries(items.slice(0, 8).map(q => [q.id, 0]))
+  d.answers.q10 = 0
+  assert.deepEqual(d.extraQuestions(), [8, 10])
+  d.answers.q9 = 0
+  d.answers.q11 = 2
+  assert.deepEqual(d.extraQuestions(), [11])
+  d.answers.q12 = 1
+  assert.deepEqual(d.extraQuestions(), [])
+})
+
+test('completing this round’s suggestions does not replace them with other unanswered questions', async () => {
+  const all = items.concat([{ ...items[9], id: 'q11' }]).map((q, i) => ({ ...q, weekly: i === 8 || i === 9 }))
+  const { send } = editor({ 'friendship/questions': { version: 1, items: all } })
+  const d = await loadEditor('answers', round, send, active)
+  assert.equal(d.supportsImportant, false)
+  d.answers = Object.fromEntries(items.map(q => [q.id, 0]))
+  assert.deepEqual(d.extraQuestions(), [])
+  assert.equal(d.firstGap(), 10)
+})
+
+test('unconfirmed activity fails before a write and stale question versions are not used', async () => {
+  const { send, calls, data } = editor({ 'friendship/activities': { activities: [{ ...activity, confirmed: false }] } })
+  const d = await loadEditor('activities', round, send, active)
+  await assert.rejects(submitFriend(d, send, active), /400/)
+  data['friendship/answers'].version = 2
+  await assert.rejects(loadEditor('answers', round, send, active), /409/)
+  assert.ok(calls.every(c => c[1] === 'GET'))
+})
+
 test('registration requires current display consent and sends only confirmed versions and activities', async () => {
-  const { send, calls } = editor()
+  const { send, calls } = editor({ 'friendship/questions': { version: 1, items },
+    'friendship/answers': { version: 1, answers: { q1: 0, q2: 1, q3: 1, q5: 2 } } })
   const draft = await loadEditor('register', round, send, active)
   assert.equal(draft.mode, 'combined')
   assert.equal(draft.display, false)
