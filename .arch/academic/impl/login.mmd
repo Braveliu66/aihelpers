@@ -1,7 +1,14 @@
 ---
 title: 教务直登与本人验证
 ---
-%% 核对依据（仓库根目录） infra/linux/https.yaml server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs server/crates/school/src/dispatch.rs server/crates/school/src/entry.rs server/crates/school/src/verification.rs server/crates/school/src/read.js Android/app/src/main/java/cn/youpu/campus/CampusModel.kt Android/app/src/main/java/cn/youpu/campus/SchoolScreens.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt
+%% 核对依据（仓库根目录） infra/linux/https.yaml infra/linux/compose.yaml infra/linux/Dockerfile server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs server/crates/school/src/browser/lightpanda.rs server/crates/school/src/dispatch.rs server/crates/school/src/entry.rs server/crates/school/src/mfa.rs server/crates/school/src/academic.rs server/crates/school/src/verification.rs server/crates/school/src/read.js Android/app/src/main/java/cn/youpu/campus/CampusModel.kt Android/app/src/main/java/cn/youpu/campus/SchoolScreens.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt harmony/entry/src/main/ets/SignIn.ets
+%% @test server/crates/school/src/browser/lightpanda.rs | lightpanda_restores_only_the_same_profile_until_logout | 独立进程和配置，取消或退出后不得恢复
+%% @test server/crates/school/src/browser/lightpanda.rs | session_cookies_and_expired_cookies_are_not_restored | 仅恢复有明确有效期的持久 Cookie
+%% @test server/crates/school/src/browser.rs | interrupted_attempt_clears_only_its_own_cookies_before_reopen | 任务中断立即清理本配置，下次重开再清除迟写文件
+%% @test server/crates/demo/src/mobile.rs | only_automatic_sign_in_timeouts_are_unconfirmed_logins | 区分自动认证和等待用户输入超时
+%% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | onlySchoolLoginTimeoutSuggestsCompletingTheSliderOnYourComputer | 安卓教务登录超时提示本人用自己的电脑验证
+%% @test harmony/test/account.test.mjs | only school login timeouts suggest completing a slider on a personal computer | 鸿蒙教务登录超时提示本人用自己的电脑验证
+%% @gap Lightpanda 的真实校方验码、门户登录和课表读取待本人复验
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | automaticLoginRequiresTheSameSchoolIdentity | 自动登录必须匹配原教务身份
 %% @test server/crates/school/src/dispatch.rs | mobile_takes_school_operation_only_after_local_setup | 手机准备浏览器不占用校方操作
 %% @test server/crates/school/src/browser.rs | mobile_login_uses_chinese_even_with_a_saved_english_profile | 恢复旧配置时也使用中文登录表单
@@ -10,6 +17,7 @@ title: 教务直登与本人验证
 %% @test server/crates/school/src/entry.rs | portal_app_link_on_mobile_requires_one_visible_tile_and_navigation | 移动版只点击可见且唯一的新教务图标
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | unverifiedIdentityIsNotAScheduleProblem | 未核实本人身份不得兑换
 %% @test server/crates/school/src/entry.rs | only_academic_hosts_can_continue_native_certificate_warning | 仅教务路径内五个精确主机允许原生警告例外
+%% @test server/crates/school/src/dispatch.rs | fortieth_window_admitted_and_next_waits_for_release | 40 人准入，第 41 人等待释放
 sequenceDiagram
     actor U as 本人
     participant C as 客户端
@@ -17,8 +25,13 @@ sequenceDiagram
     participant S as 校方
     U->>C: 阅读授权并发起登录
     C->>P: 提交本次登录请求
-    P->>P: 按内存分配窗口，取得配置锁并准备本人浏览器
-    opt 日常容器开启教务路径例外
+    P->>P: 按可用内存分配窗口，Lightpanda 最多 40 个，Chromium 最多 4 个
+    alt Linux 容器默认使用 Lightpanda
+        P->>P: 独占本机进程，仅载入同设备同账号的持久 Cookie
+        opt 已开启教务路径例外
+            P->>P: 限定五个站点，浏览器忽略证书警告，仍核对 HTTPS 认证表单和目标
+        end
+    else Chromium 且已开启教务路径例外
         P->>P: 仅五个教务主机放行浏览器警告，认证表单仍核对 HTTPS 和目标
     end
     P->>S: 取得操作名额后访问校方，不借公共采集授权登录应用
@@ -30,7 +43,15 @@ sequenceDiagram
         C->>P: 继续原流程
         P->>S: 重新取得操作名额后提交验证
     end
-    S-->>P: 服务器本次登录或同设备会话已进入可信门户首页
+    break 未确认门户时取消、失败或超时
+        P->>P: 关闭进程并清理本次配置的 Cookie，不重发凭据
+        opt 等待统一认证页面、控件或校方确认登录超时
+            P-->>C: 返回登录超时原因
+            C-->>U: 提醒在自己的电脑上登录教务处网站，如有滑块则完成后回 App 重试
+        end
+    end
+    S-->>P: 网站自行跳转至 HTTP 或 HTTPS 门户
+    P->>P: 核对门户域名、默认端口、页面路径和导航控件
     alt 校方已确认且本地身份有效
         P-->>C: 直登立即允许换取平台会话，进入首页
         P->>P: 交友和组队读取本地个人档案

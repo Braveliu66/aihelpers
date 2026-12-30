@@ -19,8 +19,8 @@ android {
         minSdk = 26
         targetSdk = 37
         buildConfigField("int", "API_PORT", if (accountApi) "443" else "18765")
-        versionCode = 31
-        versionName = "0.31"
+        versionCode = 32
+        versionName = "0.32"
         testInstrumentationRunner = if (agentTest) "cn.youpu.campus.FrogAgentProbe" else "cn.youpu.campus.AgentLifecycleProbe"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
         buildConfigField("boolean", "PAIRED_API", "false")

@@ -1,15 +1,16 @@
 ---
 title: 校园资讯 · 通知、讲座和校招
 ---
-%% 核对依据（仓库根目录） server/crates/school/src/campus/collect.rs server/crates/demo/src/campus.rs Android/app/src/main/java/cn/youpu/campus/FeedData.kt harmony/entry/src/main/ets/Feed.ets web/src/LiveCampus.tsx server/migrations/037_collection.sql server/crates/school/src/campus/upsert.sql server/crates/school/src/campus/mod.rs server/crates/school/src/bin/campus.rs server/crates/admin/src/data.rs server/crates/admin/web/app.js infra/linux/https.yaml scripts/update-campus-feed.ps1 harmony/entry/src/main/ets/Campus.ets
+%% 核对依据（仓库根目录） server/crates/school/src/campus/collect.rs server/crates/demo/src/campus.rs Android/app/src/main/java/cn/youpu/campus/FeedData.kt harmony/entry/src/main/ets/Feed.ets web/src/LiveCampus.tsx server/migrations/037_collection.sql server/crates/school/src/campus/upsert.sql server/crates/school/src/campus/mod.rs server/crates/school/src/bin/campus.rs server/crates/admin/src/data.rs server/crates/admin/web/app.js infra/linux/https.yaml scripts/update-campus-feed.ps1 harmony/entry/src/main/ets/Campus.ets server/migrations/053_feed_schedule.sql infra/linux/start.sh
 %% @test harmony/test/feed.test.mjs | rolling feed retains article revisions across days and keeps the latest source status on further pages | 七个月滚动不重置已读，首屏核对来源
 %% @test Android/app/src/test/java/cn/youpu/campus/FeedTest.kt | freshPageReusesUnchangedCardsAndDropsWithdrawnArticles | 刷新时移除已撤回内容并复用未改动卡片
 %% @test server/crates/school/src/campus/collect.rs | public_feed_requires_only_due_enabled_sources | 只按栏目权限与到期时间领取，无需公共账号
 %% @test server/crates/school/src/campus/collect.rs | exclusive_refresh_out_of_order_pages_versions_and_revocation | 漏跑补采、详情复用、列表超时与停用
 %% @test server/crates/school/src/event_projection_tests.rs | school_events_keep_sessions_apart_and_follow_source_access | 派生活动按原文日期和启停状态展示
 %% @test server/crates/school/tests/campus.rs | publication_in_shanghai_controls_inclusion | 七个自然月边界覆盖月末与闰日
+%% @test server/crates/school/src/campus/collect.rs | public_feed_runs_hourly_in_beijing_and_skips_nights | 北京时间 13 个整点与夜间暂停
 flowchart TD
-    Daily["北京时间 08:00，错过时补跑"] --> Enabled{"八栏中已启用、未暂停且到期？"}
+    Daily["北京时间 08:00 至 20:00 每整点，日间只补当前轮"] --> Enabled{"八栏中已启用、未暂停且到期？"}
     Enabled -->|否| Stop["不采集"]
     Enabled -->|是| Fetch["匿名 HTTPS 逐栏读取，不启动教务浏览器"]
     Fetch -->|校验失败| Keep["保留有效记录，报告异常"]

@@ -87,6 +87,12 @@ fn failed_stage(stage: Stage, reason: &'static str, refresh: Option<Refresh>) ->
         return Stage::Failed(reason);
     }
     match stage {
+        // 总时限也覆盖排队后的本人输入和资料同步。只有自动认证阶段适用登录超时指引。
+        Stage::Login("vpn" | "form" | "submitted") | Stage::Opening
+            if refresh.is_none() && reason == "timeout" =>
+        {
+            Stage::Failed("login_unconfirmed")
+        }
         Stage::Portal if refresh.is_none() => Stage::ScheduleFailed(match reason {
             "jwts_browser_error"
             | "jwts_connection_reset"
@@ -597,6 +603,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(schedule_owner(&state, &ticket), None);
+    }
+
+    #[test]
+    fn only_automatic_sign_in_timeouts_are_unconfirmed_logins() {
+        for stage in [
+            Stage::Login("vpn"),
+            Stage::Login("form"),
+            Stage::Login("submitted"),
+            Stage::Opening,
+        ] {
+            assert!(matches!(
+                failed_stage(stage.clone(), "timeout", None),
+                Stage::Failed("login_unconfirmed")
+            ));
+            assert!(matches!(
+                failed_stage(stage.clone(), "school_network_timeout", None),
+                Stage::Failed("school_network_timeout")
+            ));
+            let refresh = Refresh {
+                owner: 1,
+                section: "exams",
+            };
+            assert!(matches!(
+                failed_stage(stage, "timeout", Some(refresh)),
+                Stage::Failed("timeout")
+            ));
+        }
+        for stage in [
+            Stage::Queued(1),
+            Stage::Login("browser"),
+            Stage::Login("homepage"),
+            Stage::Password,
+            Stage::Choose,
+            Stage::Selected(String::new()),
+            Stage::Sent(String::new()),
+            Stage::RetryCode(String::new()),
+        ] {
+            assert!(matches!(
+                failed_stage(stage, "timeout", None),
+                Stage::Failed("timeout")
+            ));
+        }
     }
 
     #[test]

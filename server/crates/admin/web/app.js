@@ -152,7 +152,7 @@ function collectorList(rooms){
  return info+panel('旧采集配置','<p>这些账号已停止自动登录。移除旧配置不会影响个人档案或公共数据更新。</p>'+table('别名|状态|操作',rows))
 }
 function sourceList(){
- return panel('校园公开信息',table('栏目|状态|文章|新增|待补正文|最近心跳|上次成功|下次检查|操作',sources.map(s=>[btn(esc(s.name),'source',s.channel),state(s),s.articles,num(s.added),s.pending,stamp(s.heartbeat),stamp(s.checked_at),!s.permitted?'—':s.paused?'已暂停':stamp(s.next_check),(s.permitted?button(s.paused?'恢复':'暂停','pause',s.channel):'')+button(s.permitted?'停用':'启用','source-enable',s.channel)])),'<small>八个公开栏目按各自配置匿名采集，每天北京时间 08:00 更新，按原发布日期保留七个月</small>')+panel('失败原因',table('栏目|最近错误',sources.filter(x=>x.last_error).map(s=>[esc(s.name),esc(s.last_error==='stale'?'超过两天未更新':s.last_error)])))
+ return panel('校园公开信息',table('栏目|状态|文章|新增|待补正文|最近心跳|上次成功|下次检查|操作',sources.map(s=>[btn(esc(s.name),'source',s.channel),state(s),s.articles,num(s.added),s.pending,stamp(s.heartbeat),stamp(s.checked_at),!s.permitted?'—':s.paused?'已暂停':stamp(s.next_check),(s.permitted?button(s.paused?'恢复':'暂停','pause',s.channel):'')+button(s.permitted?'停用':'启用','source-enable',s.channel)])),'<small>八个公开栏目按各自配置匿名采集，每天北京时间 08:00 至 20:00 每整点更新，按原发布日期保留七个月</small>')+panel('失败原因',table('栏目|最近错误',sources.filter(x=>x.last_error).map(s=>[esc(s.name),esc(s.last_error==='stale'?'超过两天未更新':s.last_error)])))
 }
 const actions={events:'校园活动','notices/publish':'发布通知','notices/withdraw':'撤回通知','notices/receipts':'查看个人回执','auth/login':'管理员登录','auth/logout':'退出登录','auth/init':'初始化','auth/verify':'身份验证','auth/enroll':'开始绑定','auth/confirm':'验证器已更新','auth/password':'修改密码','accounts/status':'变更账号状态','accounts/revoke':'撤销会话','sources/pause':'调整采集','alerts/update':'处理告警','thresholds/update':'修改阈值'}
 const severity=a=>pill(({critical:'严重',warning:'警告',info:'提示'})[a.level]||a.level,({critical:'red',warning:'orange',info:'blue'})[a.level])
@@ -333,7 +333,7 @@ async function action(a,k){
  case 'close':dlg.close();break
  case 'logout':await api('auth/logout',{});login();break
  case 'source':modal(s.name,pairs({'最近尝试':stamp(s.attempt),'最近核实':stamp(s.checked_at),'下次检查':stamp(s.next_check),'执行耗时':duration(s.seconds),'成功率':pct(s.rate),'新增':s.added,'更新':s.changed,'失败':s.failed,'待补正文':s.pending,'最近错误':s.last_error||'无'}));break
- case 'source-enable':confirmAction(s.permitted?'停用栏目':'启用栏目',s.name+(s.permitted?' 将停止采集并移除已存文章，若需保留请使用暂停。':' 将按北京时间 08:00 日更，错过时补采。'),'sources/enable',{channel:k,enabled:!s.permitted});break
+ case 'source-enable':confirmAction(s.permitted?'停用栏目':'启用栏目',s.name+(s.permitted?' 将停止采集并移除已存文章，若需保留请使用暂停。':' 将在北京时间 08:00 至 20:00 每整点更新，白天漏跑只补当轮。'),'sources/enable',{channel:k,enabled:!s.permitted});break
  case 'pause':confirmAction(s.paused?'恢复采集':'暂停采集',s.name+(s.paused?' 将按原计划检查，到期时补采。':' 将停止领取新任务，在途任务继续，原有文章按原规则保留。'),'sources/pause',{channel:k,paused:!s.paused});break
  case 'article':{
     const x=(await api('articles?id='+encodeURIComponent(k))).items[0]

@@ -38,6 +38,11 @@ internal fun friendRetryDelay(error: Exception, visible: Boolean, attempt: Int):
 internal fun canPreviewFriend(status: JSONObject?, started: Long, generation: Long) =
     started == generation && status?.optBoolean("eligible")==true && !status.optBoolean("paused")
 
+// 每轮只会互选成功一次，轮次是按日期排序的 yyyy-MM-dd。首次拉取作为基线。
+internal fun congratulateMutual(status: JSONObject, lastRound: String?, visible: Boolean = true) =
+    visible && lastRound != null && status.optBoolean("eligible") && !status.optBoolean("paused") &&
+        status.field("resultState") == "matched" && status.field("resultRoundId") > lastRound
+
 internal class FriendshipViewModel(val app: Application, val owner: String, private val live: LiveUpdates) : ViewModel() {
     val repo = FriendshipRepository(app,owner)
     val status = MutableStateFlow<JSONObject?>(null)
@@ -51,6 +56,16 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
         offline = null
         repo.snapshotAllowed = value.optBoolean("eligible") && !value.optBoolean("paused")
         status.value = value
+        if (repo.snapshotAllowed && app.currentMessages(owner)) {
+            val last = prefs.getString("mutualRound", null)
+            val fresh = congratulateMutual(value,last,visible)
+            if (last == null || fresh) {
+                val round = if (value.field("resultState") == "matched") value.field("resultRoundId") else ""
+                prefs.edit().putString("mutualRound",round).apply()
+            }
+            if (fresh && prefs.getBoolean("mutual",true))
+                notice = "恭喜，匹配成功！你们都选择了对方。"
+        }
     }
     private val manager = app.getSystemService(NotificationManager::class.java)
     val prefs = app.getSharedPreferences(friendshipFile(owner,"events"),Application.MODE_PRIVATE)
@@ -169,12 +184,14 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
     }
 
     fun resume() {
+        val returning = !visible
         visible = true
         startup?.cancel()
         startup = viewModelScope.launch {
             val previous = connection
             retryForeground {
-                refresh(reuseRecent=true)
+                // 后台可能刚收到互选事件，恢复前台时重新核对，避免跳过祝贺。
+                refresh(reuseRecent=!returning)
                 // 新订阅收到首个版本时会自行补查。
                 if (previous?.isActive == true && previous === connection) sync(true)
             }

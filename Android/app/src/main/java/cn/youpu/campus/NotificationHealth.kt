@@ -7,9 +7,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -48,20 +51,32 @@ internal fun GuestNotificationTest(app:Application,fromTest:Boolean) {
     }
 }
 
+internal fun shouldOfferNotifications(seen:Boolean, allowed:Boolean, installed:Long, updated:Long) =
+    !seen && !allowed && installed == updated
+
 @Composable
-internal fun FirstNotificationPrompt(app:Application,owner:String,open:()->Unit) {
-    val prefs=remember(owner) { MessagePrefs(app,owner).data }
-    var prompt by remember(owner) { mutableStateOf(!prefs.getBoolean("prompted",false)) }
-    if (!prompt || !app.currentMessages(owner)) return
-    fun dismiss() { prompt=false; prefs.edit().putBoolean("prompted",true).apply() }
-    Surface(color=MaterialTheme.colorScheme.primaryContainer,shape=MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("开启聊天和日程提醒",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
-            TextButton({dismiss();open()}) { Text("去设置") }
-            IconButton(::dismiss) { Glyph(R.drawable.mint_x,"稍后设置",size=16) }
-        }
+internal fun FirstNotificationPrompt(app:Application) {
+    val prefs=remember { app.getSharedPreferences("first-use",Application.MODE_PRIVATE) }
+    var prompt by rememberSaveable {
+        val pkg=app.packageManager.getPackageInfo(app.packageName,0)
+        val allowed=app.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        mutableStateOf(shouldOfferNotifications(prefs.getBoolean("notifications",false),allowed,
+            pkg.firstInstallTime,pkg.lastUpdateTime))
     }
-    Spacer(Modifier.height(8.dp))
+    LaunchedEffect(Unit) {
+        if(!prefs.contains("notifications")) prefs.edit().putBoolean("notifications",true).apply()
+    }
+    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val context=LocalContext.current
+    if(prompt) AlertDialog(onDismissRequest={ prompt=false },title={ Text("开启通知？") },
+        text={ Text("及时收到新消息和日程提醒。你也可以稍后在通知设置中开启。") },
+        confirmButton={ TextButton({
+            prompt=false
+            if(Build.VERSION.SDK_INT>=33) permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE,app.packageName))
+        }) { Text("开启通知") } },
+        dismissButton={ TextButton({ prompt=false }) { Text("暂不开启") } })
 }
 
 @Composable
@@ -113,7 +128,7 @@ internal fun NotificationHealth(app:Application,owner:String,revision:Int,permit
         }
         AgentCaption("推荐聊天、系统、课程、考试和待办。保留手动关闭的分类。课程提醒还需要填写节次作息。")
         Button({
-            val edit=data.edit().putBoolean("prompted",true)
+            val edit=data.edit()
             types.forEach { type ->
                 if(!data.contains("on-$type")) edit.putBoolean("on-$type",true)
                 manager.ensureAlertChannel(type)

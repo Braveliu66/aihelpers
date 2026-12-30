@@ -334,10 +334,11 @@ async fn reserve<'e>(
     db: impl sqlx::PgExecutor<'e>,
     channel: Channel,
 ) -> Result<Option<(String, String, i32)>> {
-    // 每日任务按北京自然日排期，避免今天的耗时导致明天同一时刻尚未到期。
+    // 领取时即预约下一整点。失败或重启不重复同一轮，慢栏目不推迟后面的整点。
     sqlx::query_as(
         "UPDATE campus.feed_source s SET attempt=now(),heartbeat=now(),lease=uuidv7(),lease_until=now()+interval '90 seconds',
-           next_check=((a.today+1)+time '08:00') AT TIME ZONE 'Asia/Shanghai' FROM campus.feed_access a
+           next_check=campus.feed_slot(date_trunc('hour',now(),'Asia/Shanghai')+interval '1 hour')
+         FROM campus.feed_access a
          WHERE s.channel=$1 AND s.channel=a.channel AND a.permitted AND s.enabled AND NOT s.paused AND s.next_check<=now()
           AND (s.lease IS NULL OR s.lease_until<=now())
          RETURNING s.lease::text,a.today::text,s.request_gap")
@@ -414,7 +415,11 @@ async fn cleanup(db: &PgPool) -> Result<()> {
     Ok(())
 }
 
-pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
+async fn refresh_due(
+    db: &PgPool,
+    channel: Channel,
+    deadline: tokio::time::Instant,
+) -> Result<bool> {
     let Some(task) = claim(db, channel).await? else {
         return Ok(false);
     };
@@ -432,7 +437,9 @@ pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
     } else {
         JOB_ORIGIN
     };
-    let outcome = task.collect(|request| fetch(request, origin)).await;
+    let outcome = tokio::time::timeout_at(deadline, task.collect(|request| fetch(request, origin)))
+        .await
+        .unwrap_or(Err("collection_window_closed"));
     sqlx::query("UPDATE campus.feed_run SET finished=now(),error=$2 WHERE lease=$1::text::uuid")
         .bind(&task.lease)
         .bind(outcome.as_ref().err())
@@ -460,17 +467,51 @@ pub async fn refresh(db: &PgPool, channel: Channel) -> Result<bool> {
     Ok(true)
 }
 
+pub async fn refresh(db: &PgPool, channels: &[Channel]) -> Result<bool> {
+    // 整轮只检查一次启动时段，让 20:00 的八个栏目仍能串行完成，最迟 21:00 停止。
+    let start = tokio::time::Instant::now();
+    let remaining: Option<i64> = sqlx::query_scalar(
+        "SELECT floor(extract(epoch FROM (
+             (((now() AT TIME ZONE 'Asia/Shanghai')::date + time '21:00') AT TIME ZONE 'Asia/Shanghai') - now()
+         )))::bigint WHERE campus.feed_slot(now())<=now()",
+    )
+    .fetch_optional(db)
+    .await
+    .map_err(|_| DB)?;
+    let Some(seconds) = remaining else {
+        return Ok(false);
+    };
+    let deadline = start + Duration::from_secs(seconds as u64);
+    let mut updated = false;
+    let mut failed = None;
+    for &channel in channels {
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        match refresh_due(db, channel, deadline).await {
+            Ok(changed) => updated |= changed,
+            Err(e) => {
+                eprintln!("campus {} {e}", channel.key());
+                failed = Some(e);
+            }
+        }
+    }
+    failed.map_or(Ok(updated), Err)
+}
+
 pub async fn run(db: PgPool) {
     if std::env::var("YOUPU_CAMPUS_WORKER").as_deref() == Ok("1") {
         let pool = db.clone();
         tokio::spawn(async move {
             loop {
-                for channel in CHANNELS {
-                    if let Err(e) = refresh(&pool, channel).await {
-                        eprintln!("campus {} {e}", channel.key());
-                    }
+                if let Err(e) = refresh(&pool, &CHANNELS).await {
+                    eprintln!("campus {e}");
                 }
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                let utc = std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs();
+                tokio::time::sleep(Duration::from_secs(60 - utc % 60)).await;
             }
         });
     }
@@ -495,6 +536,56 @@ pub async fn run(db: PgPool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "isolated aihelper_test"]
+    async fn public_feed_runs_hourly_in_beijing_and_skips_nights() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        crate::sync::init(&db).await.unwrap();
+        // 空栏目也会走工作进程和 CLI 共用的时段查询，不发起校方请求。
+        assert!(!refresh(&db, &[]).await.unwrap());
+        let mut tx = db.begin().await.unwrap();
+        sqlx::query("SET LOCAL TIME ZONE 'America/New_York'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for (at, expected, due) in [
+            ("00:00", "2026-12-31 08:00", false),
+            ("07:59:59", "2026-12-31 08:00", false),
+            ("08:00", "2026-12-31 08:00", true),
+            ("12:43", "2026-12-31 12:00", true),
+            ("19:59:59", "2026-12-31 19:00", true),
+            ("20:00:59", "2026-12-31 20:00", true),
+            ("20:01", "2027-01-01 08:00", false),
+            ("23:59:59", "2027-01-01 08:00", false),
+        ] {
+            let result: (String, bool) = sqlx::query_as(
+                "SELECT to_char(campus.feed_slot(t) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),
+                        campus.feed_slot(t)<=t FROM (SELECT $1::text::timestamptz t) clock",
+            )
+            .bind(format!("2026-12-31 {at}+08"))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(result, (expected.into(), due), "{at}");
+        }
+        let hours: Vec<(i32, i32)> = sqlx::query_as(
+            "SELECT extract(hour FROM t AT TIME ZONE 'Asia/Shanghai')::int,
+                    extract(epoch FROM (campus.feed_slot(t+interval '1 hour')-t))::int/3600
+             FROM generate_series(timestamptz '2026-12-31 00:00+08',timestamptz '2026-12-31 23:00+08',
+                  interval '1 hour') t WHERE campus.feed_slot(t)=t ORDER BY t",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        let mut expected: Vec<_> = (8..20).map(|hour| (hour, 1)).collect();
+        expected.push((20, 12));
+        assert_eq!(hours, expected);
+    }
+
     #[tokio::test]
     #[ignore = "isolated aihelper_test"]
     async fn public_feed_requires_only_due_enabled_sources() {
@@ -707,14 +798,14 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(text, "公开正文");
-        let tomorrow: bool = sqlx::query_scalar(
-            "SELECT (next_check AT TIME ZONE 'Asia/Shanghai')=(today+1)+time '08:00'
+        let next_slot: bool = sqlx::query_scalar(
+            "SELECT next_check>attempt AND next_check=campus.feed_slot(date_trunc('hour',attempt,'Asia/Shanghai')+interval '1 hour')
              FROM campus.feed_access WHERE channel='fair'",
         )
         .fetch_one(&db)
         .await
         .unwrap();
-        assert!(tomorrow);
+        assert!(next_slot);
         let revision = || {
             sqlx::query_scalar::<_, i32>(
                 "SELECT revision FROM campus.feed_visible WHERE channel='fair'",

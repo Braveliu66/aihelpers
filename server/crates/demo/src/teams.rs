@@ -441,6 +441,7 @@ async fn read(
  .bind(u.id).fetch_all(db).await.map_err(err)?);
  sqlx::query_scalar("SELECT t.card||jsonb_build_object('leader',leader=$1,'draft',CASE WHEN leader=$1 THEN draft END,'pending',version IS NOT NULL,'noteAdmin',note,
  'muted',m.muted,'unread',(SELECT count(*) FROM teams.post WHERE room=t.id AND kind='chat' AND NOT recalled AND seq>m.seen AND author<>$1),
+ 'lastChatSeq',coalesce((SELECT max(seq) FROM teams.post WHERE room=t.id AND kind='chat' AND NOT recalled AND seq>m.since_seq),0),
  'waiting',CASE WHEN leader=$1 AND NOT closed AND (info->>'deadline')::bigint>extract(epoch from now()) THEN (SELECT count(*) FROM teams.request WHERE room=t.id AND state='pending') ELSE 0 END)
  FROM teams.member m JOIN teams.published t ON t.id=m.room WHERE m.person=$1 AND NOT hidden AND finish>extract(epoch from now())-604800 ORDER BY finish>extract(epoch from now()) DESC,finish")
  .bind(u.id).fetch_all(db).await

@@ -216,6 +216,18 @@ pub async fn init(db: &PgPool) -> Result<()> {
             .map_err(|_| "collection_schema_failed")?;
     }
     if !sqlx::query_scalar::<_, bool>(
+        "SELECT to_regprocedure('campus.feed_slot(timestamptz)') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| "schema_failed")?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/053_feed_schedule.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "collection_schema_failed")?;
+    }
+    if !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='school_room_run'::regclass
          AND attname='run_token' AND NOT attisdropped)",
     )

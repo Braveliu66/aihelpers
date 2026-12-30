@@ -67,9 +67,10 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
     var conversations by rememberSaveable(owner) { mutableStateOf(root) }
     var category by rememberSaveable { mutableStateOf("全部") }
     var unread by rememberSaveable { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
-    var detail by rememberSaveable { mutableStateOf(initialId?.takeIf { it.isNotBlank() }) }
-    var confirm by remember { mutableStateOf(emptySet<String>()) }
+    var selected by remember(owner) { mutableStateOf(emptySet<String>()) }
+    var detail by rememberSaveable(owner) { mutableStateOf(initialId?.takeIf { it.isNotBlank() }) }
+    var confirm by remember(owner) { mutableStateOf(emptySet<String>()) }
+    var directoryRefresh by remember(owner) { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     val problem by messageProblem.collectAsState()
     val current=all.find { it.id==detail }
@@ -112,7 +113,10 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
         if(busy) return
         scope.launch {
             busy=true
-            try { safelyMessage(owner) { syncMessages(app,owner) } } finally { busy=false }
+            try {
+                safelyMessage(owner) { syncMessages(app,owner) }
+                directoryRefresh++
+            } finally { busy=false }
         }
     }
     LaunchedEffect(initialId,owner) {
@@ -143,9 +147,8 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
                     conversations=it=="chat"; selected=emptySet()
                 }
                 Spacer(Modifier.height(8.dp))
-                if(root) FirstNotificationPrompt(app,owner) { settings=true }
                 if(conversations) {
-                    ConversationDirectory(app,owner,all,open)
+                    ConversationDirectory(app,owner,all,model.live,directoryRefresh,open)
                     return@body
                 }
             }
@@ -193,7 +196,7 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
                         TextButton({confirm=selected}) { Text("删除",color=c.error) }
                     }
                 }
-                Text("长按多选。管理员可查看所发通知的送达及首次打开时间。批量标记已读不会发送阅读回执。",
+                Text("长按可删除或多选。管理员可查看所发通知的送达及首次打开时间。批量标记已读不会发送阅读回执。",
                     style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
                 LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     if(list.isEmpty()) item {
@@ -203,10 +206,13 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
                         }
                     }
                     items(list,key={it.id}) { m ->
+                        var menu by remember(owner) { mutableStateOf(false) }
                         fun toggle() { selected=if(m.id in selected) selected-m.id else selected+m.id }
                         val bg=if(m.id in selected) c.primaryContainer else c.surface
                         Surface(color=bg,shape=RoundedCornerShape(18.dp)) {
-                            Column(Modifier.fillMaxWidth().mintPress().combinedClickable(onLongClickLabel="多选",onLongClick=::toggle,onClick={
+                            Column(Modifier.fillMaxWidth().mintPress().combinedClickable(
+                                onLongClickLabel=if(selected.isEmpty()) "删除或多选" else "切换选择",
+                                onLongClick={ if(selected.isEmpty()) menu=true else toggle() },onClick={
                                 if(selected.isNotEmpty()) toggle()
                                 else if(!m.admin && m.target.isNotBlank()) { act(setOf(m.id),"read");open(m.target) }
                                 else detail=m.id
@@ -223,6 +229,10 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
                                 }
                                 Text(m.title,fontWeight=if(m.read) FontWeight.Medium else FontWeight.Bold,fontSize=17.sp)
                                 if(m.body.isNotBlank()) Text(m.body,maxLines=2,overflow=TextOverflow.Ellipsis,color=c.onSurfaceVariant,fontSize=14.sp)
+                            }
+                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                                DropdownMenuItem(text={ Text("多选") },onClick={menu=false;toggle()})
+                                DropdownMenuItem(text={ Text("删除",color=c.error) },onClick={menu=false;confirm=setOf(m.id)})
                             }
                         }
                     }

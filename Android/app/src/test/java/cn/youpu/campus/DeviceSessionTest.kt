@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeviceSessionTest {
+    @Test fun onlySchoolLoginTimeoutSuggestsCompletingTheSliderOnYourComputer() {
+        for (reason in listOf("login_page_timeout", "login_controls_timeout", "login_unconfirmed")) {
+            val message = requireNotNull(loginFailureForState("failed", false, reason))
+            assertTrue(message.contains("超时"))
+            assertTrue(message.contains("自己的电脑上重新登录学校教务处网站"))
+            assertTrue(message.contains("如出现滑块验证码，请完成验证"))
+            assertTrue(message.contains("登录成功后回到 App 重试"))
+            assertNull(loginFailureForState("schedule_failed", true, reason))
+            assertFalse(requireNotNull(schoolSyncFailure(reason)).contains("滑块"))
+        }
+        for (reason in listOf("timeout", "queue_timeout", "code_rejected", "school_network_timeout",
+            "browser_closed", "identity_mismatch", "login_form_unavailable")) {
+            assertFalse(loginFailureForState("failed", false, reason).orEmpty().contains("滑块"))
+        }
+    }
+
     @Test fun onlyConfirmedCleanupReportsClearedCookies() {
         assertEquals("校方登录页异常，已清除本次登录的 Cookie，请重新登录。", schoolLoginFailure("login_form_unavailable"))
         assertTrue(schoolLoginFailure("cookie_clear_failed")!!.contains("未能清除"))

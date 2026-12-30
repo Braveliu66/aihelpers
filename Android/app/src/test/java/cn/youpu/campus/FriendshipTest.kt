@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FriendshipTest {
+    @Test fun onlyNewConfirmedMutualRoundsDeserveCongratulations() {
+        val round = "2027-01-01"
+        val status = friendJson("resultRoundId" to round, "eligible" to true)
+        for (state in listOf("none","ready","computing","empty","expired")) {
+            assertFalse(congratulateMutual(status.put("resultState",state), ""))
+        }
+        status.put("resultState","matched")
+        assertFalse(congratulateMutual(status, null)) // 首次同步不重播历史结果
+        assertTrue(congratulateMutual(status, ""))
+        assertFalse(congratulateMutual(status, "2026-12-25", visible = false))
+        assertTrue(congratulateMutual(status, "2026-12-25"))
+        assertFalse(congratulateMutual(status, round))
+        assertFalse(congratulateMutual(status, "2027-01-08"))
+        assertFalse(congratulateMutual(status.put("paused",true), ""))
+        status.put("paused",false).put("eligible",false)
+        assertFalse(congratulateMutual(status, ""))
+        status.put("eligible",true).remove("resultRoundId")
+        assertFalse(congratulateMutual(status, ""))
+    }
+
     @Test fun questionnaireResumesAtGapsAndSavesOnlyTwoAnsweredPriorities() {
         val items=(1..10).map { friendJson("id" to "q$it", "dimension" to "d${it%2}",
             "core" to (it<=8), "group" to if(it<=8) "认识一下" else "校园日常") }

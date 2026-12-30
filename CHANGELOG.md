@@ -2,6 +2,12 @@
 
 这里记录待发布变更和已发布版本的链接。产品发布后以 GitHub Releases 为准。研发规范版本与产品版本分别编号。
 
+## [问小懂 Android 0.32](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.32)
+
+- 新安装首次使用时提示开启通知，选择暂不开启后不重复提醒。
+- 消息列表支持长按删除，会话只在本人本机移除。双方同频互选成功后显示祝贺和聊天入口。
+- 教务登录超时增加处理提示。校园公开资讯改为北京时间 08:00 至 20:00 每整点更新。
+
 ## [问小懂 Android 0.31](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.31)
 
 - 包含未单独公开发布的 0.30。校园任务可多人接单、分别沟通和验收。同频交友新轮次先答 8 题，其他题目自愿补充。

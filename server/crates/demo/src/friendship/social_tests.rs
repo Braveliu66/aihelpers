@@ -191,6 +191,7 @@ async fn mutual_delivery_expiry_permissions_and_events() {
     );
     let chat = call(&api, &bob, "GET", "/conversations", Value::Null, 200).await;
     assert_eq!(chat["items"][0]["unread"], 1);
+    assert_eq!(chat["items"][0]["lastChatAt"], sent["at"]);
     call(
         &api,
         &bob,
@@ -215,6 +216,7 @@ async fn mutual_delivery_expiry_permissions_and_events() {
         assert_eq!(event["messageId"], json!(mid));
         let chat = call(&api, owner, "GET", "/conversations", Value::Null, 200).await;
         assert_eq!(chat["items"][0]["recallVersion"], 1);
+        assert_eq!(chat["items"][0]["lastChatAt"], 0);
     }
     let old = call(&api, &alice, "POST", &path, send(), 200).await;
     sqlx::query("UPDATE friendship.delivery SET sent_at=now()-interval '73 hours' WHERE thread=$1 AND status='waiting'")

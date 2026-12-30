@@ -32,7 +32,7 @@ function setup(stages = []) {
     if (path === 'auth/refresh') return JSON.stringify(next)
     return '{}'
   }
-  const api = runInNewContext(source + '\n;({SignIn, restoreAccount, logoutAccount, refreshAccount})', {
+  const api = runInNewContext(source + '\n;({SignIn, loginError, restoreAccount, logoutAccount, refreshAccount})', {
     request, asset, endpoint: 'example.org:8443', canIUse: () => true, setTimeout: resolve => resolve(),
     trackSchoolCompletion:async(s,t)=>completions.push([s.account?.username,t]),
     util: { TextEncoder: { create: () => ({ encodeInto: s => Buffer.from(s) }) },
@@ -93,6 +93,22 @@ test('school sends password once, respects the verification sequence and exchang
   assert.equal(saved().get(5), 2)
   assert.equal(saved().get(6), 0)
   assert.deepEqual(await restoreAccount(), login.s.account)
+})
+
+test('only school login timeouts suggest completing a slider on a personal computer', async () => {
+  for (const reason of ['login_page_timeout', 'login_controls_timeout', 'login_unconfirmed']) {
+    const { login, calls, loginError } = setup([{ state: 'failed', reason }])
+    await login.submit()
+    assert.match(login.message, /教务登录超时.*自己的电脑.*重新登录学校教务处网站.*如出现滑块验证码.*完成验证.*回到 App 重试/)
+    assert.doesNotMatch(loginError(reason, false), /滑块/)
+    assert.equal(calls.at(-1).path, 'auth/logout')
+    assert.equal(login.s.account, undefined)
+  }
+  for (const reason of ['timeout', 'queue_timeout', 'school_network_timeout', 'login_form_unavailable', 'browser_closed']) {
+    const { login } = setup([{ state: 'failed', reason }])
+    await login.submit()
+    assert.doesNotMatch(login.message, /滑块/)
+  }
 })
 
 test('cancelled starts, duplicate password requests and unverified failures close the ticket', async () => {

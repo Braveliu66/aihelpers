@@ -1119,6 +1119,7 @@ paths:
                       type: object
                       properties:
                         muted: {type: boolean, description: mine 中本人的群聊免打扰状态}
+                        lastChatSeq: {type: integer, format: int64, minimum: 0, description: mine 中本次入队后最新未撤回群聊序号，无消息为 0}
                         seq: {type: integer, format: int64, description: 关联的可见留言或群聊序号}
                         read: {type: boolean, description: 仅群聊提醒返回，按本人已读序号判定。首次推进唤醒本人的在线设备。}
                         kind: {type: string}
@@ -2098,7 +2099,7 @@ paths:
                   warning: {type: string, nullable: true, description: 其余栏目部分未完成的原因，已核实课表可读}
                   term: {type: string}
                   week: {type: string}
-                  reason: {type: string, description: rooms_busy 表示教室仍在更新，rooms_unavailable 表示未取得完整快照，outside_term 表示当前不在教学期。jwts_browser_error 表示浏览器未能打开新教务平台。profile_unavailable 表示已登录但后台未能同步个人信息，不影响进入首页。identity_mismatch 和 identity_inactive 分别表示学号不符和身份停用，均不可兑换会话。no_schedule 表示暂无可用课表，其他栏目可继续。login_form_unavailable 表示统一认证页面缺失可用密码框，已清理本次登录 Cookie，需本人重新登录。cookie_clear_failed 表示清理失败。}
+                  reason: {type: string, description: rooms_busy 表示教室仍在更新，rooms_unavailable 表示未取得完整快照，outside_term 表示当前不在教学期。jwts_browser_error 表示浏览器未能打开新教务平台。profile_unavailable 表示已登录但后台未能同步个人信息，不影响进入首页。identity_mismatch 和 identity_inactive 分别表示学号不符和身份停用，均不可兑换会话。no_schedule 表示暂无可用课表，其他栏目可继续。login_form_unavailable 表示统一认证页面缺失可用密码框，已清理本次登录 Cookie，需本人重新登录。login_page_timeout、login_controls_timeout、login_unconfirmed 分别表示等待认证页、控件或登录确认超时。直登自动认证阶段达到总时限也返回 login_unconfirmed。这些原因不能确认校方要求滑块验证。等待本人输入超时仍为 timeout，排队超时为 queue_timeout。cookie_clear_failed 表示清理失败。}
         '401': {description: 无有效令牌}
   /api/v1/school/login/verify:
     post:
@@ -2361,7 +2362,7 @@ paths:
     post:
       operationId: logout
       security: [{session: []}]
-      description: 平台访问或续期凭证退出时，撤销对应设备会话和同一教务配置的临时票据，终止采集，清理该配置的 Cookie。仅用教务流程票据调用时取消本次流程，不退出平台账号。
+      description: 平台访问或续期凭证退出时，撤销对应设备会话和同一教务配置的临时票据，终止采集，清理该配置的 Cookie。仅用教务流程票据调用时取消本次流程，不退出平台账号。已启动浏览器但尚未确认进入门户时，服务端结束该次登录并清理本账号本设备的教务 Cookie。
       requestBody:
         required: false
         content:
@@ -2948,6 +2949,7 @@ components:
               partner: {type: "string"}
               unread: {type: "integer"}
               recallVersion: {type: integer, minimum: 0, description: 本会话累计撤回次数}
+              lastChatAt: {type: integer, format: int64, minimum: 0, description: 本会话最新未撤回的有效消息发送时间，Unix 毫秒，无消息为 0}
               at: {type: "integer",format: "int64"}
               invitations:
                 type: "array"

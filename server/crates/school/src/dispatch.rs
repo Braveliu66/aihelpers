@@ -17,12 +17,17 @@ struct Lane {
 }
 tokio::task_local! { static ACTIVE: Lane; }
 
-// 每 512 MiB 可用内存允许一个窗口，最多四个。降容只限制新准入。
-fn capacity(free: u64, isolated: bool) -> i64 {
+// Lightpanda 按 800 MB / 40 人估算，Chromium 保留原预算。降容只限制新准入。
+fn capacity(free: u64, isolated: bool, lightpanda: bool) -> i64 {
     if isolated {
         return 1;
     }
-    (free / (512 << 20)).clamp(1, 4) as i64
+    let (per_window, limit) = if lightpanda {
+        (20_000_000, 40)
+    } else {
+        (512 << 20, 4)
+    };
+    (free / per_window).clamp(1, limit) as i64
 }
 
 fn browser_limit() -> i64 {
@@ -45,6 +50,7 @@ fn browser_limit() -> i64 {
     let n = capacity(
         free,
         std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some(),
+        crate::browser::lightpanda_path().is_some(),
     );
     *sample = Some((std::time::Instant::now(), n));
     n
@@ -439,11 +445,45 @@ mod tests {
     }
     #[test]
     fn browser_budget_shrinks_without_eviction() {
-        assert_eq!(capacity(3 << 30, false), 4);
-        assert_eq!(capacity(1536 << 20, false), 3);
-        assert_eq!(capacity(1 << 30, false), 2);
-        assert_eq!(capacity(768 << 20, false), 1);
-        assert_eq!(capacity(4 << 30, true), 1);
+        assert_eq!(capacity(3 << 30, false, false), 4);
+        assert_eq!(capacity(1536 << 20, false, false), 3);
+        assert_eq!(capacity(1 << 30, false, false), 2);
+        assert_eq!(capacity(768 << 20, false, false), 1);
+        assert_eq!(capacity(4 << 30, true, false), 1);
+    }
+    #[test]
+    fn lightpanda_has_forty_slots_for_an_800_mb_budget() {
+        assert_eq!(capacity(3 << 30, false, true), 40);
+        assert_eq!(capacity(800_000_000, false, true), 40);
+        assert_eq!(capacity(799_999_999, false, true), 39);
+        assert_eq!(capacity(400_000_000, false, true), 20);
+        assert_eq!(capacity(0, false, true), 1);
+        assert_eq!(capacity(3 << 30, true, true), 1);
+    }
+    #[tokio::test]
+    #[ignore = "requires isolated aihelper_test"]
+    async fn fortieth_window_admitted_and_next_waits_for_release() {
+        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
+        crate::sync::init(&db).await.unwrap();
+        let limit = capacity(800_000_000, false, true);
+        let mut active = Vec::new();
+        for n in 0..40 {
+            let name = format!("window-{n}");
+            let lane = Lane::register(&db, Some(&name), 1).await.unwrap();
+            assert_eq!(lane.admit(limit).await.unwrap(), 0);
+            active.push(lane);
+        }
+        let waiting = Lane::register(&db, Some("window-40"), 1).await.unwrap();
+        assert_eq!(waiting.admit(limit).await.unwrap(), 1);
+        active.pop().unwrap().release().await;
+        assert_eq!(waiting.admit(limit).await.unwrap(), 0);
+        waiting.release().await;
+        for lane in active {
+            lane.release().await;
+        }
     }
     #[tokio::test]
     #[ignore = "requires isolated aihelper_test"]

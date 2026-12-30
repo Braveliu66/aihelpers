@@ -177,7 +177,11 @@ internal suspend fun friendMessages(app:Application,owner:String,events:List<JSO
     val batch=events.mapNotNull { e ->
         val raw=e.field("type")
         val type=if(raw=="relationship") "mutual" else raw
-        val label=if(raw=="relationship") "好友与搭子关系有更新" else noticeTypes[type] ?: return@mapNotNull null
+        val label=when(raw) {
+            "relationship" -> "好友与搭子关系有更新"
+            "mutual" -> "恭喜，匹配成功！你们都选择了对方。"
+            else -> noticeTypes[type] ?: return@mapNotNull null
+        }
         if (!options.getBoolean(type,true) || !shouldNotifyFriend(raw,e.optional("ref"),activeThread,true)) return@mapNotNull null
         if(raw=="message") {
             val thread=e.field("ref")
