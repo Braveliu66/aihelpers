@@ -22,6 +22,7 @@ internal data class Queue(val items: List<Item> = emptyList(), val role: String 
                           val feedback: FeedbackSummary? = null, val reports: ReportSummary? = null) {
     val superAdmin get() = role == "super_admin"
     val canManagePosts get() = superAdmin || role == "admin"
+    fun canViewResources(online: Boolean) = online && superAdmin
     val keys get() = items.mapTo(mutableSetOf()) { it.key }
 
     fun update(event: JSONObject): Queue {

@@ -2,6 +2,12 @@
 
 这里记录待发布变更和已发布版本的链接。产品发布后以 GitHub Releases 为准。研发规范版本与产品版本分别编号。
 
+## [问小懂 Android 0.33 与问小懂管理 0.5](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.33)
+
+- 学生端精简教务登录说明，说明手机资料和登录凭据的加密方式及退出后保留的资料。
+- 管理端新增「待审核 → 服务器资源」，在线超级管理员可查看 CPU、内存、磁盘、API 进程和数据库连接池。页面支持手动刷新和每 15 秒自动刷新。
+- 学生网页容器启用日志轮换。管理端 Agent 和旧版 Windows API 限制读取超长日志时的内存占用。
+
 ## [问小懂 Android 0.32](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.32)
 
 - 新安装首次使用时提示开启通知，选择暂不开启后不重复提醒。

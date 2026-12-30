@@ -3,6 +3,9 @@ services:
   student-web:
     image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
     restart: unless-stopped
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}
     user: node
     working_dir: /web
     command: ["node", "serve.mjs"]

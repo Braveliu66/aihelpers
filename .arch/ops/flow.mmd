@@ -1,8 +1,10 @@
 ---
 title: 运行与监控 · 服务、采集和告警的边界
 ---
-%% 核对依据（仓库根目录） infra/linux/student-web.yaml web/serve.mjs web/public_smoke.py infra/linux/https.yaml scripts/move-compose.py scripts/set-tunnel.ps1 infra/linux/start-https.sh scripts/windows-server.py scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml infra/linux/frp.yaml infra/linux/frpc.example.toml scripts/set-frp-token.ps1 scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt
-%% @gap 学生端 0.28 已验证断线回退与恢复，管理端 0.3 需单独核对。移动网络长期表现及换证仍待核验
+%% 核对依据（仓库根目录） infra/linux/student-web.yaml web/serve.mjs web/public_smoke.py infra/linux/https.yaml scripts/move-compose.py scripts/set-tunnel.ps1 infra/linux/start-https.sh scripts/windows-server.py scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml infra/linux/frp.yaml infra/linux/frpc.example.toml scripts/set-frp-token.ps1 scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt server/crates/demo/src/moderation/resources.rs scripts/test_windows_server.py
+%% @test server/crates/admin/src/runtime.rs | agent_lines_keep_bounded_utf8_and_resume_after_truncation | 子进程异常长行按限额读取并保留后续日志
+%% @test server/crates/admin/src/runtime.rs | rotate_utf8_logs_by_bytes_across_restarts | 运行日志轮换后仅保留最新三份
+%% @gap 本次核对双线路健康和匿名访问权限，未模拟客户端切线、长期移动网络和换证
 %% @test server/crates/admin/src/monitor.rs | live_sampling_expires_without_heartbeats | 失去心跳后恢复常规采样频率
 %% @adr docs/decisions/ADR-0005-个人公网配对与迁移.md
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
@@ -14,7 +16,7 @@ flowchart TD
     Browser["学生浏览器 · wenxiaodong.braveniu.top"] -->|HTTPS 经 Cloudflare Tunnel| Web["独立 student-web · 仅 edge 网络"]
     Web -->|学生路由白名单 · 校验 appa 证书| API
     Compare --> Beijing["Sealos 北京 frps"]
-    Android["Android 学生端 0.28 与问小懂管理 0.3"] -->|优先| Beijing
+    Android["Android 学生端 0.33 与问小懂管理 0.5"] -->|优先| Beijing
     Android -->|建连失败，30 秒内走备用线路| Public
     Beijing <-->|独立隧道| Client["可选 frpc · 仅 edge 网络"]
     Client -->|TCP 透传 HTTPS| API
@@ -27,6 +29,10 @@ flowchart TD
     Admin -->|Compose 管理网络| Metrics
     Admin -->|仅旧环境| Agent["Windows 采样进程与日志轮换"]
     API -->|私有网络| Metrics["业务与资源指标"]
+    API -->|超级管理员设备只读| Snapshot["按需读取系统、磁盘、API 和连接池用量，仅缓存一份 5 秒"]
+    Core --> Rotate["服务日志自动轮换 · 每个容器 10 MiB × 3"]
+    Web --> Rotate
+    Agent --> Bounded["每行最多保留 8 KiB，超长尾部跳过"]
     Agent --> Metrics
     Metrics --> Monitor["Prometheus 采样与规则计算"]
     Monitor --> Alert["Alertmanager 处理告警"]

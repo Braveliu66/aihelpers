@@ -43,7 +43,7 @@ async fn student_credentials_do_not_grant_review_access() {
         .unwrap();
     assert_eq!(disabled.status(), Code::NOT_FOUND);
     let app = app.merge(routes(db));
-    for path in ["queue", "stream", "results", "feedback"] {
+    for path in ["queue", "stream", "results", "feedback", "resources"] {
         call(&app, path, "student-session", None, Code::UNAUTHORIZED).await;
     }
     call(
@@ -74,6 +74,85 @@ async fn student_credentials_do_not_grant_review_access() {
         .await
         .unwrap();
     assert_eq!(r.status(), Code::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated aihelper_test"]
+async fn resource_snapshot_requires_current_super_admin_and_only_contains_metrics() {
+    let db = crate::library_tests::database().await;
+    let app = routes(db.clone());
+    let token = Uuid::new_v4().simple().to_string().repeat(2);
+    let read = |status| call(&app, "resources", &token, None, status);
+    read(DENIED).await;
+    let admin: Uuid = sqlx::query_scalar(
+        "INSERT INTO management.mobile_admin(name,role) VALUES(uuidv7()::text,'super_admin') RETURNING id",
+    ).fetch_one(&db).await.unwrap();
+    let device: Uuid = sqlx::query_scalar(
+        "INSERT INTO management.review_device(actor,label,token_digest,paired,admin_id)
+         VALUES('test','合成设备',sha256(convert_to($1,'UTF8')),now(),$2) RETURNING id",
+    )
+    .bind(&token)
+    .bind(admin)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let snapshot = read(Code::OK).await;
+    let keys = [
+        "sampled_at",
+        "scope",
+        "cpu_percent",
+        "memory_used_bytes",
+        "memory_total_bytes",
+        "disk_used_bytes",
+        "disk_total_bytes",
+        "api_memory_bytes",
+        "uptime_seconds",
+        "pool_size",
+        "pool_idle",
+    ];
+    assert_eq!(snapshot.as_object().unwrap().len(), keys.len());
+    assert!(keys.iter().all(|k| snapshot.get(*k).is_some()));
+    assert!(matches!(
+        snapshot["scope"].as_str(),
+        Some("host" | "container")
+    ));
+    assert!(snapshot["sampled_at"].as_u64().unwrap() > 0);
+    assert!(snapshot["pool_idle"].as_u64().unwrap() <= snapshot["pool_size"].as_u64().unwrap());
+    assert!(
+        snapshot["memory_used_bytes"].as_u64().unwrap()
+            <= snapshot["memory_total_bytes"].as_u64().unwrap()
+    );
+    assert!(snapshot["api_memory_bytes"].as_u64().unwrap() > 0);
+    assert!(snapshot["disk_total_bytes"].as_u64().unwrap() > 0);
+    assert!(
+        snapshot["disk_used_bytes"].as_u64().unwrap()
+            <= snapshot["disk_total_bytes"].as_u64().unwrap()
+    );
+    assert!(snapshot["uptime_seconds"].is_u64());
+    assert!((0.0..=100.0).contains(&snapshot["cpu_percent"].as_f64().unwrap()));
+    assert_eq!(snapshot["sampled_at"], read(Code::OK).await["sampled_at"]);
+    sqlx::query("UPDATE management.mobile_admin SET role='admin' WHERE id=$1")
+        .bind(admin)
+        .execute(&db)
+        .await
+        .unwrap();
+    read(Code::FORBIDDEN).await;
+    sqlx::query("UPDATE management.review_device SET revoked=now() WHERE id=$1")
+        .bind(device)
+        .execute(&db)
+        .await
+        .unwrap();
+    read(DENIED).await;
+    sqlx::query("DELETE FROM management.review_device WHERE id=$1")
+        .bind(device)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM management.mobile_admin WHERE id=$1")
+        .bind(admin)
+        .execute(&db)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

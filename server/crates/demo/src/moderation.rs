@@ -3,6 +3,7 @@
 mod errand_tests;
 mod posts;
 mod reports;
+mod resources;
 #[cfg(test)]
 #[path = "moderation/reports_tests.rs"]
 mod reports_tests;
@@ -58,6 +59,7 @@ pub fn routes(db: PgPool) -> Router {
         .route("/pair", post(pair))
         .route("/queue", get(queue))
         .route("/stream", get(live))
+        .route("/resources", get(resources::snapshot))
         .route("/feedback", get(feedback))
         .route("/feedback/read", post(mark_feedback_read))
         .route("/posts", get(posts::list))

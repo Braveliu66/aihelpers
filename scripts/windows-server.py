@@ -82,6 +82,15 @@ def endpoint(name, internal="5432"):
     return port
 
 
+def capture_api(stream):
+    # Bound reads even when a child writes indefinitely without a newline.
+    limit = 8192
+    while chunk := stream.readline(limit):
+        logging.info("%s", chunk.decode(errors="replace").strip()[:512])
+        while len(chunk) == limit and not chunk.endswith(b"\n"):
+            chunk = stream.readline(limit)
+
+
 def start_api(data):
     for name in (DB, RELAY):
         if command("docker", "inspect", "-f", "{{.State.Running}}", name) != "true":
@@ -118,10 +127,7 @@ def start_api(data):
                YOUPU_MARKET_RELAYS=json.dumps({"hitwh": f"postgres://market_app:{relay}@{endpoint(RELAY)}/market_hitwh"}))
     proc = sp.Popen([API], cwd=data, env=env, stdin=sp.DEVNULL, stdout=sp.PIPE,
                     stderr=sp.STDOUT, creationflags=sp.CREATE_NO_WINDOW)
-    def capture():
-        for line in proc.stdout:
-            logging.info("%s", line.decode(errors="replace").strip()[:512])
-    threading.Thread(target=capture, daemon=True).start()
+    threading.Thread(target=capture_api, args=(proc.stdout,), daemon=True).start()
     return proc
 
 

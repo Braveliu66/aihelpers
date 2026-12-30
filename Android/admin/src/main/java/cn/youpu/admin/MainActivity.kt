@@ -167,7 +167,7 @@ private fun PairPhone(notice: String, pair: suspend (String) -> Unit) {
             }
         }) { Text(if (busy) "正在配对…" else "配对这部手机") }
         Text(problem.ifEmpty { notice },color=MaterialTheme.colorScheme.error)
-        Text("普通管理员可审核投稿、管理帖子。超级管理员还可处理举报、申诉和查看用户反馈。原文和图片不会保存在手机上。",
+        Text("普通管理员可审核投稿、管理帖子。超级管理员还可处理举报、申诉，查看用户反馈和服务器资源。原文和图片不会保存在手机上。",
             style=MaterialTheme.typography.bodySmall)
     }
 }
@@ -182,6 +182,8 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
     var busy by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Pair<Item,JSONObject>?>(null) }
     var results by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var resources by remember { mutableStateOf(false) }
+    fun back() { detail=null; results=null; resources=false }
     var refresh by remember { mutableIntStateOf(0) }
     var tab by rememberSaveable { mutableStateOf(InboxTab.REVIEW) }
     var refreshList by remember { mutableIntStateOf(0) }
@@ -209,8 +211,7 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
                     val fresh = queue.update(event)
                     val added = device.remember(fresh)
                     if (online && fresh.role != queue.role) {
-                        detail=null
-                        results=null
+                        back()
                         tab=InboxTab.REVIEW
                         say("")
                     }
@@ -227,8 +228,7 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
             catch (e: Exception) {
                 online=false
                 queue=queue.copy(feedback=null, reports=null)
-                detail=null
-                results=null
+                back()
                 when ((e as? ResponseError)?.status) {
                     401 -> { revoked(); return@LaunchedEffect }
                     404 -> { connection="手机审核服务尚未开放"; return@LaunchedEffect }
@@ -241,8 +241,7 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
     }
     val selected=detail
     val history=results
-    val home=selected==null && history==null
-    fun back() { detail=null; results=null }
+    val home=selected==null && history==null && !resources
     // 通知仅指明目标页。连接成功后依据本次授权决定是否打开。
     LaunchedEffect(destination, online, busy) {
         if (online && !busy && (destination == OPEN_FEEDBACK || destination == OPEN_REVIEW)) {
@@ -254,6 +253,7 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
     val summary = queue.feedback
     val reports = queue.reports
     suspend fun restricted(status: Int) {
+        back()
         if (status == 401) return revoked()
         tab=InboxTab.REVIEW
         queue=queue.copy(role="admin", feedback=null, reports=null)
@@ -270,7 +270,7 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
         if (!home) TextButton(onClick={back()},enabled=!busy) { Text("返回") }
         Column(Modifier.weight(1f)) {
             Text(when { selected!=null -> categories.getValue(selected.first.kind)
-                history!=null -> "处理结果"; else -> "问小懂管理" },
+                history!=null -> "处理结果"; resources -> "服务器资源"; else -> "问小懂管理" },
                 style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
             if (home && online) Text(if (queue.superAdmin) "超级管理员" else "普通管理员",
                 style=MaterialTheme.typography.labelMedium,color=Green)
@@ -326,10 +326,13 @@ private fun ColumnScope.Inbox(device: Device, token: String, notice: String, say
             } }
         }
         history!=null && online -> Results(history)
+        resources && queue.canViewResources(online) -> ResourceScreen(token, ::restricted)
         online && tab == InboxTab.POSTS && queue.canManagePosts -> PostsScreen(token, refreshList, revoked)
         online && tab == InboxTab.FEEDBACK && summary != null -> FeedbackScreen(token, summary, refreshList, ::restricted)
         online && tab == InboxTab.REPORTS && reports != null -> ReportsScreen(token, reports, refreshList, ::restricted)
-        else -> Pending(queue,connection,online && !busy) { item -> perform {
+        else -> Pending(queue,connection,online && !busy, openResources = if (queue.canViewResources(online)) {
+            { resources=true; say("") }
+        } else null) { item -> perform {
             val content=request("detail",token,item.request())
             if (online && item.key in queue.keys) detail=item to content
         } }
@@ -362,7 +365,7 @@ internal fun PageButtons(page: Int, hasMore: Boolean, enabled: Boolean, change: 
 }
 
 @Composable
-private fun Pending(queue: Queue, connection: String, enabled: Boolean, open:(Item)->Unit) {
+private fun Pending(queue: Queue, connection: String, enabled: Boolean, openResources: (() -> Unit)?, open:(Item)->Unit) {
     var filter by remember { mutableStateOf("") }
     var now by remember { mutableLongStateOf(Instant.now().epochSecond) }
     LaunchedEffect(Unit) { while(isActive) { delay(30_000); now=Instant.now().epochSecond } }
@@ -375,7 +378,13 @@ private fun Pending(queue: Queue, connection: String, enabled: Boolean, open:(It
                 Text(queue.items.size.toString(),style=MaterialTheme.typography.displaySmall,
                     color=Color.White,fontWeight=FontWeight.Bold)
             }
-            Text(connection,color=Mint,style=MaterialTheme.typography.bodySmall)
+            Column(horizontalAlignment=Alignment.End) {
+                Text(connection,color=Mint,style=MaterialTheme.typography.bodySmall)
+                if (openResources != null) TextButton(onClick=openResources,enabled=enabled,
+                    contentPadding=PaddingValues(0.dp)) {
+                    Text("服务器资源  ›",color=Color.White,fontWeight=FontWeight.SemiBold)
+                }
+            }
         }
     }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical=8.dp),
