@@ -47,3 +47,7 @@ flowchart TD
     Draft -->|完成| Save["仅保存当前身份的本机布局，演示仅限本次"]
     Show -->|安卓已登录每天检查或我的手动检查| Release["获取正式版清单"]
     Release -->|有新版本| Update["用户选择下载或收起本版提示"]
+    Update -->|本人点击下载| Packages["网关只读目录 · 学生 APK"]
+    Packages --> CheckApk{"长度、摘要、包名、版本与正式签名均一致？"}
+    CheckApk -->|是| Install["本人授权并确认系统安装"]
+    CheckApk -->|否| Retry["清理临时文件，提示重试"]

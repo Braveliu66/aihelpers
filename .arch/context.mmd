@@ -32,9 +32,7 @@ flowchart TB
     Admin["本机管理员"] --> Console["管理服务 · 本机回环"]
     Console --> DB
     Console --> Monitor["本机监控与告警"]
-    Android -->|仅学生版 HTTPS 直连| Hosted
-    Hosted -->|只读版本清单和学生 APK| Packages["正式包目录 · 独立只读挂载"]
-    Packages --> Verify["手机核对大小、摘要、包名、版本和签名后由本人确认安装"]
+    Android -->|学生版直连更新| Hosted
     Browser -->|当前页面配置且确认外发| ModelClient
     ModelClient["已配置的客户端"] -->|本人授权的输入| Model["外部模型服务"]
     API -->|获准的交友画像| Model
