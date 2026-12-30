@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
@@ -197,6 +196,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     var searchPreview by remember { mutableStateOf("") }
     var selected by remember(s.local) { mutableStateOf<CampusItem?>(null) }
     var attachPreview by remember(s.local) { mutableStateOf(false) }
+    var attachment by remember(thread.id, s.config) { mutableStateOf("") }
     val list = rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
     var follow by remember { mutableStateOf(true) }
@@ -211,6 +211,10 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     fun send() {
         val question = (advice?.input ?: s.input).trim()
         if (question.isEmpty() || busy) return
+        if (attachment.isNotEmpty()) {
+            attachPreview = true
+            return
+        }
         parseProgressReport(question)?.let { progress ->
             if (advice != null || thread.isolated || selected != null || s.material.isNotBlank()) {
                 s.error = "这条进度没有发送或保存。请在普通对话或待办详情中单独记录。"
@@ -318,10 +322,17 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         if (count == 0) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
+                if (advice == null) FrogEntry(journal,86.dp,scene = CompanionScene.Idle)
                 Text(if (advice == null) "今天想聊点什么？" else "想了解哪些细节？",fontSize = 23.sp,fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
                 if (config == null) FilledTonalButton({ page("settings") },Modifier.mintPress()) { Text("连接自己的模型") }
                 else Text(config.model,color = colors.onSurfaceVariant,fontSize = 14.sp,maxLines = 1)
+                if (advice == null && config != null && s.input.isBlank() && !busy) {
+                    Spacer(Modifier.height(14.dp))
+                    for (question in listOf("今天有哪些课程？","帮我安排本周复习计划","总结这份资料的重点")) {
+                        SuggestionChip({ s.input=question }, { Text(question) })
+                    }
+                }
             }
         } else LazyColumn(Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewportHeight = it.height },
             state = list,verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -405,11 +416,16 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
             .verticalScroll(rememberScrollState()),color = colors.error,fontSize = 14.sp)
         if (selected != null) TextButton({ selected = null }) { Text("一次性资料 · ${selected!!.title.take(16)}   ×") }
         if (advice == null && s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
-        if (advice == null && !thread.isolated && selected == null && !web && s.material.isEmpty() && !busy) {
+        if (attachment.isNotEmpty()) TextButton({ attachment = ""; attachPreview=false },enabled = !busy) {
+            Text("文本附件 · ${attachment.length} 字 · 发送前核对  ×")
+        }
+        if (advice == null && !thread.isolated && selected == null && !web && s.material.isEmpty() && !busy && attachment.isEmpty()) {
             ChatAgentChoices(s,journal,library) { page("memory") }
         }
-        ChatComposer(s,busy,web,advice != null || selected != null || s.material.isNotEmpty(),
-            { web = !web },{ page("settings") },::send,advice)
+        key(thread.id) {
+            ChatComposer(s,busy,web,advice != null || selected != null || s.material.isNotEmpty() || attachment.isNotEmpty(),
+                { web = !web },{ page("settings") },::send,advice) { attachment=it; web=false }
+        }
     }
     report?.let { draft ->
         ProgressRequest(journal,s,draft,{ report = null }) { s.progressSaved() }
@@ -467,11 +483,13 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         }
         if (advice.preview.isNotEmpty()) ConfirmAction("把新增资料发给模型？",target + advice.preview,
             "确认发送",{ advice.confirm(false) }) { advice.confirm(true) }
-    } else if ((row != null || s.material.isNotBlank()) && attachPreview && config != null) {
-        val material = listOfNotNull(s.material.takeIf { it.isNotBlank() },row?.let { it.title + "\n" + it.details }).joinToString("\n")
+    } else if ((row != null || s.material.isNotBlank() || attachment.isNotEmpty()) && attachPreview && config != null) {
+        val material = listOfNotNull(attachment.takeIf { it.isNotEmpty() },s.material.takeIf { it.isNotBlank() },
+            row?.let { it.title + "\n" + it.details }).joinToString("\n")
         ConfirmAction("仅本次发给模型？","${config.endpoint}\n${config.model} · 可能计费，不附历史，不启用搜索。\n\n$material\n\n${s.input}",
             "发送本次",{ attachPreview = false }) {
             s.send(model,s.input.trim(),false,material,row=row)
+            attachment = ""
             selected = null
             attachPreview = false
         }
@@ -527,18 +545,11 @@ private fun ChooseTaskDay(title: String, dismiss: () -> Unit, add: (AddTask) -> 
 @Composable
 private fun UserBubble(value: String) {
     val colors = MaterialTheme.colorScheme
-    val profile = LocalAccountAppearance.current
-    val hasAvatar = profile.avatar.isNotBlank()
-    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,Alignment.End)) {
-        Column(Modifier.weight(1f,fill = false).padding(start = if (hasAvatar) 12.dp else 36.dp).widthIn(max = 440.dp),
-            horizontalAlignment = Alignment.End,verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (profile.nickname.isNotBlank()) Text(profile.nickname,color = colors.onSurfaceVariant,
-                fontSize = 13.sp,maxLines = 1,overflow = TextOverflow.Ellipsis)
-            Surface(shape = RoundedCornerShape(20.dp,20.dp,6.dp,20.dp),color = colors.primaryContainer,contentColor = colors.onSurface) {
-                SelectionContainer { Text(value,Modifier.padding(horizontal = 16.dp,vertical = 10.dp),lineHeight = 24.sp) }
-            }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Surface(Modifier.widthIn(max = maxWidth * .82f),shape = RoundedCornerShape(20.dp,20.dp,6.dp,20.dp),
+            color = colors.primaryContainer,contentColor = colors.onPrimaryContainer) {
+            SelectionContainer { Text(value,Modifier.padding(horizontal = 15.dp,vertical = 9.dp),lineHeight = 24.sp) }
         }
-        if (hasAvatar) AccountAvatar(profile,"我",34)
     }
 }
 

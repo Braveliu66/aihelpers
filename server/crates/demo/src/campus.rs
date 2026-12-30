@@ -139,6 +139,33 @@ pub async fn articles(
 ) -> Result<Response, StatusCode> {
     list(s, h, f, false).await
 }
+#[derive(Deserialize)]
+pub struct ArticleIds {
+    ids: Vec<uuid::Uuid>,
+}
+
+// 版本列表保持轻量；只有订阅栏目有变化时才批量读取可见标题。
+pub async fn titles(
+    State(s): State<Accounts>,
+    h: HeaderMap,
+    Json(batch): Json<ArticleIds>,
+) -> Reply {
+    authorize(&s, &h, false).await?;
+    if batch.ids.is_empty() || batch.ids.len() > 100 {
+        return Err(INVALID);
+    }
+    let items: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',id,'revision',revision,'title',title)
+         FROM campus.feed_visible WHERE school='hitwh' AND id=ANY($1)
+         AND (site<>'employment' OR active_until IS NULL OR active_until>now() AT TIME ZONE 'Asia/Shanghai')",
+    )
+    .bind(&batch.ids)
+    .fetch_all(&s.db)
+    .await
+    .map_err(|_| DB)?;
+    Ok(Json(serde_json::json!({"items":items})))
+}
+
 pub async fn versions(
     State(s): State<Accounts>,
     h: HeaderMap,

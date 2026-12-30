@@ -573,6 +573,17 @@ paths:
           description: "本人关系与邀约"
           content: {"application/json":{schema: {$ref: "#/components/schemas/FriendConversations"}}}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/friendship/recalls:
+    get:
+      operationId: listFriendshipRecalls
+      security: [{session: []}]
+      parameters:
+        - {in: query, name: thread, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 本人有效会话的已撤回消息全量标识。补查后清理本机正文及附件，迟到消息不能恢复原文。
+          content: {application/json: {schema: {$ref: '#/components/schemas/MessageRecalls'}}}
+        default: {description: 会话无效、无权查看或请求有误}
   /api/v1/friendship/conversations:
     get:
       operationId: "friendConversations"
@@ -634,12 +645,30 @@ paths:
                   thread: {type: "string",format: "uuid"}
                   clientId: {type: "string",format: "uuid"}
                   at: {type: "integer",format: "int64"}
+                  recalled: {type: boolean, description: 原编号重试时禁止恢复已撤回的正文}
         default: {$ref: "#/components/responses/FriendError"}
+  /api/v1/friendship/conversations/{id}/messages/{message}/recall:
+    post:
+      operationId: recallFriendMessage
+      summary: 本人在有效关系中撤回发送后两分钟内的私聊，按消息编号幂等
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: message, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 禁止再次领取正文。双方按同步游标接收撤回事件，已提交的举报不受影响。
+          content: {application/json: {schema: {$ref: '#/components/schemas/FriendOk'}}}
+        '409': {description: 已超时或无法撤回}
+        default: {$ref: '#/components/responses/FriendError'}
   /api/v1/friendship/messages/pending:
     get:
       operationId: "friendPending"
       summary: "待收和过期条目"
       security: [{session: []}]
+      parameters:
+        - {in: query, name: thread, schema: {type: string, format: uuid}, description: 仅返回指定会话，省略时读取本人的所有可用会话}
+        - {in: query, name: after, schema: {type: string, format: uuid}, description: 只读翻页。每页待收与过期共至多 100 条。more 为真时传上页两数组中最大的消息编号，读取不代表收妥。}
       responses:
         '200':
           description: "待收和过期条目"
@@ -1013,12 +1042,27 @@ paths:
                   mine: {type: object, properties: {waiting: {type: integer}, unread: {type: integer}}}
                   me: {type: string, format: uuid}
                   expires: {type: integer, format: int64}
-                  items: {type: array, items: {type: object}}
-                  team: {type: object}
+                  items:
+                    type: array
+                    description: alerts 仅返回本人的事件提示。队伍名仅当前成员可见，入队前的群聊、已撤回内容和离队后的队内消息提醒不可见。
+                    items:
+                      type: object
+                      properties:
+                        muted: {type: boolean, description: mine 中本人的群聊免打扰状态}
+                        seq: {type: integer, format: int64, description: 关联的可见留言或群聊序号}
+                        read: {type: boolean, description: 仅群聊提醒返回，按本人已读序号判定。首次推进唤醒本人的在线设备。}
+                        kind: {type: string}
+                        title: {type: string}
+                        created: {type: integer, format: int64}
+                        byline: {type: object, description: 可见消息作者或仍待本人审批的入队申请人当前署名摘要}
+                  team:
+                    type: object
+                    properties:
+                      historyVersion: {type: string, format: uuid, nullable: true, description: 本次入队的历史版本。可见消息撤回或重新入队后变更，需丢弃旧消息和引用并重新读取。}
                   more: {type: boolean}
                   requests: {type: array, items: {type: object}}
-                  posts: {type: array, items: {type: object}}
-                  pin: {type: object}
+                  posts: {type: array, items: {$ref: '#/components/schemas/TeamPost'}}
+                  pin: {$ref: '#/components/schemas/TeamPost'}
                   college: {type: string}
                   grade: {type: string}
                   templates: {type: object}
@@ -1029,7 +1073,7 @@ paths:
     post:
       operationId: changeTeam
       security: [{session: []}]
-      description: 除 create 外传 id。申请、审批及转让等操作的 target 为申请或成员编号。发送文字必须带 nonce，引用带 reply。确认、已读、举报消息使用 seq。学院与年级由服务核对。
+      description: 除 create 外传 id。申请、审批及转让等操作的 target 为申请或成员编号。发送文字必须带 nonce，引用带 reply。确认、已读、举报消息使用 seq。学院与年级由服务核对。recall 传 id 与 seq，当前成员只能在结束前撤回本人发送未满两分钟的可见群聊或留言，置顶公告除外。保留已提交的举报证据。
       requestBody:
         required: true
         content:
@@ -1038,7 +1082,7 @@ paths:
               type: object
               required: [op]
               properties:
-                op: {type: string, enum: [create, edit, cancelDraft, apply, withdraw, accept, reject, leave, remove, transfer, handover, stop, end, board, chat, pin, confirm, mute, seen, report]}
+                op: {type: string, enum: [create, edit, cancelDraft, apply, withdraw, accept, reject, leave, remove, transfer, handover, stop, end, board, chat, pin, confirm, mute, seen, report, recall]}
                 id: {type: string, format: uuid}
                 target: {type: string, format: uuid}
                 nonce: {type: string, format: uuid}
@@ -1229,6 +1273,17 @@ paths:
                   jpeg: {type: string, format: byte}
         '401': {description: 会话无效}
         '404': {description: 图片不存在、商品已删除或不可见}
+  /api/v1/market/recalls:
+    get:
+      operationId: listMarketRecalls
+      security: [{session: []}]
+      parameters:
+        - {in: query, name: thread, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 本人已接受会话的无正文撤回记录，拉黑后双方仍可补删旧副本，不能产生新撤回。迟到消息不能恢复原文。
+          content: {application/json: {schema: {$ref: '#/components/schemas/MessageRecalls'}}}
+        default: {description: 会话无效、无权查看或请求有误}
   /api/v1/market/inbox:
     get:
       operationId: marketInbox
@@ -1286,6 +1341,7 @@ paths:
                         thread: {type: string, format: uuid}
                         clientId: {type: string, format: uuid}
                         at: {type: integer, format: int64, description: Unix 毫秒}
+                        isRequest: {type: boolean, description: 联系申请，不能撤回}
                         text: {type: string, description: '图片消息显示「[图片]」'}
                         photo: {type: string, format: byte, description: 清除元数据后重新编码的 JPEG，仅 images=true 时提供}
         '401': {description: 会话无效}
@@ -1297,6 +1353,7 @@ paths:
         publish 发商品，reserve 需 item 和 thread，release、sold、withdraw 需 item。售出和下架删除商品及图片，已有会话保留。
         favorite 需 item 与 favorite，report 需 reason 和 item 或 peer。profile 仅修改 showGender。publish 可带 orgId 指定当前负责的有效组织。
         ask 需 item 和 text，只能发送文字。send 需已接受联系的 thread，text 和 photo 二选一。两者均需 clientId，重试复用原 clientId。accept、ignore 需 thread。
+        recall 需 thread 和原消息 id，本人可在有效会话中撤回发送后两分钟内的正式消息，已收妥亦可，联系申请除外。按原编号幂等。
         read 需 thread 与 lastId，finish 需 item 与该组最新可见 lastId。ack 需 ids。relation 需 peer 和 mode。
         mute 静默接收，block 双向禁止联系，normal 解除自己的限制。中转学校由服务端确定。
       requestBody:
@@ -1317,6 +1374,8 @@ paths:
                   id: {type: string, format: uuid}
                   thread: {type: string, format: uuid}
                   at: {type: integer, format: int64}
+                  isRequest: {type: boolean, description: 联系申请，不能撤回}
+                  recalled: {type: boolean, description: 同一 clientId 重试时已撤回的正文不得恢复}
         '400': {description: 无效参数}
         '401': {description: 会话无效}
         '403': {description: 权限不足或双方不能联系}
@@ -1779,6 +1838,39 @@ paths:
                   nextCursor: {type: string, format: uuid, nullable: true}
         '400': {description: 查询条件无效}
         '401': {description: 未登录或会话失效}
+  /api/v1/campus/article-titles:
+    post:
+      operationId: getCampusArticleTitles
+      description: 批量读取有权查看的变更标题。自动排除已下架内容和过期校招，调用方按版本号匹配通知。
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, minItems: 1, maxItems: 100, items: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 仅返回本次可见文章，不含正文。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, revision, title]
+                      properties:
+                        id: {type: string, format: uuid}
+                        revision: {type: integer}
+                        title: {type: string}
+        default: {description: 无权限、参数错误或暂不可用}
   /api/v1/campus/article-versions:
     get:
       operationId: listCampusArticleVersions
@@ -2572,6 +2664,34 @@ components:
         decision: {type: "string",enum: ["pending", "accept", "decline"]}
         decisionUntil: {type: "integer",format: "int64"}
         state: {type: "string"}
+    TeamPost:
+      type: object
+      properties:
+        seq: {type: integer, format: int64}
+        kind: {type: string, enum: [board, chat, pin]}
+        own: {type: boolean}
+        name: {type: string}
+        byline: {type: object, nullable: true}
+        body: {type: string, description: 撤回后只返回占位提示}
+        reply: {type: integer, format: int64, nullable: true}
+        created: {type: integer, format: int64, description: Unix 秒}
+        nonce: {type: string, format: uuid}
+        recalled: {type: boolean}
+        isInitiator: {type: boolean, description: 最初以个人身份发布招募的账号。转让队长后不变，组织发布及缺少原始记录时为 false。}
+    MessageRecalls:
+      type: object
+      required: [ids, items]
+      properties:
+        ids: {type: array, items: {type: string, format: uuid}}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, at, mine]
+            properties:
+              id: {type: string, format: uuid}
+              at: {type: integer, format: int64, description: 消息原始发送时间，Unix 毫秒}
+              mine: {type: boolean}
     FriendConversations:
       type: "object"
       required: ["items"]
@@ -2600,6 +2720,7 @@ components:
               friendship: {type: "string"}
               partner: {type: "string"}
               unread: {type: "integer"}
+              recallVersion: {type: integer, minimum: 0, description: 本会话累计撤回次数}
               at: {type: "integer",format: "int64"}
               invitations:
                 type: "array"
@@ -2622,7 +2743,11 @@ components:
           type: "array"
           items:
             type: "object"
-            properties: {id: {type: "integer",format: "int64"},type: {type: "string"},ref: {type: "string",nullable: true}}
+            properties:
+              id: {type: integer, format: int64}
+              type: {type: string}
+              ref: {type: string, nullable: true, description: message 和 recall 时为会话编号}
+              messageId: {type: string, format: uuid, description: message 和 recall 时为原消息编号。历史事件可能没有此字段。}
         cursor: {type: "integer",format: "int64"}
         more: {type: "boolean"}
     FriendPending:
@@ -2737,6 +2862,7 @@ components:
         lastId: {type: string, description: 最新可见消息 UUID，无则为空串}
         lastAt: {type: integer, format: int64}
         unread: {type: integer}
+        recallVersion: {type: integer, minimum: 0, description: 本会话累计撤回次数}
         folded: {type: boolean}
         mode: {type: string, enum: [normal, mute, block]}
         blocked: {type: boolean}
@@ -2746,7 +2872,8 @@ components:
         - type: object
           required: [op]
           properties:
-            op: {type: string, enum: [publish, reserve, release, sold, withdraw, favorite, report, profile, ask, send, accept, ignore, read, finish, ack, relation]}
+            op: {type: string, enum: [publish, reserve, release, sold, withdraw, favorite, report, profile, ask, send, accept, ignore, read, finish, ack, relation, recall]}
+            id: {type: string, format: uuid, description: 要撤回的消息编号}
             item: {type: string, format: uuid}
             thread: {type: string, format: uuid}
             clientId: {type: string, format: uuid}

@@ -17,6 +17,13 @@ private suspend fun checkCampus(app: Application, owner: String, session: Device
     val articles = session.request(owner,"campus/article-versions?activeOnly=true").items()
     val versions = JSONObject()
     val posts = mutableListOf<AppMessage>()
+    val changes = if(old==null) emptyList() else articles.filter { old.optInt(it.getString("id")) < it.getInt("revision") }
+    val titles=changes.chunked(100).flatMap { batch ->
+        try {
+            session.request(owner,"campus/article-titles","POST",
+                JSONObject().put("ids",JSONArray(batch.map { it.getString("id") }))).items()
+        } catch(e:ApiError) { if(e.status==404) emptyList() else throw e }
+    }.associate { (it.getString("id") to it.getInt("revision")) to it.getString("title") }
     for (article in articles) {
         val id = article.getString("id")
         val version = article.getInt("revision")
@@ -27,7 +34,7 @@ private suspend fun checkCampus(app: Application, owner: String, session: Device
         val label = channels[channel] ?: continue
         val target = if (channel in setOf("job","internship","startup","fair")) "校招信息" else "校园资讯"
         val title = if (old.has(id)) "内容更新" else "新增资讯"
-        posts += AppMessage("article:$id:$version",channel,label,"$title，点击查看详情","$target:$id")
+        posts += AppMessage("article:$id:$version",channel,label,titles[id to version]?.let { "$title · $it" } ?: "$title，点击查看详情","$target:$id")
     }
     if (!app.currentMessages(owner)) return
     if (old == null || old.toString() != versions.toString()) {

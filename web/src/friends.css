@@ -1,0 +1,75 @@
+.friends-stack, .friend-cards .card, .friends-round {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+fieldset.friends-stack { border: 0; margin: 0; padding: 0 }
+.friends-stack h2, .friends-stack h3, .friends-stack p { margin: 0 }
+.friends-stack .friends-round {
+  padding: clamp(16px,3vw,28px);
+  background: radial-gradient(ellipse at 95% 0, color-mix(in srgb,var(--mist) 27%,transparent), transparent 70%),var(--surface);
+}
+.friends-between, .friends-between > span, .friends-identity, .friends-actions, .friends-times,
+.friends-list > button, .friend-compose, .friends-identity small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.friends-between, .friends-list > button { justify-content: space-between; flex-wrap: wrap }
+.friends-times, .friends-actions { flex-wrap: wrap }
+.friends-times > span { background: var(--tint); border-radius: 18px; padding: 12px 16px; flex: 1 1 180px; color: var(--green) }
+.friends-times b { display: block; margin-top: 4px; font-size: 1.15rem; color: var(--ink) }
+.friend-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(260px,100%),1fr)); gap: 14px }
+.friend-cards .card, .friend-relations .card { padding: 18px }
+.friends-identity, .friends-identity > span:not(.trade-avatar) { min-width: 0 }
+.friends-identity strong, .friend-chat header strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.friends-identity small { flex-wrap: wrap; gap: 4px; margin-top: 3px }
+.friends-identity svg { color: var(--green) }
+.friends-actions span { background: var(--tint); color: var(--green); border-radius: 18px; padding: 6px 11px; font-size: .875rem }
+.friend-cards .friends-actions:last-child { margin-top: auto }
+.friends-list > button { width: 100%; text-align: left; padding: 14px; border-radius: 18px }
+.friends-list > button + button { border-top: 1px solid var(--line) }
+.friends-list > button:is(:hover,:focus-visible) { background: var(--tint) }
+.friends-list > p { padding: 20px }
+.friends-recent { margin-left: auto; display: grid; gap: 4px; text-align: right; font-size: .875rem; color: var(--green) }
+.ll-page .friend-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: var(--chat-available,min(820px,calc(100dvh - var(--top) - 48px)));
+  min-height: 160px;
+  max-width: 840px;
+  margin: auto;
+  padding: 14px;
+  background: var(--bg);
+}
+.friend-chat header { border-bottom: 1px solid var(--line); padding-bottom: 10px; flex-wrap: nowrap }
+.friend-chat header strong { flex: 1 }
+.friend-chat > small { text-align: center; font-size: .8rem }
+.friend-chat .ll-log { padding: 4px }
+.friend-chat .friend-compose { border-radius: 24px; background: var(--surface); box-shadow: var(--shadow); padding: 5px }
+.ll-page .friend-compose textarea {
+  width: auto;
+  min-width: 0;
+  flex: 1;
+  padding: 9px 14px;
+  min-height: 42px;
+  max-height: 132px;
+  border-radius: 20px;
+  border: 0;
+  background: transparent;
+  font-size: 16px;
+  resize: none;
+  field-sizing: content;
+}
+.friend-compose .btn { border-radius: 50%; width: 42px; height: 42px; padding: 0; justify-content: center }
+.friend-relations { overflow-y: auto }
+.friend-relations label { display: grid; gap: 5px }
+@media (max-width: 650px) {
+  .ll-page .friend-chat { height: var(--chat-available,calc(100dvh - var(--top) - 32px)); padding: 10px }
+  .friend-chat:focus-within > small:not([role]) { display: none }
+  .friend-chat:focus-within header { padding-bottom: 0 }
+  .friend-chat:focus-within .friend-compose textarea { max-height: 80px }
+}

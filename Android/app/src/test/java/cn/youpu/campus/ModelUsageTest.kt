@@ -7,6 +7,44 @@ import org.junit.Test
 
 class ModelUsageTest {
     private val today = LocalDate.parse("2026-03-02")
+    @Test fun selectedRangeIncludesBothBeijingDatesAndArchivedFreeCallsOnce() {
+        val data = JSONObject()
+        appendUsage(data,row("2026-02-28T15:59:59Z"))
+        appendUsage(data,row("2026-02-28T16:00:00Z",cost=0))
+        appendUsage(data,row(cost=-1).put("missingRate",true))
+        repeat(201) { appendUsage(data,row(cost=5)) }
+        appendUsage(data,row(cost=125,status="已预留"))
+        appendUsage(data,row(cost=-1))
+        appendUsage(data,row("2026-03-02T16:00:00Z"))
+        val report = usageReport(data,StatRange(today.minusDays(1),today))
+        assertEquals(205L,report.total.calls)
+        assertEquals(1L,report.total.free)
+        assertEquals(1L,report.total.missingRate)
+        assertEquals(1L,report.total.holds)
+        assertEquals(3L,report.total.unknownCost)
+        assertEquals(125L,report.total.held)
+        assertEquals(1005L,report.total.cost)
+        assertEquals(1L,report.daily.getValue(today.minusDays(1)).free)
+        assertEquals(report.total,report.daily.values.reduce(ModelUsage::plus))
+    }
+
+    @Test fun noRateIsDistinctFromMissingUsageAndFailedCalls() {
+        val api = AssistantConfig("https://example.org/v1","unit","demo_key")
+        val data = JSONObject()
+        assertTrue(missingForegroundRate(data,api,Answer("测试"),-1))
+        assertFalse(missingForegroundRate(data,api,null,-1))
+        val rate = JSONObject().put("kind","token").put("input",1000).put("output",1000)
+        data.put("prices",JSONObject().put(priceKey(api),rate))
+        assertFalse(missingForegroundRate(data,api,Answer("测试"),-1))
+    }
+
+    @Test fun pastedKeysMustContainOnlyVisibleCharactersAndNeverClearStoredInput() {
+        assertEquals("demo_key-123",pastedModelKey("  demo_key-123\r\n"))
+        listOf(null,"", "  ", "line1\nline2", "two words","not\u0000valid").forEach {
+            assertNull(pastedModelKey(it))
+        }
+    }
+
     @Test fun completeSplitCanBeSummedWithoutRelaxingBackgroundVerification() {
         val answer = Answer("",inputTokens=80,outputTokens=9)
         assertFalse(answer.metered)

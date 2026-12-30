@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # 从当前检出的提交构建学生服务，所有证书、配置和数据只属于本次测试。
-param([switch]$HealthOnly, [switch]$MarketChat, [switch]$WorkingTree, [switch]$AlternatePorts)
+param([switch]$HealthOnly, [switch]$MarketChat, [switch]$Teams, [switch]$WorkingTree, [switch]$AlternatePorts)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -89,13 +89,16 @@ try {
         YOUPU_MARKET_RELAYS = '{}'; YOUPU_PORTRAIT_URL = ''; YOUPU_PORTRAIT_KEY = ''
     }
     $gatewayRoot = $PSScriptRoot
+    if ($Teams) { $serverEnv.YOUPU_STUDENT_TEAMS = '1' }
     if ($MarketChat) {
         docker exec $env:TEST_DB_CONTAINER createdb -U postgres aihelper_test_relay
         $serverEnv.YOUPU_MARKET_RELAYS = [string](@{hitwh="postgres://postgres:$($env:YOUPU_TEST_PASSWORD)@$address/aihelper_test_relay"} | ConvertTo-Json -Compress)
         $serverEnv.YOUPU_MARKET_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
         $gatewayRoot = $work
         Copy-Item -LiteralPath "$PSScriptRoot/serve.mjs" -Destination "$work/serve.mjs"
-        Copy-Item -LiteralPath "$PSScriptRoot/.vite/chat" -Destination "$work/student" -Recurse
+        # 联合验收使用同一份学生版。单独验证集市时沿用原来的隔离构建。
+        $site = if ($Teams) { "$PSScriptRoot/student" } else { "$PSScriptRoot/.vite/chat" }
+        Copy-Item -LiteralPath $site -Destination "$work/student" -Recurse
     }
     $backend = Start-Process -FilePath "$work/test-api.exe" -WorkingDirectory $work -Environment $serverEnv -WindowStyle Hidden -PassThru -RedirectStandardError "$work/backend.err" -RedirectStandardOutput "$work/backend.log"
     try { Wait-Endpoint $backend $apiPort } catch {
@@ -121,6 +124,7 @@ try {
         python -X utf8 live_smoke.py
         python -X utf8 tasks_smoke.py
     }
+    if ($Teams) { python -X utf8 team_integration.py }
     if ($MarketChat) { python -X utf8 market_integration.py }
 } finally {
     foreach ($process in $gateway, $backend) {

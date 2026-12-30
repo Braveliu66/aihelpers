@@ -1,3 +1,5 @@
+import { Appearance } from './Appearance'
+import { DesktopAlerts } from './MessageHub'
 import { TaskSettings } from './TaskSettings'
 import { useState } from 'react'
 import { Download, LogOut, RefreshCw, HardDrive, UserCircle, CloudCheck } from 'lucide-react'
@@ -6,7 +8,7 @@ import { useLocal, storageKey } from './shared'
 import { exportCopy } from './Tools'
 import { clearLibraryFiles } from './Library'
 import { logout } from './Access'
-const tabs = ['账号与身份', '设备', '消息订阅', '隐私授权', '数据同步', '缓存', '导出', '外观']
+const tabs = ['账号与身份', '外观', '消息订阅', '设备', '隐私授权', '数据同步', '缓存', '导出']
 function sizeLabel(bytes: number) {
   if (bytes < 1024) return bytes + ' B'
   if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB'
@@ -22,7 +24,6 @@ export function LiveSettings({
   store: (v: boolean) => void
 }) {
   const tab = tabs.includes(h.sub) ? h.sub : tabs[0]
-  const [theme, setTheme] = useLocal('theme', '跟随系统')
   const [permits, save] = useLocal<string[]>('preferences', [])
   const [busy, working] = useState(false)
   const daily = useQuery<{ subscribed: boolean }>(
@@ -54,12 +55,12 @@ export function LiveSettings({
               h.go('个人设置', t)
             }}
           >
-            {t}
+            {t==='外观'?'外观与主题':t}
           </button>
         ))}
       </div>
       <div className="card padded settings">
-        <h2>{tab}</h2>
+        <h2>{tab==='外观'?'外观与主题':tab}</h2>
         {tab === '账号与身份' && (
           <>
             <div className="identity-row">
@@ -89,6 +90,7 @@ export function LiveSettings({
         )}
         {tab === '消息订阅' && (
           <>
+            <DesktopAlerts />
             <p>{daily.error || (!h.online ? '请联网后管理订阅' : '最新一期发布后可在校园页阅读。')}</p>
             {daily.data && (
               <label className="setting-row">
@@ -241,15 +243,7 @@ export function LiveSettings({
             </button>
           </>
         )}
-        {tab === '外观' && (
-          <p>
-            {['跟随系统', '浅色', '深色'].map((x) => (
-              <button key={x} className={'btn ' + (theme === x ? 'primary' : '')} onClick={() => setTheme(x)}>
-                {x}
-              </button>
-            ))}
-          </p>
-        )}
+        {tab === '外观' && <Appearance />}
       </div>
     </div>
   )

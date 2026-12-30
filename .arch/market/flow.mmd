@@ -1,7 +1,9 @@
 ---
 title: 闲置集市 · 商品与聊天的生命周期
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/market/listings.rs server/crates/demo/src/public_cards.rs server/crates/demo/src/market/chat.rs server/crates/demo/src/market/inbox.sql server/migrations/039_appearance.sql server/crates/demo/src/appearance.rs Android/app/src/main/java/cn/youpu/campus/MarketGoods.kt Android/app/src/main/java/cn/youpu/campus/MarketData.kt Android/app/src/main/java/cn/youpu/campus/MarketScreen.kt Android/app/src/main/java/cn/youpu/campus/MarketInbox.kt Android/app/src/main/java/cn/youpu/campus/MarketChat.kt server/crates/demo/src/market/mod.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt web/src/TradeMessages.tsx harmony/entry/src/main/ets/MarketInbox.ets harmony/entry/src/main/ets/Market.ets harmony/entry/src/main/ets/MarketPublish.ets harmony/entry/src/main/ets/MarketPublishData.ets harmony/entry/src/main/ets/Publisher.ets server/crates/demo/src/moderation/posts.rs server/migrations/046_post_visibility.sql
+%% 核对依据（仓库根目录） server/crates/demo/src/market/listings.rs server/crates/demo/src/public_cards.rs server/crates/demo/src/market/chat.rs server/crates/demo/src/market/inbox.sql server/migrations/039_appearance.sql server/crates/demo/src/appearance.rs Android/app/src/main/java/cn/youpu/campus/MarketGoods.kt Android/app/src/main/java/cn/youpu/campus/MarketData.kt Android/app/src/main/java/cn/youpu/campus/MarketScreen.kt Android/app/src/main/java/cn/youpu/campus/MarketInbox.kt Android/app/src/main/java/cn/youpu/campus/MarketChat.kt server/crates/demo/src/market/mod.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt web/src/TradeMessages.tsx harmony/entry/src/main/ets/MarketInbox.ets harmony/entry/src/main/ets/Market.ets harmony/entry/src/main/ets/MarketPublish.ets harmony/entry/src/main/ets/MarketPublishData.ets harmony/entry/src/main/ets/Publisher.ets server/crates/demo/src/moderation/posts.rs server/migrations/046_post_visibility.sql server/migrations/048_chat_recall.sql server/crates/demo/src/recalls.rs web/src/LiveLife.tsx web/src/MarketFeed.tsx web/src/teamRules.ts Android/app/src/main/java/cn/youpu/campus/ChatBubbles.kt
+%% @test server/crates/demo/src/market/tests.rs | product_deletion_mute_block_and_receipts | 申请不能撤回，已收妥的消息可按权限撤回
+%% @test web/team.test.mjs | market photos and text are cleared even when a stale send is received again | 旧发送响应不能还原已撤回图片
 %% @test harmony/test/marketPublish.test.mjs | the market profile never resubmits names and only permits verified, non-temporary gender disclosure | 统一署名，集市只更新性别展示设置
 %% @test server/crates/demo/src/market/tests.rs | cross_school_inbox_uses_the_original_seller_route_even_after_deletion | 商品移除后仍用原卖方学校的消息路由
 %% @test harmony/test/market.test.mjs | meeting quick actions never auto-send, preserve unsent input, and post once even on a double tap | 鸿蒙面交快捷入口不自动发送，双击不重复提交
@@ -22,6 +24,8 @@ flowchart TD
     Cards --> Contact["买家申请联系"]
     Contact -->|同意联系| Chat["在对应会话发送和收取消息"]
     Chat -->|鸿蒙预览待收批次| Ack["本人选择收妥，落盘核验后才回执"]
+    Chat -->|本人两分钟内撤回文字或图片| Recall["核对会话与发送人，排除联系申请，撤销中转与未读"]
+    Recall --> CatchUp["双方按会话补查无正文的撤回编号，清除本机副本"]
     Chat --> Meet["双方自行约定面交"]
     List -->|卖家操作| Reserve["预留或恢复可售"]
     Reserve --> List

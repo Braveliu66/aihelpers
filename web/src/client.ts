@@ -129,7 +129,10 @@ async function send(path: string, init: RequestInit, photo = false) {
     // authorized schedule response. Only writes invalidate in-flight module reads.
     if (res.status === 404) cache.purge(path)
     if (res.status === 403) {
-      cache.clear()
+      // 被动查询未开通的组队或交友目录可能被拒。清除对应模块，不影响独立核验的教务和资讯。
+      if (path === '/teams?view=alerts' || path === '/teams?view=mine' ||
+          path === '/friendship/status' || path === '/friendship/conversations') cache.purge(path)
+      else cache.clear()
       // Retained home cards hold their own query state even after the cache is cleared.
       if (path.startsWith('/campus/') && sid && sid === sessionStorage.getItem(sessionKey))
         window.dispatchEvent(new Event('campus-access-denied'))

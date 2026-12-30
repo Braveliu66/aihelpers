@@ -362,17 +362,18 @@ internal fun LibrarySymbol(kind: String, tint: Color, width: Int) {
 @Composable
 private fun LibraryBooks() {
     val colors = MaterialTheme.colorScheme
+    val linkTint = academicTone(1).second
     Canvas(Modifier.size(128.dp, 92.dp)) {
         scale(size.width / 128f, pivot = Offset.Zero) {
             drawOval(colors.primaryContainer, Offset(7f, 10f), Size(114f, 76f))
             fun book(x: Float, top: Float, fill: Color) {
                 drawRoundRect(fill, Offset(x, top), Size(16f, 71f - top), CornerRadius(3f))
-                drawRoundRect(Color.White, Offset(x + 3f, top + 7f), Size(10f, 4f), CornerRadius(1f))
-                drawCircle(Color.White, 1.8f, Offset(x + 8f, 63f))
+                drawRoundRect(colors.onPrimary, Offset(x + 3f, top + 7f), Size(10f, 4f), CornerRadius(1f))
+                drawCircle(colors.onPrimary, 1.8f, Offset(x + 8f, 63f))
             }
-            book(31f, 25f, Color(0xFF438DC2))
-            book(49f, 16f, Color(0xFF127689))
-            rotate(-18f, Offset(85f, 71f)) { book(83f, 27f, Color(0xFFE69D47)) }
+            book(31f, 25f, linkTint)
+            book(49f, 16f, colors.primary)
+            rotate(-18f, Offset(85f, 71f)) { book(83f, 27f, colors.tertiary) }
             drawLine(colors.primary, Offset(19f, 73f), Offset(109f, 73f), 2f, StrokeCap.Round)
         }
     }
@@ -381,10 +382,10 @@ private fun LibraryBooks() {
 @Composable
 private fun LibraryRow(item: KnowledgeItem, query: String, selected: Boolean, open: () -> Unit, star: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
+    val dark = campusDark()
     val tint = when (item.kind) {
-        "file" -> if (dark) Color(0xFFFFC880) else Color(0xFFA76109)
-        "link" -> if (dark) Color(0xFF9BCAFF) else Color(0xFF316DB6)
+        "file" -> colors.tertiary
+        "link" -> academicTone(1).second
         else -> colors.primary
     }
     Surface(onClick = open, modifier = Modifier.mintPress(), shape = RoundedCornerShape(18.dp),

@@ -38,7 +38,7 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
     private var proposalContext: Pair<MemoryBook,List<LibraryItem>?>? = null
     val proposalCurrent get() = proposalContext?.let { it.first == library.memory && it.second == library.items } != false
     private var providerIndependent = emptySet<CampusSource>()
-    val ledger = ModelLedger(context,journal.owner)
+    val ledger = journal.ledger
     var policy by mutableStateOf(ModelPolicy())
         private set
     var source by mutableStateOf<CampusSource?>(null)

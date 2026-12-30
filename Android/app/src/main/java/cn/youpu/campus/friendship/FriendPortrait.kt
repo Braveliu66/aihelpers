@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -179,8 +178,7 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
         if (custom) {
             FriendInput("完整 HTTPS 地址（兼容 chat/completions）",endpoint,500) { if (it != endpoint) secret = ""; endpoint = it }
             FriendInput("模型名称",model,100) { model = it }
-            OutlinedTextField(secret,{ secret = it },Modifier.fillMaxWidth(),label = { Text("API 密钥") },
-                visualTransformation = PasswordVisualTransformation(),singleLine = true)
+            ModelKeyField(secret,"API 密钥") { secret = it }
             Row {
                 TextButton({ vm.execute { vault.save(friendJson("endpoint" to endpoint,"secret" to secret,"model" to model)); vm.notice = "已加密保存在本机" } },
                     enabled = compatibleModelUrl(endpoint) && secret.isNotBlank()) { Text("本机保存配置") }

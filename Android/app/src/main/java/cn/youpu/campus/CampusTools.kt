@@ -141,7 +141,7 @@ private fun ToolGrid(entries: List<Tool>, featured: Boolean, open: (String) -> U
                 Row(Modifier.fillMaxWidth()) {
                     for (tool in row) key(tool.name) {
                         val tone = tool.tone.color
-                        val shade = if (isSystemInDarkTheme()) lerp(tone, Color.White, .3f) else tone
+                        val shade = if (campusDark()) lerp(tone, Color.White, .3f) else tone
                         val shape = RoundedCornerShape(14.dp)
                         Column(Modifier.weight(1f).mintPress().clip(shape).clickable { open(tool.name) },
                             horizontalAlignment = Alignment.CenterHorizontally,

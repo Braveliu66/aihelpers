@@ -361,8 +361,9 @@
 .market-alert {
   position: fixed;
   z-index: 25;
+  max-width: calc(100vw - 32px);
   top: calc(var(--top) + 10px);
-  right: 22px;
+  right: 16px;
   background: var(--surface);
   border: 1px solid var(--line);
   box-shadow: 0 10px 30px #12362921;
@@ -371,6 +372,7 @@
 }
 .market-alert button {
   min-height: 50px;
+  overflow-wrap: anywhere;
 }
 .market-alert button:last-child {
   padding: 0 6px;
@@ -391,13 +393,14 @@
 .market-title h1 {
   font-size: 21px;
 }
+.market-list-back.btn {display:none}
 .market-title .icon {
   margin-left: auto;
 }
 .market-layout {
   display: grid;
   grid-template-columns: clamp(232px, 27%, 340px) minmax(0, 1fr);
-  height: max(470px, calc(100dvh - var(--top) - 110px));
+  height: var(--chat-available, max(330px, calc(100dvh - var(--top) - 110px)));
   overflow: hidden;
 }
 .market-threads {
@@ -425,13 +428,6 @@
 }
 .market-threads button[aria-current] {
   background: var(--tint);
-}
-.market-threads b {
-  border-radius: 50%;
-  background: var(--green);
-  color: var(--surface);
-  text-align: center;
-  line-height: 36px;
 }
 .ll-page .market-threads strong {
   font-size: 15px;
@@ -496,11 +492,22 @@
 .market-decision {
   border-top: 1px solid var(--line);
 }
-.market-chat textarea {
+.market-chat form {display:flex;gap:10px;align-items:center;background:linear-gradient(160deg,var(--surface),var(--hover))}
+.market-chat .ll-write .btn {margin-top:0;border-radius:24px;white-space:nowrap;min-height:40px}
+.market-chat .ll-write footer {flex:none}
+.market-chat .ll-write textarea {
+  flex:1;
+  width:auto;
+  font-size:16px;
+  min-width:0;
+  field-sizing:content;
+  max-height:110px;
+  line-height:1.4;
+  padding:10px 16px;
+  border-radius:22px;
+  background:var(--surface);
   margin: 0;
   resize: none;
-  padding: 4px;
-  border: none;
 }
 .market-chat footer,
 .market-ask footer {
@@ -520,6 +527,8 @@
   color: var(--muted);
 }
 @container (max-width:690px) {
+  .market-title:has(.market-list-back) h1 {display:none}
+  .market-list-back.btn {display:inline-flex}
   .market-layout {
     height: auto;
     grid-template-columns: minmax(0, 1fr);
@@ -530,13 +539,16 @@
     border-right: 0;
   }
   .market-chat {
-    height: max(435px, calc(100dvh - 350px));
+    height: var(--chat-available, max(260px, calc(100dvh - var(--top) - 116px)));
   }
+  .market-layout:has(.market-chat) .market-threads {display:none}
   .market-chat header,
   .market-decision,
   .market-chat form {
     padding: 10px 14px;
   }
+  .market-chat .ll-write .btn {padding:7px 10px}
+  .market-chat .ll-write footer {gap:6px}
   .market-placeholder {
     padding: 40px 12px;
   }

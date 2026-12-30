@@ -1,0 +1,10 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"
+    android:background="@drawable/widget_preview" android:padding="12dp" android:gravity="center_vertical">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#31575D" android:textSize="13sp" android:text="今日课表"/>
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#142F37" android:textStyle="bold" android:textSize="17sp" android:paddingVertical="6dp" android:text="08:00   大学英语"/>
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#31575D" android:textSize="13sp" android:text="10:00   高等数学    H302"/>
+</LinearLayout>

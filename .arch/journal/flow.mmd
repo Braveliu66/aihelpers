@@ -1,9 +1,11 @@
 ---
 title: 复盘与统计 · 记录归属和可选引用
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/JournalStore.kt Android/app/src/main/java/cn/youpu/campus/JournalSession.kt Android/app/src/main/java/cn/youpu/campus/StatisticsData.kt Android/app/src/main/java/cn/youpu/campus/PrivateExport.kt harmony/entry/src/main/ets/Journal.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/JournalStore.kt Android/app/src/main/java/cn/youpu/campus/JournalSession.kt Android/app/src/main/java/cn/youpu/campus/StatisticsData.kt Android/app/src/main/java/cn/youpu/campus/PrivateExport.kt harmony/entry/src/main/ets/Journal.ets Android/app/src/main/java/cn/youpu/campus/AgentCosts.kt Android/app/src/main/java/cn/youpu/campus/AgentModel.kt Android/app/src/main/java/cn/youpu/campus/StatisticsScreen.kt web/src/Planner.tsx
 %% @test Android/app/src/test/java/cn/youpu/campus/JournalTest.kt | selectingTitlesDoesNotOptInToOtherData | 选择标题不连带授权其他复盘数据
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
+%% @test Android/app/src/test/java/cn/youpu/campus/ModelUsageTest.kt | selectedRangeIncludesBothBeijingDatesAndArchivedFreeCallsOnce | 自选日期两端都计入，归档的免费调用只算一次
+%% @test Android/app/src/test/java/cn/youpu/campus/ModelUsageTest.kt | noRateIsDistinctFromMissingUsageAndFailedCalls | 缺价、未知用量和失败调用分别展示
 flowchart TD
     Day["选择日期"] --> Draft["填写日记与心情"]
     Choice["本人授权读取的待办与专注记录"] --> Preview["展示当日汇总"]
@@ -15,3 +17,6 @@ flowchart TD
     Record -->|删除| Trash["回收复盘，保留独立待办"]
     Data["各业务已有记录"] --> Stats["按获准范围生成统计"]
     Data --> Export["本人选择范围后导出本机副本"]
+    Ledger["Android 本机账本及已归档用量"] --> Costs["按调用时费率区分预估、预留、未知及免费"]
+    Costs --> Stats
+    Count["网页本机答复成功，按天计数"] --> Stats

@@ -199,6 +199,7 @@ internal class FriendshipViewModel(val app: Application, val owner: String, priv
         do {
             val packet = repo.request("sync?after=$cursor")
             val events = packet.rows("events").filter { it.getLong("id") > cursor }
+            repo.applyRecalls(events)
             if ((force && (status.value?.optInt("unread") ?: 0) > 0) || events.any { it.field("type") == "message" }) repo.receive()
             if (events.isNotEmpty()) {
                 statusLock.withLock {

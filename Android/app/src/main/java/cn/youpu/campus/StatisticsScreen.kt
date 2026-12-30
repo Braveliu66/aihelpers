@@ -63,13 +63,13 @@ internal fun StatisticsScreen(model: CampusModel, journal: JournalSession, close
     BackHandler { close() }
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val today = localToday()
-    val zone = ZoneId.systemDefault()
     var tab by rememberSaveable { mutableStateOf("总览") }
+    val zone = ZoneId.systemDefault()
+    val today = localToday(if (tab == "AI 用量与费用") beijing else zone)
     var mode by rememberSaveable { mutableStateOf("周") }
     var anchor by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     var until by rememberSaveable { mutableLongStateOf(anchor) }
-    val day = LocalDate.ofEpochDay(anchor)
+    val day = minOf(today,LocalDate.ofEpochDay(anchor))
     val period = if (mode=="自定义") StatRange(day,LocalDate.ofEpochDay(until)) else statPeriod(mode,day)
     val range = StatRange(period.first,minOf(today,period.last))
     fun choose(date: LocalDate, start: LocalDate?, next: (LocalDate)->Unit) {
@@ -98,7 +98,12 @@ internal fun StatisticsScreen(model: CampusModel, journal: JournalSession, close
                 }) { Text("今天") }
             }
             Box(Modifier.padding(horizontal = 16.dp)) {
-                StatsTabs(listOf("总览","专注","待办与目标","复盘","课业","成绩","使用情况"), tab) { tab = it }
+                StatsTabs(listOf("总览","AI 用量与费用","专注","待办与目标","复盘","课业","成绩","使用情况"), tab) {
+                    if (mode != "自定义" && day == today) {
+                        anchor = LocalDate.now(if (it == "AI 用量与费用") beijing else zone).toEpochDay()
+                    }
+                    tab = it
+                }
             }
             if (tab !in listOf("课业","成绩")) {
                 Box(Modifier.padding(horizontal = 16.dp)) {
@@ -133,6 +138,7 @@ internal fun StatisticsScreen(model: CampusModel, journal: JournalSession, close
                     when(tab) {
                         "课业","成绩" -> SchoolStatistics(model,journal.owner,tab=="成绩")
                         "使用情况" -> UsageStatistics(journal.owner,range)
+                        "AI 用量与费用" -> ModelStatistics(journal,range)
                         else -> LearningStatistics(journal,range,tab)
                     }
                     Spacer(Modifier.height(12.dp))

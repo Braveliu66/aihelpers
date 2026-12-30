@@ -18,6 +18,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.platform.LocalDensity
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,10 +60,10 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
     JournalErrors(journal)
     LaunchedEffect(owner,journal) { FocusStore.get(context).select(owner,journal) }
     var toolQuery by rememberSaveable(owner) { mutableStateOf("") }
-    var tab by rememberSaveable { mutableIntStateOf(if (model.preview) 1 else 0) }
+    var tab by rememberSaveable(owner) { mutableIntStateOf(if (model.preview) 1 else 0) }
     var schedule by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
-    var site by rememberSaveable { mutableStateOf("") }
+    var site by rememberSaveable(owner) { mutableStateOf("") }
     var followUp by remember(journal) { mutableStateOf<AdviceChat?>(null) }
     val reader = model.reader?.takeUnless { guest }
     val homePrefs = remember(owner) { context.getSharedPreferences("home-layout", android.content.Context.MODE_PRIVATE) }
@@ -91,11 +92,14 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
     LaunchedEffect(messageLink?.value, reader) {
         val (target, id) = messageLink?.value ?: return@LaunchedEffect
         messageLink.value = null
-        if (target == reader && live != null) {
+        if (guest && target==GUEST && id=="test") {
+            site="messages"
+            initialMessage="test"
+        } else if (target == reader && live != null) {
             dialog = ""
             schedule = false
-            initialMessage = id
-            site = "messages"
+            initialMessage = id.takeUnless { it=="test" }
+            site = if (id=="test") "message-settings" else "messages"
         }
     }
     val marketLink = activity?.marketLink
@@ -139,7 +143,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             site = "daily"
         }
     }
-    val scroll = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState())
+    val scroll = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState(), rememberScrollState())
     val academic = !guest && !model.preview && model.academic
     val week = model.weeks.find { it.number == model.currentWeek }
     val status = when {
@@ -164,7 +168,9 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             "数据统计" -> site = "statistics"
             "重要事情" -> site = "important"
             "首页卡片" -> site = "home-edit"
-            "消息通知", "消息中心" -> site = "messages"
+            "消息通知", "消息中心" -> { site=""; tab=2 }
+            "外观与主题" -> site = "appearance"
+            "桌面组件" -> site = "widgets"
             "组织认证" -> if (model.academic && owner != GUEST) site = "organization"
             "问题反馈" -> site = "feedback"
             "通知设置" -> site = "message-settings"
@@ -209,8 +215,9 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             else -> dialog = name
         }
     }
+    ObserveCampusWidgets(model,journal) { site=""; schedule=false; dialog=""; openFunction(it) }
     ObserveMessages(model, journal, site)
-    ObserveUsage(journal.owner, if (schedule) "课程表" else site.ifEmpty { listOf("首页", "功能", "我的")[tab] })
+    ObserveUsage(journal.owner, if (schedule) "课程表" else site.ifEmpty { listOf("首页", "功能", "消息", "我的")[tab] })
     val route = when {
         schedule && week != null -> "schedule"
         dialog == "个人资料明文导出" -> "export"
@@ -229,7 +236,16 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             rememberHomeInsights(model,journal,records)
     }
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxSize().background(colors.background).mintEnter(route)) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+        colors.surfaceContainerHigh,colors.background,colors.background))).mintEnter(route)) {
+        if (site=="appearance") {
+            AppearancePage(owner) { site="" }
+            return@Box
+        }
+        if (site=="widgets") {
+            WidgetGallery(owner) { site="" }
+            return@Box
+        }
         if (site=="events") {
             key(events) { EventScreen(events,initialArticle,{ initialArticle = null; site = "" },::openFunction) }
             return@Box
@@ -336,7 +352,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             return@Box
         }
         if (site == "friendship") {
-            key(owner) { FriendshipScreen(friend, journal) { site = "" } }
+            key(owner) { FriendshipScreen(friend, journal, initialArticle) { initialArticle=null; site = "" } }
             return@Box
         }
         if (site == "review") {
@@ -383,6 +399,17 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             return@Box
         }
         BackHandler(tab != 0 || guest) { if (tab == 0) leaveGuest() else tab = 0 }
+        if (tab == 2) {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) {
+                    MessageScreen(model,journal,false,root=true,close={ tab=0 },open=::openFunction)
+                }
+                Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom=10.dp),contentAlignment=Alignment.Center) {
+                    MintNavigation(tab,messageUnread(owner)) { tab=it }
+                }
+            }
+            return@Box
+        }
         val arranging = tab == 0 && placement.editing
         BackHandler(arranging) { placement.cancel() }
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
@@ -394,6 +421,12 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                     .padding(horizontal = 18.dp).padding(top = topGap + 42.dp * (fontScale - 1f),
                         bottom = 106.dp * fontScale), verticalArrangement = Arrangement.spacedBy(if (tab == 1) 9.dp else 13.dp)) {
                     if (model.busy && !model.restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (tab==0 && live!=null && !arranging) {
+                        ServiceNoticeBanner(model.getApplication(),journal.owner) { id ->
+                            initialMessage=id
+                            site="messages"
+                        }
+                    }
                     if (guest && BuildConfig.STUDENT_API) {
                         FilledTonalButton(onClick = leaveGuest, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
                             Text("教务处登录 · 无需注册")
@@ -442,7 +475,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                     homePrefs.edit().putString(homeKey, encodeHome(placement.cards)).apply()
                     home = placement.cards
                     placement.cancel()
-                } else MintNavigation(tab) { tab = it }
+                } else MintNavigation(tab,messageUnread(owner)) { tab = it }
             }
         }
     }
@@ -496,7 +529,7 @@ private fun CampusTitle(tab: Int, scroll: ScrollState, week: Week?, owner: Strin
     val collapse by animateFloatAsState(if (compact) 1f else 0f, label = "收起页标题")
     // 标题覆盖滚动内容时占据命中区域，避免点击穿透到待办或其他卡片。
     Row(Modifier.fillMaxWidth().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-        .background(c.background.copy(alpha = .97f))
+        .background(Brush.verticalGradient(listOf(c.background,c.background.copy(alpha=.92f))))
         .padding(horizontal = 17.dp, vertical = (11f - collapse * 6).dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -507,11 +540,11 @@ private fun CampusTitle(tab: Int, scroll: ScrollState, week: Week?, owner: Strin
                     Modifier.height((23 * (1 - collapse) * LocalDensity.current.fontScale).dp),
                     fontSize = 13.sp, lineHeight = 19.sp, color = c.onSurfaceVariant)
             }
-            Text(listOf("今天", "功能", "我的")[tab], fontSize = (31 - collapse * 11).sp,
+            Text(listOf("今天", "功能","消息", "我的")[tab], fontSize = (31 - collapse * 11).sp,
                 lineHeight = (41 - collapse * 14).sp, fontWeight = FontWeight.Bold)
         }
         if (tab == 0) MintIcon(Art.mint_sliders_horizontal, "编辑首页") { show("首页卡片") }
-        if (tab == 2) MintIcon(Art.mint_settings, "应用设置") { show("应用设置") }
+        if (tab == 3) MintIcon(Art.mint_settings, "应用设置") { show("应用设置") }
         else {
             val unread = messageUnread(owner)
             BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) {
@@ -574,6 +607,8 @@ private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppear
             add("教务个人数据" to Art.mint_graduation_cap)
             if (academic) add("组织认证" to Art.mint_badge_check)
             add("首页卡片" to Art.mint_panels_top_left)
+            add("外观与主题" to Art.mint_sliders_horizontal)
+            add("桌面组件" to Art.mint_layout_grid)
         },
         listOf("我的 AI 伙伴" to Art.mint_sparkles, "模型与 API" to Art.ic_box, "记忆管理" to Art.mint_bookmark,
             "目标与规划" to Art.mint_target, "管理关注" to Art.mint_heart),
@@ -626,7 +661,7 @@ private fun CampusSettings(title: String, model: CampusModel, journal: JournalSe
             when (title) {
                 "应用设置" -> {
                     AgentGroup {
-                        for (item in listOf("首页卡片", "通知设置", "数据与同步", "隐私与安全", "模型与 API", "问题反馈")) {
+                        for (item in listOf("外观与主题", "桌面组件", "首页卡片", "通知设置", "数据与同步", "隐私与安全", "模型与 API", "问题反馈")) {
                             Row(Modifier.fillMaxWidth().mintPress().clickable { open(item) }.heightIn(min = 46.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Text(item, Modifier.weight(1f))

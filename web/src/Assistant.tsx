@@ -5,11 +5,14 @@ import {
   Check,
   CircleCheck,
   ClipboardList,
+  Copy,
   ExternalLink,
   FileText,
   Lightbulb,
   LockKeyhole,
   MessageSquarePlus,
+  Paperclip,
+  Square,
   Pencil,
   Plus,
   Quote,
@@ -235,9 +238,27 @@ function Plan({ draft, host, remove }: { draft: Draft; host: Host; remove: () =>
   )
 }
 
+function AnswerBody({ answer }: { answer: string }) {
+  const [content, setContent] = useState<{ answer: string; html: string }>()
+  useEffect(() => {
+    let active = true
+    import('./libraryPreview').then(({ preview }) => {
+      if (active) setContent({ answer, html: preview(answer) })
+    }).catch(() => { /* 离线时保留原文 */ })
+    return () => { active = false }
+  }, [answer])
+  if (content?.answer !== answer) return <>{answer}</>
+  return <div className="na-answer" dangerouslySetInnerHTML={{ __html: content.html }} />
+}
+
 export function Assistant({ host, compact = false }: { host: Host; compact?: boolean }) {
   const [look, saveLook] = useFrogLook()
-  const [quote, setQuote] = useLocal('assistant-quote', '')
+  const [linkedQuote, setQuote] = useLocal('assistant-quote', '')
+  const [attachment, attach] = useState('')
+  const quote = attachment || linkedQuote
+  const file = useRef<HTMLInputElement>(null)
+  const pending = useRef<AbortController | null>(null)
+  const [, record] = useLocal<Record<string, number>>('na-usage', {})
   const [threads, write] = useLocal<Thread[]>('na-threads', [])
   const [active, activate] = useLocal('na-active', '')
   const [drafts, save] = useLocal<Draft[]>('na-plans', [])
@@ -258,6 +279,26 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
   )
   const solo = thread?.private ?? section === isolated
   const visible = compact || section === chat || section === isolated
+  useEffect(() => {
+    attach('')
+    check(false)
+    approve('')
+    return () => { pending.current?.abort(); pending.current = null }
+  }, [active,section])
+  async function readFile(input: HTMLInputElement) {
+    const doc = input.files?.[0]
+    input.value = ''
+    if (!doc) return
+    if (doc.size > 65536 || !/\.(txt|md|markdown)$/i.test(doc.name)) {
+      host.toast('请选择 64 KiB 以内的文本或 Markdown 文件')
+      return
+    }
+    try {
+      const body = new TextDecoder('utf-8', { fatal: true }).decode(await doc.arrayBuffer()).trim()
+      if (!body || body.includes('\0')) throw Error()
+      if (input === file.current) attach(body)
+    } catch { host.toast('请确认文件是非空 UTF-8 文本') }
+  }
   const asksCourse = (q: string) => /课表|课程表|今天.*课/.test(q) && !/计划|待办|任务/.test(q)
   const end = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
@@ -303,7 +344,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
   }
   async function send(raw: string, confirmed = false) {
     const question = raw.trim()
-    if (!question) return
+    if (!question || pending.current) return
     const plan = /计划|安排复习/.test(question)
     const needsTasks = !plan && /待办|任务/.test(question)
     const needsCourse = asksCourse(question)
@@ -315,9 +356,12 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
     const tasks = needsTasks ? host.tasks.filter((t) => activeTask(t) && t.date === day()).map((t) => t.title) : []
     let liveSchedule = ''
     if (isLive && needsCourse && host.verified) {
+      const currentRequest = new AbortController()
+      pending.current = currentRequest
       check(true)
       try {
-        const snapshot = await request<Snapshot>('/school/schedule/snapshot')
+        const snapshot = await request<Snapshot>('/school/schedule/snapshot', { signal: currentRequest.signal })
+        if (currentRequest.signal.aborted) return
         const current = parseWeeks(snapshot).find((w) => w.dates.includes(today()))
         liveSchedule =
           current?.lessons
@@ -325,11 +369,15 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
             .map((l) => l.period + ' 节　' + l.title + ' · ' + (l.room || '地点待定'))
             .join('\n') || (current ? '今天没有已排课程。' : '尚未核实本周课表。')
       } catch (e) {
+        if (currentRequest.signal.aborted) return
         host.toast((e as Error).message)
         approve('')
         return
       } finally {
-        check(false)
+        if (pending.current === currentRequest) {
+          pending.current = null
+          check(false)
+        }
       }
     }
     const answer = needsCourse
@@ -359,7 +407,12 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
       { ...current, turns: [...current.turns, { question, answer, quote }] },
       ...threads.filter((t) => t.id !== current.id),
     ])
+    if (isLive) {
+      const date = day()
+      record(counts => ({ ...counts, [date]: (counts[date] || 0) + 1 }))
+    }
     activate(current.id)
+    attach('')
     respond({ thread: current.id, scene: replyScene(question) })
     set('')
     setQuote('')
@@ -448,8 +501,14 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
                       scene={i !== thread.turns.length - 1 ? 'idle' : checking ? 'thinking' :
                         response?.thread === thread.id ? response.scene : 'idle'} />
                     <div>
-                      {t.answer}
+                      <AnswerBody answer={t.answer} />
                       <div className="na-actions">
+                        <button onClick={async () => {
+                          try { await navigator.clipboard.writeText(t.answer); host.toast('已复制') }
+                          catch { host.toast('无法访问剪贴板，请选中文本复制') }
+                        }}>
+                          <Copy size={15} />复制
+                        </button>
                         {/计划草案/.test(t.answer) ? (
                           <button onClick={() => navigate(plans)}>
                             <ClipboardList size={15} />
@@ -482,7 +541,12 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
             )}
             <div ref={end} />
           </div>
-          {approval ? (
+          {checking ? (
+            <div className="na-compose na-toolbar" role="status">
+              <span>正在核对今日课程…</span>
+              <button aria-label="停止" onClick={()=>{pending.current?.abort();approve('')}}><Square size={15}/></button>
+            </div>
+          ) : approval ? (
             <div className="na-compose">
               <b>仅本次读取今日{asksCourse(approval) ? '课表' : '待办'}？</b>
               <p>
@@ -504,7 +568,7 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
                 <div className="na-quote">
                   <Quote size={15} />
                   <span>{quote}</span>
-                  <button title="取消引用" onClick={() => setQuote('')}>
+                  <button title="取消引用" onClick={() => attachment ? attach('') : setQuote('')}>
                     <X size={15} />
                   </button>
                 </div>
@@ -523,9 +587,12 @@ export function Assistant({ host, compact = false }: { host: Host; compact?: boo
                 }}
               />
               <div className="na-toolbar">
+                <input hidden ref={file} type="file" accept=".txt,.md,.markdown" onChange={e=>void readFile(e.currentTarget)}/>
+                <button title="添加文本附件" aria-label="添加文本附件" className="na-attach"
+                  disabled={!!quote} onClick={()=>file.current?.click()}><Paperclip size={16}/></button>
                 <span>
                   <Sparkles size={14} />
-                  本机助手 · 不调用外部模型
+                  {attachment ? '发送后保存在本机对话' : '本机助手 · 不调用外部模型'}
                 </span>
                 <button aria-label="发送" disabled={!text.trim()} onClick={() => send(text)}>
                   <ArrowUp size={18} />

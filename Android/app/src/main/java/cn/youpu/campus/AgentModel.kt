@@ -114,7 +114,9 @@ internal class ModelLedger(private val context: Context, private val owner: Stri
         val data = read()
         val usage = ans?.withUsageTotal()
         val cost = foregroundCharge(data,api,usage)
-        appendUsage(data,entry(label,api.model,if (ans == null) "未完成" else "已返回",cost).recordUsage(usage))
+        val row = entry(label,api.model,if (ans == null) "未完成" else "已返回",cost).recordUsage(usage)
+        if (missingForegroundRate(data,api,usage,cost)) row.put("missingRate",true)
+        appendUsage(data,row)
         save(data)
     }
 

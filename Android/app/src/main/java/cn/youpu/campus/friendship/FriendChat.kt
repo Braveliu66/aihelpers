@@ -2,7 +2,6 @@ package cn.youpu.campus
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,27 +43,28 @@ internal fun FriendList(vm: FriendshipViewModel, open: (String)->Unit) {
 }
 
 @Composable
-private fun LocalFriendMessages(messages: List<MarketMessage>) {
-    FriendTitle("聊天记录", R.drawable.mint_messages_square)
-    FriendHint("聊天仅保存在本机，未收取正文最多中转 72 小时。")
-    val scroll = rememberScrollState()
-    Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(scroll),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        messages.forEach { message ->
-            val colors = MaterialTheme.colorScheme
-            val edge = 5.dp
-            val radius = 17.dp
-            val shape = if (message.mine) RoundedCornerShape(radius, radius, edge, radius)
-                else RoundedCornerShape(radius, radius, radius, edge)
-            Column(Modifier.align(if (message.mine) Alignment.End else Alignment.Start).widthIn(max = 265.dp)
-                .background(if (message.mine) colors.primaryContainer else colors.background, shape)
-                .padding(horizontal = 13.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(message.text)
-                Text(friendDate(message.at), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+private fun ColumnScope.LocalFriendMessages(
+    messages: List<MarketMessage>, peer: PublicAuthor, busy: Boolean, recall: (MarketMessage) -> Unit
+) {
+    val latest = messages.lastOrNull()
+    val me = PublicAuthor(LocalAccountAppearance.current.nickname.ifBlank { "我" })
+    ChatTimeline(latest?.id, latest?.mine == true, messages.lastIndex) { scroll ->
+        androidx.compose.foundation.lazy.LazyColumn(
+            Modifier.fillMaxSize(), state = scroll, verticalArrangement = Arrangement.spacedBy(7.dp),
+            contentPadding = PaddingValues(vertical = 12.dp)
+        ) {
+            if (messages.isEmpty()) item { FriendHint("打个招呼吧") }
+            items(messages.size, key = { messages[it].id }) { index ->
+                val message = messages[index]
+                val previous = messages.getOrNull(index - 1)
+                val newTime = previous == null || message.at - previous.at >= 300_000L
+                if (newTime) ChatTime(message.at)
+                ChatBubble(if (message.mine) me else peer, message.mine, message.text, message.at, message.recalled,
+                    continuation = !newTime && previous.mine == message.mine && !previous.recalled,
+                    recall = if (!busy && message.mayRecall(System.currentTimeMillis())) ({ recall(message) }) else null)
             }
         }
     }
-    LaunchedEffect(messages.size) { scroll.scrollTo(scroll.maxValue) }
 }
 
 @Composable
@@ -83,11 +83,13 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
     }
     LaunchedEffect(thread,updates,revision) {
         try {
-            // 仅在刚从在线好友列表进入的会话中预览本机记录，好友卡和发信仍等本次核验。
-            messages = vm.repo.history(thread)
             val item = vm.repo.request("conversations").rows("items").find { it.field("id") == thread }
+            if (item == null) {
+                messages = emptyList(); conversation = null; vm.error = "会话已结束。"; return@LaunchedEffect
+            }
+            if (item.optInt("recallVersion") != conversation?.optInt("recallVersion")) messages = emptyList()
+            messages = vm.repo.history(thread, item.optInt("recallVersion"))
             conversation = item
-            if (item == null) { messages = emptyList(); vm.error = "会话已结束。"; return@LaunchedEffect }
             pending = vm.repo.unsent(thread)
             if (vm.visible && item.optInt("unread") > 0) messages.lastOrNull { !it.mine && it.clientId.isNotBlank() }?.let {
                 vm.repo.request("relationships/$thread","PUT",friendJson("action" to "read","lastId" to it.id))
@@ -105,76 +107,101 @@ internal fun FriendChat(vm: FriendshipViewModel, thread: String, journal: Journa
     }
     val c = conversation
     if (c == null) {
-        if (messages.isNotEmpty()) FriendPanel { LocalFriendMessages(messages) }
-        else if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (vm.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
     val peer = c.getJSONObject("peer")
     val activities = c.rows("commonActivities").associate { it.getString("id") to it.getString("name") }
-    FriendPanel(accent = true) {
-        FriendIdentity(peer)
-        if (c.field("weeklyAnswer").isNotBlank()) {
-            FriendHint(c.field("weeklyQuestion"))
-            Text(c.field("weeklyAnswer"))
+    VisibleChat(vm.app, vm.owner, "同频交友:$thread")
+    var details by remember { mutableStateOf(false) }
+    val author = publicAuthor(peer, "同学")
+    val invites = c.rows("invitations").count { it.field("state") == "pending" }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+            Text(author.name,Modifier.weight(1f),fontWeight = FontWeight.SemiBold, maxLines = 1)
+            TextButton({ details = true }) { Text(if (invites > 0) "邀约 $invites · 资料与管理" else "邀约与管理") }
         }
-        c.strings("reasons").firstOrNull()?.let { FriendHint("从这里聊起 · $it") }
-        if (activities.isNotEmpty()) OutlinedButton({ edit = JSONObject() }, Modifier.fillMaxWidth().mintPress()) {
-            Glyph(R.drawable.mint_calendar_days, size = 18)
-            Spacer(Modifier.width(8.dp))
-            Text("邀请一起活动")
-        }
-    }
-    c.rows("invitations").forEach { invite -> key(invite.getString("id")) {
-        InvitationCard(vm,invite,activities[invite.field("activity")].orEmpty(),journal,
-            { edit = invite },{ revision++ })
-    } }
-    edit?.let { invite ->
-        InvitationEditor(vm,thread,activities,invite) { edit = null; revision++ }
-    }
-    FriendPanel {
-        LocalFriendMessages(messages)
-        val draft = pending
-        if (draft == null) FriendInput("消息",text,1000) { text = it }
-        else {
-            Text("上次发送结果未确认 · $draft")
-            TextButton({ vm.execute { vm.repo.discard(thread); pending = null; text = "" } }) { Text("放弃重试") }
-        }
-        val outgoing = draft ?: text.trim()
-        Button({ vm.execute {
-            try {
-                vm.repo.send(thread,outgoing)
-                if (text.trim() == outgoing) text = ""
-            } finally { revision++ }
-        } }, Modifier.fillMaxWidth().mintPress(), enabled = !vm.busy && outgoing.isNotBlank()) {
-            Glyph(R.drawable.mint_send, tint = LocalContentColor.current, size = 18)
-            Spacer(Modifier.width(8.dp))
-            Text(if (draft == null) "发送" else "按原编号重试")
-        }
-    }
-    FriendPanel {
-        FriendTitle("保持联系", R.drawable.mint_users_round)
-        mapOf("friendship" to "好友","partner" to "长期搭子").forEach { (kind,label) ->
-            fun request(action: String) = vm.execute {
-                vm.repo.request("relationships/$thread","PUT",friendJson("action" to action,"kind" to kind))
+        LocalFriendMessages(messages, author, vm.busy) { message ->
+            vm.execute {
+                vm.repo.recall(message)
+                messages = mergeMarketMessages(messages, listOf(message.asRecalled()))
                 revision++
             }
-            when(c.field(kind)) {
-                "sent" -> FriendHint("等待对方接受$label 申请")
-                "accepted" -> Text("已成为$label")
-                "received" -> Row {
-                    TextButton({ request("accept") }) { Text("接受$label 申请") }
-                    TextButton({ request("decline") }) { Text("拒绝") }
-                }
-                else -> TextButton({ request("request") }) { Text("申请成为$label") }
+        }
+        val draft = pending
+        fun send() {
+            val outgoing = draft ?: text.trim()
+            vm.execute {
+                try {
+                    vm.repo.send(thread,outgoing)
+                    if (text.trim() == outgoing) text = ""
+                } finally { revision++ }
             }
         }
-        TextButton({ close = true }) { Text("解除关系并结束聊天", color = MaterialTheme.colorScheme.error) }
+        if (draft == null) ChatInput(text, { text = it.take(1000) }, "发消息", !vm.busy, true, ::send)
+        else {
+            Text("上次发送结果未确认 · $draft", maxLines = 2)
+            Row {
+                TextButton({ vm.execute { vm.repo.discard(thread); pending = null; text = "" } }) { Text("放弃重试") }
+                Button(::send,enabled = !vm.busy) { Text("按原编号重试") }
+            }
+        }
     }
-    if (close) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, onDismissRequest = { close = false },text = { Text("结束与对方的所有关系？之后无法继续发送消息。") },
-        confirmButton = { Button({ vm.execute {
-            vm.repo.request("relationships/$thread","PUT",friendJson("action" to "close")); leave()
-        } }) { Text("结束") } }, dismissButton = { TextButton({ close = false }) { Text("取消") } })
-    FriendSafety(vm,peer.getString("id"),thread,leave)
+    if (!details) return
+    androidx.compose.ui.window.Dialog({ details = false },
+        androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.widthIn(max = 620.dp).fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            MintTopBar("邀约与管理", { details = false })
+            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            FriendHint("聊天仅保存在本机，未收取正文最多中转 72 小时。")
+            FriendPanel(accent = true) {
+                FriendIdentity(peer)
+                if (c.field("weeklyAnswer").isNotBlank()) {
+                    FriendHint(c.field("weeklyQuestion"))
+                    Text(c.field("weeklyAnswer"))
+                }
+                c.strings("reasons").firstOrNull()?.let { FriendHint("从这里聊起 · $it") }
+                if (activities.isNotEmpty()) OutlinedButton({ edit = JSONObject() }, Modifier.fillMaxWidth().mintPress()) {
+                    Glyph(R.drawable.mint_calendar_days, size = 18)
+                    Spacer(Modifier.width(8.dp))
+                    Text("邀请一起活动")
+                }
+            }
+            c.rows("invitations").forEach { invite -> key(invite.getString("id")) {
+                InvitationCard(vm,invite,activities[invite.field("activity")].orEmpty(),journal,
+                    { edit = invite },{ revision++ })
+            } }
+            edit?.let { invite ->
+                InvitationEditor(vm,thread,activities,invite) { edit = null; revision++ }
+            }
+            FriendPanel {
+                FriendTitle("保持联系", R.drawable.mint_users_round)
+                mapOf("friendship" to "好友","partner" to "长期搭子").forEach { (kind,label) ->
+                    fun request(action: String) = vm.execute {
+                        vm.repo.request("relationships/$thread","PUT",friendJson("action" to action,"kind" to kind))
+                        revision++
+                    }
+                    when(c.field(kind)) {
+                        "sent" -> FriendHint("等待对方接受$label 申请")
+                        "accepted" -> Text("已成为$label")
+                        "received" -> Row {
+                            TextButton({ request("accept") }) { Text("接受$label 申请") }
+                            TextButton({ request("decline") }) { Text("拒绝") }
+                        }
+                        else -> TextButton({ request("request") }) { Text("申请成为$label") }
+                    }
+                }
+                TextButton({ close = true }) { Text("解除关系并结束聊天", color = MaterialTheme.colorScheme.error) }
+            }
+            if (close) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, onDismissRequest = { close = false },text = { Text("结束与对方的所有关系？之后无法继续发送消息。") },
+                confirmButton = { Button({ vm.execute {
+                    vm.repo.request("relationships/$thread","PUT",friendJson("action" to "close")); leave()
+                } }) { Text("结束") } }, dismissButton = { TextButton({ close = false }) { Text("取消") } })
+            FriendSafety(vm,peer.getString("id"),thread,leave)
+        }
+    }
 }
 
 @Composable

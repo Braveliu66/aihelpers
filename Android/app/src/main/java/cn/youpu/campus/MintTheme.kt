@@ -32,40 +32,8 @@ import cn.youpu.campus.R.drawable as Art
 
 internal val MintAccent = Color(0xFF85CED1)
 
-private val mintLight = lightColorScheme(
-    primary = Color(0xFF005E70), onPrimary = Color.White,
-    primaryContainer = Color(0xFFD9F4F5), onPrimaryContainer = Color(0xFF06485B),
-    secondary = Color(0xFF34656C), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE1F2F4), onSecondaryContainer = Color(0xFF153E47),
-    tertiary = Color(0xFF994310), tertiaryContainer = Color(0xFFFFE9D7), onTertiaryContainer = Color(0xFF773600),
-    background = Color(0xFFF2FAFB), onBackground = Color(0xFF0E2731),
-    surface = Color.White, onSurface = Color(0xFF0E2731),
-    surfaceVariant = Color(0xFFE5F3F5), onSurfaceVariant = Color(0xFF506D75),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
-    surfaceContainer = Color(0xFFF2FAFB), surfaceContainerHigh = Color.White,
-    surfaceContainerHighest = Color(0xFFE5F3F5), surfaceTint = Color.Transparent,
-    outline = Color(0xFF708991), outlineVariant = Color(0xFFD7E8EA),
-    inverseSurface = Color(0xFF19333C), inverseOnSurface = Color.White, inversePrimary = Color(0xFF85CED1)
-)
-
-private val mintDark = darkColorScheme(
-    primary = Color(0xFF85CED1), onPrimary = Color(0xFF002F38),
-    primaryContainer = Color(0xFF164650), onPrimaryContainer = Color(0xFFB7F3F5),
-    secondary = Color(0xFF92D5DA), onSecondary = Color(0xFF07373D),
-    secondaryContainer = Color(0xFF23434B), onSecondaryContainer = Color(0xFFBAE9ED),
-    tertiary = Color(0xFFFFAB6B), tertiaryContainer = Color(0xFF4D2E1B), onTertiaryContainer = Color(0xFFFFD9BA),
-    background = Color(0xFF12262E), onBackground = Color(0xFFE6F4F5),
-    surface = Color(0xFF19333C), onSurface = Color(0xFFE6F4F5),
-    surfaceVariant = Color(0xFF27434C), onSurfaceVariant = Color(0xFFACC7CC),
-    surfaceContainerLowest = Color(0xFF12262E), surfaceContainerLow = Color(0xFF19333C),
-    surfaceContainer = Color(0xFF203A42), surfaceContainerHigh = Color(0xFF244049),
-    surfaceContainerHighest = Color(0xFF32515A), surfaceTint = Color.Transparent,
-    outline = Color(0xFF91AEB4), outlineVariant = Color(0xFF38545B),
-    inverseSurface = Color(0xFFE6F4F5), inverseOnSurface = Color(0xFF12262E), inversePrimary = Color(0xFF005E70)
-)
-
 @Composable
-internal fun MintTheme(content: @Composable () -> Unit) {
+internal fun MintTheme(owner:String = GUEST, content: @Composable () -> Unit) {
     val typography = remember {
         val t = Typography()
         t.copy(
@@ -75,13 +43,18 @@ internal fun MintTheme(content: @Composable () -> Unit) {
             bodySmall = t.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp)
         )
     }
+    val look=rememberAppearance(owner)
+    val dark=look.dark(isSystemInDarkTheme())
+    val scheme=remember(look,dark) { look.colors(dark) }
+    CompositionLocalProvider(LocalCampusDark provides dark) {
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) mintDark else mintLight,
+        colorScheme = scheme,
         typography = typography,
         shapes = Shapes(extraSmall = RoundedCornerShape(9.dp), small = RoundedCornerShape(13.dp),
             medium = RoundedCornerShape(17.dp), large = RoundedCornerShape(21.dp), extraLarge = RoundedCornerShape(26.dp)),
         content = content
     )
+    }
 }
 
 // 只观察手势，不消费触摸，不改变列表滑动、长按和点击的分派。
@@ -102,7 +75,7 @@ internal fun Modifier.mintPress(): Modifier = composed {
 // 路由变化只对当前内容做入场，不保留上页组合，避免重复订阅和短暂露出隐私信息。
 internal fun Modifier.mintEnter(key: Any?): Modifier = composed {
     val amount = remember(key) { Animatable(0f) }
-    LaunchedEffect(amount) { amount.animateTo(1f, tween(245, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(amount) { amount.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
     graphicsLayer {
         val left = 1f - amount.value
         alpha = 1f - .48f * left
@@ -114,7 +87,8 @@ internal fun Modifier.mintEnter(key: Any?): Modifier = composed {
 internal fun MintIcon(id: Int, label: String, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     IconButton(onClick, Modifier.mintPress()) {
-        Box(Modifier.size(40.dp).background(c.surface, CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(40.dp).background(Brush.verticalGradient(listOf(c.surface,c.surfaceContainerHigh)), CircleShape)
+            .border(1.dp,c.onSurface.copy(alpha=.06f),CircleShape), contentAlignment = Alignment.Center) {
             Glyph(id, label, c.onSurface, 21)
         }
     }
@@ -154,19 +128,19 @@ internal fun MintTopBar(title: String, back: () -> Unit, titleIcon: @Composable 
 }
 
 @Composable
-internal fun MintNavigation(tab: Int, select: (Int) -> Unit) {
+internal fun MintNavigation(tab: Int, unread:Int=0, select: (Int) -> Unit) {
     val c = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
-    val items = listOf("首页", "功能", "我的")
-    val filled = listOf(Art.mint_house_on, Art.mint_grid_on, Art.mint_user_on)
-    val normal = listOf(Art.mint_house, Art.mint_layout_grid, Art.mint_user_round)
-    BoxWithConstraints(Modifier.widthIn(max = 338.dp).fillMaxWidth(.83f)
-        .shadow(12.dp, CircleShape, spotColor = Color(0x40386863))
+    val dark = campusDark()
+    val items = listOf("首页", "功能", "消息", "我的")
+    val filled = listOf(Art.mint_house_on, Art.mint_grid_on, Art.mint_messages_square, Art.mint_user_on)
+    val normal = listOf(Art.mint_house, Art.mint_layout_grid, Art.mint_message_circle, Art.mint_user_round)
+    BoxWithConstraints(Modifier.widthIn(max = 408.dp).fillMaxWidth(.91f)
+        .shadow(12.dp, CircleShape, spotColor = c.primary.copy(alpha = .38f))
         .clip(CircleShape).background(Brush.verticalGradient(listOf(
-            c.surface.copy(alpha = .98f), c.surface.copy(alpha = .91f))))
+            c.surface.copy(alpha = .95f), c.surfaceContainerHigh.copy(alpha = .88f))))
         .border(1.dp, Color.White.copy(alpha = if (dark) .16f else .92f), CircleShape)
         .padding(5.dp)) {
-        val width = maxWidth / 3
+        val width = maxWidth / items.size
         val x by animateDpAsState(width * tab, spring(.76f, 460f), label = "底栏选区")
         Box(Modifier.matchParentSize()) {
             Box(Modifier.offset(x = x).width(width).fillMaxHeight().background(c.primaryContainer, CircleShape))
@@ -179,7 +153,9 @@ internal fun MintNavigation(tab: Int, select: (Int) -> Unit) {
                     .semantics { selected = active }
                     .clickable(role = Role.Tab) { select(i) }.padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Glyph(if (active) filled[i] else normal[i], tint = ink, size = 23)
+                    BadgedBox(badge = {
+                        if (i == 2 && unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) }
+                    }) { Glyph(if (active) filled[i] else normal[i], tint = ink, size = 23) }
                     Text(title, color = ink, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         fontSize = 12.sp, lineHeight = 17.sp)
                 }
@@ -191,7 +167,7 @@ internal fun MintNavigation(tab: Int, select: (Int) -> Unit) {
 @Composable
 internal fun MintPlaceholder(photos: Boolean = false) {
     val c = MaterialTheme.colorScheme
-    val ink = if (isSystemInDarkTheme()) c.surfaceContainerHighest else c.surfaceVariant
+    val ink = if (campusDark()) c.surfaceContainerHighest else c.surfaceVariant
     val alpha = remember { Animatable(.38f) }
     LaunchedEffect(Unit) { alpha.animateTo(.88f, tween(300)) }
     Row(Modifier.fillMaxWidth().graphicsLayer { this.alpha = alpha.value },

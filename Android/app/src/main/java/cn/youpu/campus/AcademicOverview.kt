@@ -4,6 +4,14 @@ import java.math.BigDecimal
 import java.time.LocalTime
 import org.json.JSONObject
 
+internal fun currentSlotProgress(times: Map<Int, Pair<LocalTime, LocalTime>?>, now: LocalTime): Pair<Int, Float>? {
+    val (slot, period) = times.entries.singleOrNull { (_, range) ->
+        range != null && now >= range.first && now < range.second
+    } ?: return null
+    val (start, end) = requireNotNull(period)
+    return slot to (now.toSecondOfDay() - start.toSecondOfDay()).toFloat() / (end.toSecondOfDay() - start.toSecondOfDay())
+}
+
 internal fun nextCourseSlot(lessons: List<Lesson>?, times: Map<Int, Pair<LocalTime, LocalTime>?>, now: LocalTime): Int? {
     if (lessons == null || lessons.any { times[it.slot] == null }) return null
     return lessons.firstOrNull { now < times.getValue(it.slot)!!.second }?.slot

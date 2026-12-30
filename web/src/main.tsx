@@ -7,7 +7,7 @@ import { LiveCampus } from './LiveCampus'
 import { LiveLife } from './LiveLife'
 import { LiveSettings } from './LiveSettings'
 import { MarketButton, MarketProvider } from './MarketFeed'
-import { Inbox, NoticeDot } from './Inbox'
+import { Inbox } from './Inbox'
 import { createRoot } from 'react-dom/client'
 import {
   House,
@@ -20,6 +20,8 @@ import {
   Star,
   History,
   Settings as Gear,
+  Grid2X2,
+  MessageCircle,
   PanelLeft,
   PanelRight,
   Search,
@@ -46,8 +48,12 @@ import { Planner, MiniTimer } from './Planner'
 import { Library, NotePanel } from './Library'
 import { Life } from './Life'
 import { Assistant } from './Assistant'
+import { FeatureDirectory, MobileBar } from './Appearance'
+import { MessageHub, NoticeWatcher } from './MessageHub'
+import './glass.css'
 const navigation = [
   ['首页', House],
+  ['功能', Grid2X2],
   ['校园', School],
   ['活动日历', Tickets],
   ['教务', GraduationCap],
@@ -55,6 +61,7 @@ const navigation = [
   ['资料库', LibraryBig],
   ['校园生活', UsersRound],
   ['奶蛙助手', Bot],
+  ['消息', MessageCircle],
   ['我的收藏', Star],
   ['最近打开', History],
   ['个人设置', Gear],
@@ -117,6 +124,8 @@ function App({ user }: { user?: Identity }) {
   const [modal, open] = useState('')
   const [draft, edit] = useState<Task>()
   const [toast, notify] = useState('')
+  const [palette] = useLocal('palette','celadon')
+  const [count,setCount]=useState(0)
   const [theme] = useLocal('theme', '跟随系统')
   const [network, connect] = useState(navigator.onLine)
   const [offline] = useLocal('offline', false)
@@ -310,6 +319,10 @@ function App({ user }: { user?: Identity }) {
   const live = h as LiveHost
   function section() {
     switch (page) {
+      case '功能':
+        return <FeatureDirectory host={h}/>
+      case '消息':
+        return isLive ? <MessageHub host={live}/> : <Messages h={h}/>
       case '活动日历':
         return <CampusCalendar host={h}/>
       case '校园':
@@ -340,8 +353,9 @@ function App({ user }: { user?: Identity }) {
   }
   const drag = (x: number) => setWidth(Math.min(560, innerWidth * 0.45, Math.max(300, innerWidth - x)))
   return (
-    <div data-theme={theme} className={'app' + (collapsed ? ' mini' : '') + (popup ? ' popup' : '')}>
+    <div data-theme={theme} data-palette={palette} data-page={page} className={'app' + (collapsed ? ' mini' : '') + (popup ? ' popup' : '')}>
       <MarketProvider host={live}>
+        {isLive && online && <NoticeWatcher host={live} count={setCount}/>}
         <header className="top">
           <button className="brand" onClick={() => go('首页')} title="问小懂首页">
             <img src={logo} alt="" />
@@ -370,7 +384,7 @@ function App({ user }: { user?: Identity }) {
             <button className="icon" onClick={() => open('消息')} title="消息中心">
               <Bell />
               {isLive
-                ? online && <NoticeDot />
+                ? online && count>0 && <i />
                 : messages.some(
                     (x) => !dismiss.includes(x.title) && !read.includes(x.title) && allowed(h, x)
                   ) && <i />}
@@ -390,7 +404,7 @@ function App({ user }: { user?: Identity }) {
         <div className="workspace">
           {!popup && (
             <nav className="left">
-              {navigation.map(([label, Icon]) => (
+              {navigation.filter(([label])=>isLive || !['功能','消息'].includes(label)).map(([label, Icon]) => (
                 <div key={label} className={label === '我的收藏' ? 'divider' : label === '个人设置' ? 'nav-foot' : ''}>
                   {label === '个人设置' && (
                     <div className="demo">
@@ -405,7 +419,8 @@ function App({ user }: { user?: Identity }) {
                     onClick={() => go(label)}
                   >
                     <Icon />
-                    <span>{label}</span>
+                    <span>{isLive && label==='个人设置'?'我的':label}</span>
+                    {label==='消息' && count>0 && <b className="nav-count">{count>99?'99+':count}</b>}
                   </button>
                 </div>
               ))}
@@ -472,6 +487,8 @@ function App({ user }: { user?: Identity }) {
           </HomeEventProvider>
           </CalendarProvider>
         </div>
+        {!popup && isLive && !(page==='校园生活' && ((sub==='临时组队' && id) || id.startsWith('messages') || id.startsWith('thread:'))) &&
+          <MobileBar host={h} count={online?count:0}/>}
         {!popup && <MiniTimer host={h} />}
         {modal && (
           <Modal key={modal} close={close}>
