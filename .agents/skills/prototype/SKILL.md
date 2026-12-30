@@ -1,6 +1,6 @@
 ---
 name: prototype
-description: 按需制作可查看或运行的轻量原型，用于验证设计或比较方案。
+description: 需要通过可查看或运行的轻量原型验证设计或比较方案时使用。
 ---
 
 # prototype

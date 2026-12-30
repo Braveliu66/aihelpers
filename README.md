@@ -2,11 +2,11 @@
 
 面向在校学生的个人助理，从哈尔滨工业大学（威海）的校园信息和个人规划做起。
 
-**接着上次工作，只需先看 [当前项目状态](docs/00-当前项目状态.md)。** 这里记录当前目标、最近一次实际结果和下一步。查架构先看[系统边界](.arch/context.mmd)和[业务依赖](.arch/domains.mmd)，再到[系统架构](docs/02-系统架构.md)按业务找主流程、关键机制、源码和验收。
+**[当前项目状态](docs/00-当前项目状态.md)** 记录当前目标、最近一次实际结果和下一步。查架构可从[系统架构](docs/02-系统架构.md)按业务找主流程、关键机制、源码和验收。涉及整体架构时加看[系统边界](.arch/context.mmd)和[业务依赖](.arch/domains.mmd)。
 
 **架构工作台 2.0**　Windows 双击 [open.cmd](docs/architecture/open.cmd)，首次需 Node.js 22 和 npm 联网下载 Mermaid。可沿依赖看源码和验证结果、对照三端、复核 Git 变更，在沙盘试改后导出提案。页面离线运行，图源、代码或报告变动后重新生成。其他系统、命令和证据口径见[工作台指南](docs/architecture/README.md)。
 
-在仓库根目录运行 `node docs/architecture/build.mjs --context 奶蛙推荐`，先看专题约束、需求和验收入口，加 `--full` 展开相关图源。交付前用 `node docs/architecture/build.mjs --check` 反查受影响的图。这两步无需安装 Mermaid。
+在仓库根目录运行 `node docs/architecture/build.mjs --context 奶蛙推荐`，先看专题约束、需求和验收入口，加 `--full` 展开相关图源。涉及业务逻辑、架构、接口或图源时，交付前用 `node docs/architecture/build.mjs --check` 反查受影响的图。这两步无需安装 Mermaid。
 
 | 要解决的问题 | 维护位置 |
 |---|---|

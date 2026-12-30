@@ -1,6 +1,6 @@
 ---
 name: correct
-description: 针对反复出现的同类错误，修订适用的项目规则或检查。
+description: 同类错误反复出现时，核对成因并按需修订项目规则或检查。
 ---
 
 # correct
