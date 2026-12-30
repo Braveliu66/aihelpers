@@ -211,10 +211,9 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (BuildConfig.STUDENT_API) {
-                            Text("问小懂由学生开发，非学校官方应用。请仅使用本人账号。开发者的个人服务器会接收学号、密码和验证码，代为登录并保存校方会话和同步资料。退出手机不会删除服务器上的资料。")
-                            Text("HTTPS 请求优先由 Sealos 北京的 FRP 转发加密流量。连接失败时自动改用 Cloudflare，届时 Cloudflare 会解密请求并加密转发。")
+                            Text("问小懂由学生开发，非学校官方应用。")
                         }
-                        Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。AI 读取需另行授权。账号和密码在手机加密保存，退出即删除。")
+                        Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。AI 读取需另行授权。手机上的教务资料按账号加密保存，登录用的学号和密码单独加密。退出登录会清除本机登录凭据，保留手机上的加密副本和服务器上的加密同步资料。")
                         Text("每天首次有人进入新教务平台时，系统会用该次登录自动同步空教室。公共库只保存校区、教室和空闲时段，不保存个人信息。")
                     }
                 },

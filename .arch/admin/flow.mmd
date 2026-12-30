@@ -1,7 +1,10 @@
 ---
 title: 本机管理与手机审核 · 管理会话、审核设备和学生账号分开
 ---
-%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml server/crates/admin/src/review.rs server/crates/admin/src/friendship.rs server/crates/admin/web/app.js server/crates/demo/src/main.rs server/crates/demo/src/moderation.rs server/migrations/041_moderation.sql infra/linux/https.yaml Android/settings.gradle.kts Android/admin/build.gradle.kts Android/admin/src/main/AndroidManifest.xml Android/admin/src/main/java/cn/youpu/admin/MainActivity.kt Android/admin/src/main/java/cn/youpu/admin/Queue.kt Android/admin/src/main/java/cn/youpu/admin/Device.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/admin/src/main/java/cn/youpu/admin/Detail.kt server/crates/admin/src/friendship_tests.rs Android/admin/src/main/res/drawable/ic_review.xml harmony/entry/src/main/ets/Feedback.ets server/crates/demo/src/feedback.rs server/migrations/043_feedback.sql server/migrations/044_feedback_android.sql Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt Android/app/src/main/java/cn/youpu/campus/FeedbackScreen.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/shared/src/main/resources/frp_origin.cer server/migrations/045_mobile_feedback.sql Android/admin/src/main/java/cn/youpu/admin/Feedback.kt Android/admin/src/main/java/cn/youpu/admin/FeedbackScreen.kt server/crates/demo/src/moderation/posts.rs server/migrations/046_post_visibility.sql Android/admin/src/main/java/cn/youpu/admin/Posts.kt Android/admin/src/main/java/cn/youpu/admin/PostsScreen.kt
+%% 核对依据（仓库根目录） server/crates/admin/src/main.rs server/crates/admin/src/auth.rs server/crates/admin/src/data.rs server/crates/admin/src/events.rs server/crates/school/src/collector.rs server/crates/demo/src/notices.rs Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/admin.yaml contracts/openapi/aihelper.yaml server/crates/admin/src/review.rs server/crates/admin/src/friendship.rs server/crates/admin/web/app.js server/crates/demo/src/main.rs server/crates/demo/src/moderation.rs server/migrations/041_moderation.sql infra/linux/https.yaml Android/settings.gradle.kts Android/admin/build.gradle.kts Android/admin/src/main/AndroidManifest.xml Android/admin/src/main/java/cn/youpu/admin/MainActivity.kt Android/admin/src/main/java/cn/youpu/admin/Queue.kt Android/admin/src/main/java/cn/youpu/admin/Device.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/admin/src/main/java/cn/youpu/admin/Detail.kt server/crates/admin/src/friendship_tests.rs Android/admin/src/main/res/drawable/ic_review.xml harmony/entry/src/main/ets/Feedback.ets server/crates/demo/src/feedback.rs server/migrations/043_feedback.sql server/migrations/044_feedback_android.sql Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt Android/app/src/main/java/cn/youpu/campus/FeedbackScreen.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/shared/src/main/resources/frp_origin.cer server/migrations/045_mobile_feedback.sql Android/admin/src/main/java/cn/youpu/admin/Feedback.kt Android/admin/src/main/java/cn/youpu/admin/FeedbackScreen.kt server/crates/demo/src/moderation/posts.rs server/migrations/046_post_visibility.sql Android/admin/src/main/java/cn/youpu/admin/Posts.kt Android/admin/src/main/java/cn/youpu/admin/PostsScreen.kt server/crates/demo/src/moderation/resources.rs Android/admin/src/main/java/cn/youpu/admin/Resources.kt Android/admin/src/main/java/cn/youpu/admin/ResourceScreen.kt
+%% @test server/crates/demo/src/moderation_tests.rs | resource_snapshot_requires_current_super_admin_and_only_contains_metrics | 设备权限与降级撤销每次复核，仅返回资源数值和采样信息
+%% @test Android/admin/src/test/java/cn/youpu/admin/ResourcesTest.kt | resourceEntryRequiresLiveSuperAdmin | 普通管理员、断连和降权时移除资源入口
+%% @test Android/admin/src/test/java/cn/youpu/admin/ResourcesTest.kt | missingOrInvalidReadingsAreNotTreatedAsZero | 缺失资源指标不冒充零用量
 %% @test server/crates/demo/src/moderation/posts_tests.rs | both_mobile_roles_remove_only_current_published_posts | 按脱敏文本和时间筛选，按当前发布版本下架，拒绝旧版及撤权设备
 %% @test Android/admin/src/test/java/cn/youpu/admin/PostsTest.kt | submittedPostSearchEncodesLiteralTextAndKeepsFiltersOnEachPage | 按字面编码关键词，翻页保留已提交的筛选条件
 %% @test Android/admin/src/test/java/cn/youpu/admin/PostsTest.kt | publishedPostsRequireKindVersionAndValidReason | 下架校验类型、版本和原因
@@ -23,7 +26,7 @@ title: 本机管理与手机审核 · 管理会话、审核设备和学生账号
 %% @test Android/admin/src/test/java/cn/youpu/admin/ReviewApiTest.kt | publicRouteLoadsTheBundledCertificateAndKeepsCloudflare | 审核端可加载共用叶证书并保留 Cloudflare 入口
 %% @test Android/admin/src/test/java/cn/youpu/admin/ReviewApiTest.kt | moderationUsesFrpAndFailsOverWithoutReplayingDecisions | 审核实时连接与提交换线
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
-%% @gap 真机公网配对、通知权限、后台调度与断线恢复尚待核验
+%% @gap 真机已沿用原配对查看资源，未重做首次配对、通知权限、后台调度与断线恢复验证
 %% @platform Android | 问小懂管理单独安装，只持有设备令牌，原稿、图片和反馈正文不落盘
 %% @test server/crates/admin/src/data.rs | public_collector_lifecycle_is_explicit | 历史采集账号仅可移除
 flowchart TD
@@ -39,7 +42,7 @@ flowchart TD
     Scope --> Review["投稿、组织、举报与公告"]
     Scope --> View["资源、指标与历史告警"]
     Scope --> Pair["默认普通管理员，仅本人可选超级管理员，核验密码与动态码"]
-    Pair --> App["问小懂管理 0.3 · 独立安装"]
+    Pair --> App["问小懂管理 · 独立安装"]
     App --> Route["审核、帖子、举报和反馈优先走 FRP，建连失败回退 Cloudflare 30 秒"]
     Route --> Mobile{"appa 的手机审核入口已启用？"}
     Mobile -->|否| Closed["拒绝访问"]
@@ -50,7 +53,9 @@ flowchart TD
     Active -->|已撤销| Closed
     Active -->|有效| Pending["前台 SSE 提示版本增删，重连或后台补查队列"]
     Active -->|有效| Role{"关联账号是超级管理员？"}
-    Role -->|否或未关联| NoFeedback["普通管理员，无举报、反馈及其摘要"]
+    Role -->|否或未关联| NoFeedback["普通管理员，无举报、反馈及服务器资源"]
+    Role -->|是| Resources["服务器资源 · 在前台查看时每 15 秒刷新"]
+    Resources -->|每次鉴权| Sample["仅查看最新采样，退出、断连或撤权后清空"]
     Role -->|是| Reports["用户举报 · 按来源查看，交友申诉按编号核对"]
     Reports -->|单独结案| Resolve["复核举报版本，记录内部原因，交友另填可见回复"]
     Resolve --> Evidence

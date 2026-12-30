@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
 };
@@ -59,6 +59,26 @@ fn agent_job(child: &std::process::Child) -> io::Result<std::os::windows::io::Ow
     }
 }
 
+// 子进程可能持续输出而不换行。只保留前 8 KiB，丢弃余下字节直到下一行。
+fn capture_agent(mut input: impl BufRead, mut emit: impl FnMut(&str)) -> io::Result<()> {
+    const LIMIT: usize = 8192;
+    let mut bytes = Vec::with_capacity(LIMIT);
+    loop {
+        bytes.clear();
+        let size = (&mut input)
+            .take(LIMIT as u64)
+            .read_until(b'\n', &mut bytes)?;
+        if size == 0 {
+            return Ok(());
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        emit(line[..line.floor_char_boundary(LIMIT)].trim_end_matches(['\r', '\n']));
+        if size == LIMIT && !bytes.ends_with(b"\n") {
+            input.skip_until(b'\n')?;
+        }
+    }
+}
+
 pub fn start_agent(exe: &str, project: &str) -> io::Result<()> {
     let mut command = Command::new(exe);
     #[cfg(windows)]
@@ -85,9 +105,9 @@ pub fn start_agent(exe: &str, project: &str) -> io::Result<()> {
     std::thread::spawn(move || {
         #[cfg(windows)]
         let _job = job;
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = append(Path::new(".local/admin/agent.log"), &line, 10 * 1024 * 1024);
-        }
+        let _ = capture_agent(BufReader::new(stderr), |line| {
+            let _ = append(Path::new(".local/admin/agent.log"), line, 10 * 1024 * 1024);
+        });
         let _ = child.wait();
         log("Prometheus Agent 已退出，请检查 agent.log");
     });
@@ -97,6 +117,23 @@ pub fn start_agent(exe: &str, project: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_lines_keep_bounded_utf8_and_resume_after_truncation() {
+        let mut data = vec![b'a'; 8192];
+        data.push(b'\n');
+        data.extend([0xff; 16384]);
+        data.extend(b"omitted\r\nvalid\r\nlast");
+        let mut lines = vec![];
+        capture_agent(BufReader::with_capacity(13, data.as_slice()), |line| {
+            lines.push(line.to_owned())
+        })
+        .unwrap();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], "a".repeat(8192));
+        assert_eq!(lines[1], "\u{fffd}".repeat(8192 / 3));
+        assert_eq!(lines[2..], ["valid", "last"]);
+    }
 
     #[test]
     fn rotate_utf8_logs_by_bytes_across_restarts() {

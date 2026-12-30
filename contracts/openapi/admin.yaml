@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 问小懂管理与本机管理服务
-  version: 1.8.0
+  version: 1.9.0
   description: 本机管理采用独立管理会话，写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。仅在 HTTPS 入口显式开启 YOUPU_MOBILE_MODERATION=1 时提供独立手机接口，学生令牌和管理会话均无效。手机自 0.2 起优先经 FRP 透传 TLS，固定 appa 公开叶证书并校验有效期。建连失败后 30 秒内使用 Cloudflare。所有响应禁止缓存。
 servers:
   - url: https://127.0.0.1:18766
@@ -201,6 +201,36 @@ paths:
         - {$ref: '#/components/parameters/ReviewKinds'}
       responses:
         '200': {description: items 逐条返回 kind、id、version、action、reason 及 Unix 秒数 at。不含投稿。}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/resources:
+    servers: *mobileServers
+    get:
+      summary: 已配对的超级管理员查看服务器资源快照
+      description: 只返回资源数值，禁止缓存。逐次核验设备和角色，服务端最多复用 5 秒内的采样。缺失的指标为 null。
+      security: [{reviewDevice: []}]
+      responses:
+        '200':
+          description: 采样时间为 Unix 秒。容器部署的系统用量以 Docker Linux 环境可见范围为准，磁盘为业务服务工作目录所在文件系统。
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sampled_at, scope, cpu_percent, memory_used_bytes, memory_total_bytes, disk_used_bytes, disk_total_bytes, api_memory_bytes, uptime_seconds, pool_size, pool_idle]
+                properties:
+                  sampled_at: {type: integer, format: int64}
+                  scope: {type: string, enum: [host, container]}
+                  cpu_percent: {type: number, minimum: 0, maximum: 100, nullable: true}
+                  memory_used_bytes: {type: integer, format: int64, minimum: 0, nullable: true}
+                  memory_total_bytes: {type: integer, format: int64, minimum: 1, nullable: true}
+                  disk_used_bytes: {type: integer, format: int64, minimum: 0, nullable: true}
+                  disk_total_bytes: {type: integer, format: int64, minimum: 1, nullable: true}
+                  api_memory_bytes: {type: integer, format: int64, minimum: 0, nullable: true}
+                  uptime_seconds: {type: integer, format: int64, minimum: 0, nullable: true, description: API 进程运行秒数}
+                  pool_size: {type: integer, minimum: 0, description: API 主库连接池当前连接数}
+                  pool_idle: {type: integer, minimum: 0, description: 池内空闲连接数}
+        '401': {description: 设备令牌无效或已撤销}
+        '403': {description: 当前设备未关联超级管理员}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/feedback:
     servers: *mobileServers
