@@ -111,8 +111,9 @@ export const topics: Topic[] = [
   new Topic('数据与同步', ['浏览缓存|仅本次会话', '跨端同步|未开启'], ['个人资料明文导出', '隐私与安全']),
   new Topic('个人资料明文导出', ['导出范围|仅预览，未生成文件|真实导出需要重新核实身份，并由本人选择保存位置。']),
   new Topic('消息通知', [], ['消息中心', '通知设置']),
-  new Topic('设置', [], ['账号资料', '外观与动效', '首页卡片', '通知设置', '数据与同步', '隐私与安全', '演示状态']),
+  new Topic('设置', [], ['账号资料', '外观与动效', '桌面组件', '首页卡片', '通知设置', '数据与同步', '隐私与安全', '演示状态']),
   new Topic('隐私与安全', [], ['学校身份', '个人资料明文导出']),
+  new Topic('桌面组件', ['桌面组件仅安卓端开放|在鸿蒙端可通过首页卡片调整应用内布局。'], ['首页卡片']),
   new Topic('通知设置'), new Topic('外观与动效'), new Topic('演示状态'), new Topic('首页卡片'),
   new Topic('账号资料'), new Topic('账号登录'), new Topic('账号注册'), new Topic('教务处登录'),
   new Topic('我的 AI 伙伴'), new Topic('聊一聊'), new Topic('奶蛙装扮'), new Topic('常用功能')
@@ -123,6 +124,7 @@ export interface DataSource {
 }
 export class PreviewSource implements DataSource {
   page(name: string): Topic {
+    if (name === '外观与主题') return this.page('外观与动效')
     if (name === '个人资料库') return this.page('个人知识库')
     return topics.find((t: Topic) => t.name === name) ?? new Topic(name)
   }
