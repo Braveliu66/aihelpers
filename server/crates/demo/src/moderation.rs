@@ -1,6 +1,8 @@
 //! 仅挂在显式开启的 HTTPS 入口。绝不接受学生令牌、后台 cookie 或管理员密码。
 #[cfg(test)]
 mod errand_tests;
+mod history;
+mod overview;
 mod posts;
 mod reports;
 mod resources;
@@ -50,9 +52,15 @@ const STALE: Code = Code::CONFLICT;
 struct Service {
     db: PgPool,
     changes: watch::Receiver<()>,
+    monitor: Option<overview::Monitor>,
 }
 
 pub fn routes(db: PgPool) -> Router {
+    let monitor = overview::start(db.clone());
+    routes_with_monitor(db, monitor)
+}
+
+fn routes_with_monitor(db: PgPool, monitor: Option<overview::Monitor>) -> Router {
     let (tx, changes) = watch::channel(());
     tokio::spawn(listen(db.clone(), tx));
     let routes = Router::new()
@@ -60,6 +68,7 @@ pub fn routes(db: PgPool) -> Router {
         .route("/queue", get(queue))
         .route("/stream", get(live))
         .route("/resources", get(resources::snapshot))
+        .route("/resources/overview", get(overview::get))
         .route("/feedback", get(feedback))
         .route("/feedback/read", post(mark_feedback_read))
         .route("/posts", get(posts::list))
@@ -77,7 +86,11 @@ pub fn routes(db: PgPool) -> Router {
                 r
             },
         ))
-        .with_state(Service { db, changes });
+        .with_state(Service {
+            db,
+            changes,
+            monitor,
+        });
     Router::new().nest("/api/v1/moderation", routes)
 }
 

@@ -10,8 +10,8 @@ android {
         applicationId = "cn.youpu.admin"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
         manifestPlaceholders["appName"] = "问小懂管理"
     }
     // 已配对的开发包使用调试签名。正式版独立安装，保留原设备授权。

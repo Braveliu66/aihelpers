@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
   title: 问小懂管理与本机管理服务
-  version: 1.9.0
-  description: 本机管理采用独立管理会话，写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。仅在 HTTPS 入口显式开启 YOUPU_MOBILE_MODERATION=1 时提供独立手机接口，学生令牌和管理会话均无效。手机自 0.2 起优先经 FRP 透传 TLS，固定 appa 公开叶证书并校验有效期。建连失败后 30 秒内使用 Cloudflare。所有响应禁止缓存。
+  version: 1.10.0
+  description: 本机管理采用独立管理会话，写请求要求同源 Origin 和 JSON。page 从 1 开始，每页 20 条。本机监控 range 为 15m、1h、6h、24h、7d、15d、30d 或 90d。仅在 HTTPS 入口显式开启 YOUPU_MOBILE_MODERATION=1 时提供独立手机接口，学生令牌和管理会话均无效。手机自 0.2 起优先经 FRP 透传 TLS，固定 appa 公开叶证书并校验有效期。建连失败后 30 秒内使用 Cloudflare。所有响应禁止缓存。
 servers:
   - url: https://127.0.0.1:18766
 security:
@@ -231,6 +231,31 @@ paths:
                   pool_idle: {type: integer, minimum: 0, description: 池内空闲连接数}
         '401': {description: 设备令牌无效或已撤销}
         '403': {description: 当前设备未关联超级管理员}
+        default: {$ref: '#/components/responses/MobileError'}
+  /api/v1/moderation/resources/overview:
+    servers: *mobileServers
+    get:
+      summary: 已配对的超级管理员查看 Windows 整机、问小懂容器与业务服务的最新用量和历史趋势
+      description: 需启用资源采集。读取前后复核设备和超级管理员权限。范围仅影响历史曲线，明细始终为最新值。超过 45 秒的整机快照、超过 90 秒的容器快照不再展示。
+      security: [{reviewDevice: []}]
+      parameters:
+        - in: query
+          name: range
+          schema: {type: string, enum: [live, day, week], default: live}
+          description: live 最近 10 分钟，每 15 秒一点，最多 40 点。day 最近 24 小时，每 5 分钟一点，最多 288 点。week 最近 7 天，每小时一点，最多 168 点。
+      responses:
+        '200':
+          description: 时间戳为 Unix 秒，所有 bps 字段均为字节每秒。采集缺失时不补零。
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourceOverview'}
+        '400': {description: 区间无效、参数重复或带有额外参数}
+        '401': {description: 设备令牌无效或已撤销}
+        '403': {description: 当前设备未关联超级管理员}
+        '404': {description: 未启用资源概览，手机可回退到原资源快照接口}
+        '503': {description: 服务采样尚未就绪或已超时}
         default: {$ref: '#/components/responses/MobileError'}
   /api/v1/moderation/feedback:
     servers: *mobileServers
@@ -893,6 +918,86 @@ components:
     admin: {type: apiKey, in: cookie, name: __Host-youpu-admin}
     reviewDevice: {type: http, scheme: bearer}
   schemas:
+    ResourceOverview:
+      type: object
+      additionalProperties: false
+      required: [sampled_at, range, step_seconds, host, containers_at, containers, service, history]
+      properties:
+        sampled_at: {type: integer, format: int64, minimum: 0}
+        range: {type: string, enum: [live, day, week]}
+        step_seconds: {type: integer, enum: [15, 300, 3600]}
+        host:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [sampled_at, cpu_percent, memory_used_bytes, memory_total_bytes, uptime_seconds, rx_bps, tx_bps, read_bps, write_bps, drives]
+          properties:
+            sampled_at: {type: integer, format: int64, minimum: 0}
+            cpu_percent: &hostPercent {type: number, minimum: 0, maximum: 100, nullable: true}
+            memory_used_bytes: &resourceCount {type: integer, format: int64, minimum: 0}
+            memory_total_bytes: {type: integer, format: int64, minimum: 1}
+            uptime_seconds: *resourceCount
+            rx_bps: &resourceValue {type: number, minimum: 0, nullable: true}
+            tx_bps: *resourceValue
+            read_bps: *resourceValue
+            write_bps: *resourceValue
+            drives:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [name, used_bytes, total_bytes]
+                properties:
+                  name: {type: string, pattern: '^[A-Z]:$'}
+                  used_bytes: *resourceCount
+                  total_bytes: {type: integer, format: int64, minimum: 1}
+        containers_at: {type: integer, format: int64, minimum: 0, nullable: true}
+        containers:
+          type: array
+          description: 仅含问小懂项目的服务，未采集时为空数组。单核满载为 100%，多核时 CPU 可超过 100%。
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, state, cpu_percent, memory_bytes, restarts]
+            properties:
+              name: {type: string, enum: [appa, db, relay, cache, cloudflared, admin, prometheus, alertmanager, frpc, student-web]}
+              state: {type: string, enum: [running, paused, exited, restarting, created, dead, removing]}
+              cpu_percent: *resourceValue
+              memory_bytes: {type: integer, format: int64, minimum: 0, nullable: true}
+              restarts: *resourceCount
+        service:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: API 进程的 CPU 百分比以单核为基准，连接池仅统计主库。
+          required: [cpu_percent, memory_bytes, uptime_seconds, pool_size, pool_idle]
+          properties:
+            cpu_percent: *resourceValue
+            memory_bytes: *resourceCount
+            uptime_seconds: *resourceCount
+            pool_size: *resourceCount
+            pool_idle: *resourceCount
+        history:
+          type: array
+          maxItems: 288
+          description: 按 UTC 区间起点 at 升序，含当前未完成区间，整段缺采时跳过。每项按有效采样取均值。host_cpu 和 host_memory 为整机百分比。docker_cpu 和 docker_memory 为运行中容器合计，docker_memory 和 api_memory 单位为字节。pool_used 为使用中的主库连接数。
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, host_cpu, host_memory, rx_bps, tx_bps, read_bps, write_bps, docker_cpu, docker_memory, api_cpu, api_memory, pool_used]
+            properties:
+              at: *resourceCount
+              host_cpu: *hostPercent
+              host_memory: *hostPercent
+              rx_bps: *resourceValue
+              tx_bps: *resourceValue
+              read_bps: *resourceValue
+              write_bps: *resourceValue
+              docker_cpu: *resourceValue
+              docker_memory: *resourceValue
+              api_cpu: *resourceValue
+              api_memory: *resourceValue
+              pool_used: *resourceValue
     ReportKind:
       type: string
       enum: [experience, team, event, share, market, friendship, errand]

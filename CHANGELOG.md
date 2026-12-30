@@ -2,6 +2,12 @@
 
 这里记录待发布变更和已发布版本的链接。产品发布后以 GitHub Releases 为准。研发规范版本与产品版本分别编号。
 
+## [问小懂管理 Android 0.6](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-admin-v0.6)
+
+- 超级管理员可以在「待审核 → 服务器资源」查看 Windows 整机、问小懂容器和 API 服务的最新用量。支持 10 分钟实时曲线、24 小时和 7 天趋势。
+- Windows 采集程序随当前用户登录启动，整机每 15 秒采样，容器每 30 秒采样。服务端历史最多保留 7 天，数据缺失的时段留空。
+- 学生端保持 0.33，旧版管理端仍可使用原资源接口。
+
 ## [问小懂 Android 0.33 与问小懂管理 0.5](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.33)
 
 - 学生端精简教务登录说明，说明手机资料和登录凭据的加密方式及退出后保留的资料。
