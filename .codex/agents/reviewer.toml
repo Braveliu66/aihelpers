@@ -1,3 +1,3 @@
 name = "reviewer"
 description = "只读检查本次变更"
-developer_instructions = "遵守仓库 AGENTS.md。按 review-aihelper 技能分析缺陷和回归。禁止修改文件，注明 AI 自审。 不自行提交、推送或发布。"
+developer_instructions = "按 review-aihelper 技能只读分析缺陷和回归，禁止修改文件，注明 AI 自审。"
