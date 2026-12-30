@@ -171,11 +171,11 @@ struct Cursor {
     after: i64,
 }
 
-type Update = (i64, String, Option<Uuid>);
+type Update = (i64, String, Option<Uuid>, Option<Uuid>);
 
 async fn page(db: &PgPool, owner: i64, after: i64) -> Result<Vec<Update>, StatusCode> {
     sqlx::query_as(
-        "SELECT id,kind,ref FROM friendship.event WHERE account=$1 AND id>$2 ORDER BY id LIMIT 101",
+        "SELECT id,kind,ref,message_id FROM friendship.event WHERE account=$1 AND id>$2 ORDER BY id LIMIT 101",
     )
     .bind(owner)
     .bind(after)
@@ -184,8 +184,12 @@ async fn page(db: &PgPool, owner: i64, after: i64) -> Result<Vec<Update>, Status
     .map_err(db_error)
 }
 
-fn payload((id, kind, item): Update) -> Value {
-    json!({"id":id,"type":kind,"ref":item})
+fn payload((id, kind, item, message_id): Update) -> Value {
+    let mut event = json!({"id":id,"type":kind,"ref":item});
+    if let Some(message) = message_id {
+        event["messageId"] = json!(message);
+    }
+    event
 }
 
 async fn sync(State(s): State<Market>, h: HeaderMap, Query(q): Query<Cursor>) -> Reply {

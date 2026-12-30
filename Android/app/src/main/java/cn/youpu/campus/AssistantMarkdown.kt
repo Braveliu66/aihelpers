@@ -10,6 +10,44 @@ private val plainMarkdown = Parser.builder().build()
 
 internal fun Node.children() = generateSequence(firstChild) { it.next }.toList()
 
+// Only format delimited math. Leave unsupported commands readable and copy the original Markdown.
+internal val inlineFormula = Regex("""(?<!\$)\$(?!\s)([^$\n]+?)(?<!\s)\$(?![\d$])""")
+private val symbols = mapOf(
+    "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "Delta" to "Δ",
+    "theta" to "θ", "lambda" to "λ", "mu" to "μ", "pi" to "π", "sigma" to "σ",
+    "omega" to "ω", "infty" to "∞", "sum" to "∑", "int" to "∫", "partial" to "∂",
+    "cdot" to "·", "times" to "×", "div" to "÷", "pm" to "±", "to" to "→",
+    "leq" to "≤", "geq" to "≥", "neq" to "≠", "approx" to "≈"
+)
+private val command = Regex("""\\([A-Za-z]+) ?""")
+private val power = Regex("""([_^])(?:\{([0-9+-]+)}|([0-9]))""")
+private val fraction = Regex("""\\frac\{([^{}]+)}\{([^{}]+)}""")
+private val radical = Regex("""\\sqrt\{([^{}]+)}""")
+internal fun formulaText(source: String): String {
+    val text = command.replace(source.trim()) { symbols[it.groupValues[1]] ?: it.value }
+    val roots = radical.replace(text) { "√(" + it.groupValues[1] + ")" }
+    val ratios = fraction.replace(roots) { "(" + it.groupValues[1] + ") / (" + it.groupValues[2] + ")" }
+    return power.replace(ratios) {
+        val alphabet = if (it.groupValues[1] == "^") "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻" else "₀₁₂₃₄₅₆₇₈₉₊₋"
+        (it.groupValues[2] + it.groupValues[3]).map { digit -> alphabet["0123456789+-".indexOf(digit)] }.joinToString("")
+    }
+}
+
+internal fun readChatAttachment(stream: java.io.InputStream): String {
+    val bytes = ByteArray(65537)
+    var count = 0
+    while (count < bytes.size) {
+        val read = stream.read(bytes,count,bytes.size-count)
+        if (read < 0) break
+        require(read > 0)
+        count += read
+    }
+    require(count < bytes.size)
+    return bytes.decodeToString(endIndex=count,throwOnInvalidSequence=true).removePrefix("\uFEFF").also {
+        require(it.isNotBlank() && '\u0000' !in it)
+    }
+}
+
 internal fun replyBlocks(text: String): List<Node> {
     // Avoid expanding a wide header into thousands of empty cells for each following line.
     val wide = text.lineSequence().any { line -> line.count { it == '|' } > 32 }

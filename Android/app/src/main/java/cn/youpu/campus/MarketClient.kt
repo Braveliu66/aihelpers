@@ -84,10 +84,10 @@ private class MarketHistory(private val app: Application, private val account: S
 
     private fun file(thread: String) = EncryptedFile(app, marketArchiveKey(account, thread))
     private val outbox = file("outbox")
-    private fun image(message: MarketMessage): EncryptedFile {
-        val scope = marketArchiveKey(account,message.thread)
-        return EncryptedFile(app,scope,java.io.File(app.noBackupFilesDir,"$scope-${UUID.fromString(message.id)}.jpg.enc"))
-    }
+    private fun imagePath(message: MarketMessage) = java.io.File(app.noBackupFilesDir,
+        "${marketArchiveKey(account,message.thread)}-${UUID.fromString(message.id)}.jpg.enc")
+    private fun image(message: MarketMessage) =
+        EncryptedFile(app,marketArchiveKey(account,message.thread),imagePath(message))
 
     suspend fun photo(message: MarketMessage) = image(message).read()
 
@@ -118,16 +118,23 @@ private class MarketHistory(private val app: Application, private val account: S
     suspend fun load(thread: String) = lock.withLock { stored(thread) }
 
     suspend fun save(batch: List<MarketMessage>, photos: Map<String,String>) = lock.withLock {
-        // 图片独立加密，历史列表只加载索引。完整写入并回读后再确认接收。
-        for (message in batch) if (message.hasPhoto) {
-            val bytes = Base64.getDecoder().decode(photos.getValue(message.id))
-            val target = image(message)
-            target.write(bytes)
-            check(bytes.contentEquals(target.read()))
-        }
         batch.groupBy { it.thread }.mapValues { (thread, incoming) ->
             val original = stored(thread)
             val updated = mergeMarketMessages(original, incoming)
+            val removed = updated.filter { it.recalled }.mapTo(hashSetOf()) { it.id }
+            for (message in incoming) {
+                if (message.id in removed) {
+                    // 每张图与会话共用密钥，禁止调用 forget() 删除整段会话的密钥。
+                    val path = imagePath(message)
+                    android.util.AtomicFile(path).delete()
+                    check(!path.exists())
+                } else if (message.hasPhoto) {
+                    val bytes = Base64.getDecoder().decode(photos.getValue(message.id))
+                    val target = image(message)
+                    target.write(bytes)
+                    check(bytes.contentEquals(target.read()))
+                }
+            }
             if (updated != original) {
                 file(thread).save(JSONObject().put("messages", JSONArray(updated.map { it.json() })))
                 check(stored(thread) == updated)
@@ -153,7 +160,7 @@ private fun marketError(e: Exception): String {
 }
 
 internal class MarketState(
-    private val app: Application, private val owner: String?, private val jobs: CoroutineScope
+    val app: Application, val owner: String?, private val jobs: CoroutineScope
 ) {
     private val sessions = DeviceSession(app)
     private val lock = Mutex()
@@ -238,6 +245,21 @@ internal class MarketState(
             if (pending != null) actionError = "有一条上次未确认的消息。重试将沿用原收件人和消息编号。"
             history = it
         }
+        val previous = threads.associateBy { it.id }
+        for (chat in chats) if (chat.recallVersion > 0 &&
+            (previous[chat.id]?.recallVersion != chat.recallVersion || chat.id !in messages)) {
+            // 先收回旧页，补查失败时也不能露出已知过期的缩略图和正文。
+            messages = messages - chat.id
+            if (previous[chat.id] == null) {
+                val local = withContext(Dispatchers.IO) { archive.load(chat.id) }
+                if (local.count { it.recalled } == chat.recallVersion) {
+                    messages = messages + (chat.id to local)
+                    continue
+                }
+            }
+            val markers = request("recalls?thread=${UUID.fromString(chat.id)}").recallMarkers(chat.id)
+            save(markers, emptyMap())
+        }
         val missing = chats.map { it.id }.filterNot { messages.containsKey(it) }
         if (missing.isNotEmpty()) {
             val saved = withContext(Dispatchers.IO) { missing.associateWith { archive.load(it) } }
@@ -249,7 +271,10 @@ internal class MarketState(
         }
         me = person
         threads = chats
-        if (owner != null) safelyMessage(owner) { marketMessages(app, owner, chats, quiet = true) }
+        if (owner != null) safelyMessage(owner) {
+            val target = activeChat?.takeIf { it.first == owner }?.second
+            marketMessages(app, owner, chats, quiet = target == null && previous.isEmpty())
+        }
         relations = rules
         schoolsReady = box.getBoolean("schoolsReady")
         if (scope.isEmpty() || scope in listOf("campus","mine") && !person.student) {
@@ -436,7 +461,13 @@ internal class MarketState(
                         onRetried = {}
                         actionError = ""
                     }
-                    reload(op !in setOf("send", "ask", "read", "finish", "report", "publish"))
+                    if (op == "recall") {
+                        val thread = body.getString("thread")
+                        messages[thread]?.find { it.id == body.getString("id") }?.let {
+                            save(listOf(it.asRecalled()), emptyMap())
+                        }
+                    }
+                    reload(op !in setOf("send", "ask", "read", "finish", "report", "publish","recall"))
                     if (me != null) success(response)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -468,8 +499,9 @@ internal class MarketState(
             if (response.has("id")) {
                 val id = response.getString("id")
                 val photo = message.photo
-                save(listOf(MarketMessage(id, response.getString("thread"), message.clientId, response.getLong("at"),
-                    if (photo == null) message.text else "[图片]", true, photo != null)),
+                val row = MarketMessage(id, response.getString("thread"), message.clientId, response.getLong("at"),
+                    if (photo == null) message.text else "[图片]", true, photo != null, isRequest = message.op == "ask")
+                save(listOf(if (response.optBoolean("recalled")) row.asRecalled() else row),
                     if (photo == null) emptyMap() else mapOf(id to photo))
             }
             response

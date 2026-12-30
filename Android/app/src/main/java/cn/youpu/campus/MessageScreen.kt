@@ -56,7 +56,7 @@ internal fun MessageSummary(owner:String,wide:Boolean,campus:Boolean,open:()->Un
 }
 
 @Composable
-internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSettings:Boolean,initialId:String?=null,
+internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSettings:Boolean,initialId:String?=null,root:Boolean=false,
                            close:()->Unit,open:(String)->Unit) {
     val owner=journal.owner
     val app=model.getApplication<Application>()
@@ -64,6 +64,7 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
     val scope=rememberCoroutineScope()
     val c=MaterialTheme.colorScheme
     var settings by rememberSaveable { mutableStateOf(initialSettings) }
+    var conversations by rememberSaveable(owner) { mutableStateOf(root) }
     var category by rememberSaveable { mutableStateOf("全部") }
     var unread by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -94,6 +95,7 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
                 }
                 Spacer(Modifier.height(18.dp))
                 AgentCaption("登录后使用消息中心和通知设置。")
+                GuestNotificationTest(app,initialId=="test")
             }
         }
         return
@@ -113,6 +115,14 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
             try { safelyMessage(owner) { syncMessages(app,owner) } } finally { busy=false }
         }
     }
+    LaunchedEffect(initialId,owner) {
+        if(initialId.isNullOrBlank() || !app.currentMessages(owner)) return@LaunchedEffect
+        val item=editInbox(app,owner).firstOrNull { it.id==initialId && !it.deleted }
+        if(item!=null && !item.admin && item.target.isNotBlank()) {
+            editInbox(app,owner) { rows -> rows.map { if(it.id==initialId) it.act("read") else it } }
+            open(item.target)
+        }
+    }
     LaunchedEffect(current?.id) {
         if(current!=null && (current.admin || !current.read)) safelyMessage(owner) { messageAction(app,owner,setOf(current.id),"read") }
     }
@@ -127,6 +137,18 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
         Column(Modifier.widthIn(max=660.dp).fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)) body@{
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if(problem?.first==owner) Text(problem!!.second,color=c.error,fontSize=13.sp)
+            if(detail==null) {
+                ServiceNoticeBanner(app,owner) { id -> detail=id }
+                LibraryTabs(linkedMapOf("chat" to "会话","alerts" to "通知"),if(conversations)"chat" else "alerts") {
+                    conversations=it=="chat"; selected=emptySet()
+                }
+                Spacer(Modifier.height(8.dp))
+                if(root) FirstNotificationPrompt(app,owner) { settings=true }
+                if(conversations) {
+                    ConversationDirectory(app,owner,all,open)
+                    return@body
+                }
+            }
             if(detail!=null) {
                 if(current==null) {
                     Text("消息已撤回、过期或暂不可用。",Modifier.padding(18.dp))
@@ -185,7 +207,9 @@ internal fun MessageScreen(model:CampusModel,journal:JournalSession,initialSetti
                         val bg=if(m.id in selected) c.primaryContainer else c.surface
                         Surface(color=bg,shape=RoundedCornerShape(18.dp)) {
                             Column(Modifier.fillMaxWidth().mintPress().combinedClickable(onLongClickLabel="多选",onLongClick=::toggle,onClick={
-                                if(selected.isNotEmpty()) toggle() else detail=m.id
+                                if(selected.isNotEmpty()) toggle()
+                                else if(!m.admin && m.target.isNotBlank()) { act(setOf(m.id),"read");open(m.target) }
+                                else detail=m.id
                             }).padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     if(m.id in selected) Glyph(R.drawable.mint_check,"已选择",size=17)

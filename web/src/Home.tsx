@@ -78,6 +78,7 @@ export function Home({ host: h, customize, inlineEvents }: { host: Host; customi
       </div>
       {inlineEvents && h.page === '首页' && (
         <div className="home-personal">
+          {isLive && <LiveAgenda host={h as LiveHost} />}
           <HomeEvents host={h} show={!off.includes('重要事情')}/>
           <TaskTile host={h} inline />
         </div>

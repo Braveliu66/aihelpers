@@ -15,6 +15,7 @@ export function preview(body: string) {
       'em',
       'code',
       'pre',
+      'table', 'thead', 'tbody', 'tr', 'th', 'td',
       'blockquote',
       'ol',
       'ul',

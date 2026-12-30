@@ -86,6 +86,12 @@ private suspend fun notices(app:Application,owner:String,session:DeviceSession) 
         AppMessage("activity:$type:"+n.getString("id"),type,n.getString("title"),n.getString("body"),if(type=="friend") target else target+":"+n.optString("target"),
             n.getLong("created")).remoteState(owner)
     }
+    val previousStamp=prefs.serviceStamp()
+    val stamp=latestServiceNotice(items,previousStamp)
+    if(stamp!=null && stamp!=previousStamp && app.currentMessages(owner)) {
+        prefs.data.edit().putString("service-notice",stamp.id).putLong("service-time",stamp.time)
+            .remove("service-hidden").apply()
+    }
     val byId=items.associateBy { it.id }
     val fresh=mutableListOf<AppMessage>()
     val after=editInbox(app,owner) { old ->
@@ -94,12 +100,17 @@ private suspend fun notices(app:Application,owner:String,session:DeviceSession) 
         old.filterNot { it.admin || it.id.startsWith("activity:") } + byId.values.map { m ->
             val previous=known[m.id]
             when {
+                m.servicePhase()!=null && !m.showServiceNotice(stamp,System.currentTimeMillis()) ->
+                    (previous?.merge(m) ?: m).copy(deferred=false)
                 previous!=null -> previous.merge(m)
                 m.read || m.deleted || !prefs.enabled(m.type) || m.expired(System.currentTimeMillis()) -> m
                 silent -> m.copy(deferred=true)
-                else -> m.also(fresh::add)
+                else -> m.copy(deferred=true).also(fresh::add)
             }
         }
+    }
+    if(previousStamp!=null && previousStamp!=stamp) {
+        app.getSystemService(NotificationManager::class.java).cancel(owner,messageNotificationId(previousStamp.id))
     }
     displayMessages(app,owner,fresh)
     val saved=after.filter { it.admin && !it.deleted }.mapTo(hashSetOf()) { it.id.removePrefix("notice:") }
@@ -116,7 +127,8 @@ internal suspend fun marketMessages(app:Application,owner:String,threads:List<Ma
         for (t in next) {
             val alertId = t.alertId()
             if (alertId != null) add(AppMessage(alertId,"market",
-                "闲置集市有新消息","有 ${t.unread} 条未读消息，点击查看对话。","闲置集市:"+t.id,t.lastAt))
+                listOf(t.peer.name,t.title).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "闲置集市" },
+                "有 ${t.unread} 条未读消息","闲置集市:"+t.id,t.lastAt,sourceId=t.lastId,unreadCount=t.unread))
             val state=when {
                 t.ended=="sold" -> "商品已售出"
                 t.ended=="withdraw" -> "商品已下架"
@@ -130,8 +142,9 @@ internal suspend fun marketMessages(app:Application,owner:String,threads:List<Ma
     }
     prefs.edit().putStringSet("marketActive",active)
         .putStringSet("marketPending",next.filter { it.state=="pending" }.mapTo(hashSetOf()) { it.id }).apply()
+    val activeIds=next.mapNotNull { it.alertId() }.toSet()
     editInbox(app,owner) { list -> list.filterNot {
-        it.id.startsWith("market:") && it.id.substringAfter(':').substringBefore(':') !in active
+        it.id.startsWith("market:") && (it.id.substringAfter(':').substringBefore(':') !in active || (it.conversation && it.id !in activeIds))
     } }
     postMessages(app,owner,signals,quiet)
 }
@@ -151,12 +164,32 @@ private suspend fun interactions(app:Application,owner:String,session:DeviceSess
 
 internal suspend fun friendMessages(app:Application,owner:String,events:List<JSONObject>,activeThread:String?=null) {
     val options=app.getSharedPreferences(friendshipFile(owner,"events"),Context.MODE_PRIVATE)
+    val revoked = events.filter { it.field("type")=="closed" }
+        .mapTo(hashSetOf()) { "同频交友:"+it.field("ref") }
+    val withdrawn = events.filter { it.field("type")=="recall" }
+        .groupBy({ "同频交友:"+it.field("ref") },{ it.optString("messageId") })
+    if(revoked.isNotEmpty() || withdrawn.isNotEmpty()) editInbox(app,owner) { rows -> rows.filterNot {
+        it.target in revoked || (it.target in withdrawn && (it.sourceId.isEmpty() || it.sourceId in withdrawn.getValue(it.target)))
+    } }
+    val friends=if(events.any { it.field("type")=="message" })
+        DeviceSession(app).request(owner,"friendship/conversations").rows("items").associateBy { it.field("id") }
+        else emptyMap()
     val batch=events.mapNotNull { e ->
         val raw=e.field("type")
         val type=if(raw=="relationship") "mutual" else raw
         val label=if(raw=="relationship") "好友与搭子关系有更新" else noticeTypes[type] ?: return@mapNotNull null
         if (!options.getBoolean(type,true) || !shouldNotifyFriend(raw,e.optional("ref"),activeThread,true)) return@mapNotNull null
-        AppMessage("friend:"+e.getLong("id"),"friend",label,"请进入同频交友查看详情。","同频交友")
+        if(raw=="message") {
+            val thread=e.field("ref")
+            val key="同频交友:$thread"
+            val source=e.optString("messageId","")
+            if(key in revoked || (key in withdrawn && (source.isBlank() || source in withdrawn.getValue(key)))) return@mapNotNull null
+            val info=friends[thread] ?: return@mapNotNull null
+            val name=info.optJSONObject("peer")?.optString("nickname").orEmpty().ifBlank { "好友" }
+            val count=info.optInt("unread")
+            if(count<=0) return@mapNotNull null
+            AppMessage("friend:"+e.getLong("id"),"friend",name,"有 ${count} 条未读消息",key,sourceId=source,unreadCount=count)
+        } else AppMessage("friend:"+e.getLong("id"),"friend",label,"点击查看关系动态","同频交友")
     }
     postMessages(app,owner,batch)
 }
@@ -173,6 +206,19 @@ private suspend fun missedFriendship(app:Application,owner:String,session:Device
         after=next
         options.edit().putLong("centerCursor",after).apply()
     } while(packet.optBoolean("more"))
+    // 其他设备可能已经读完或解除关系，即使本轮没有新消息也要撤掉旧提醒。
+    if(editInbox(app,owner).any { it.type=="friend" && it.conversation && !it.read }) {
+        val threads=session.request(owner,"friendship/conversations").rows("items")
+            .associate { "同频交友:"+it.getString("id") to it.optInt("unread") }
+        editInbox(app,owner) { old -> old.mapNotNull { row ->
+            when {
+                row.type!="friend" || !row.conversation -> row
+                row.target !in threads -> null
+                threads[row.target]==0 -> row.copy(read=true,deferred=false)
+                else -> row
+            }
+        } }
+    }
 }
 
 internal suspend fun syncMessages(app:Application,owner:String,topics:Set<String> = allTopics) = syncLock.withLock {
@@ -188,13 +234,30 @@ internal suspend fun syncMessages(app:Application,owner:String,topics:Set<String
             editInbox(app,owner) { list -> list.map { it.remoteState(owner) } }
         }
     }
-    if ("notices" in topics) safelyMessage(owner) { notices(app,owner,device) }
+    var noticesChecked=false
+    if ("notices" in topics) safelyMessage(owner) {
+        notices(app,owner,device)
+        noticesChecked=true
+    }
     if ("teams" in topics) safelyMessage(owner) {
         val alerts = try { device.request(owner,"teams?view=alerts").rows("items") }
             catch (e: ApiError) { if (e.status in setOf(403,404)) emptyList() else throw e }
-        postMessages(app,owner,alerts.map {
-            AppMessage("teams:"+it.getLong("id"),"teams",it.getString("label"),
-                "进入临时组队查看最新状态。","临时组队:"+it.getString("room"))
+        val keep=alerts.mapTo(hashSetOf()) { "teams:"+it.getLong("id") }
+        val read=alerts.filter { it.optBoolean("read") }.mapTo(hashSetOf()) { "teams:"+it.getLong("id") }
+        editInbox(app,owner) { list -> list.filterNot { it.type=="teams" && it.id !in keep }
+            .map { if(it.id in read && !it.read) it.copy(read=true,deferred=false) else it } }
+        postMessages(app,owner,alerts.map { a ->
+            val room=a.getString("room")
+            val chat=a.optString("kind")=="chat" && !a.isNull("seq")
+            val label=a.getString("label")
+            val name=a.optJSONObject("byline")?.optString("nickname").orEmpty()
+            val title=listOf(name,a.optString("title")).filter { it.isNotBlank() && it!="null" }.joinToString(" · ")
+            val apply=a.optString("kind")=="apply" && name.isNotBlank()
+            AppMessage("teams:"+a.getLong("id"),"teams",if(apply) a.optString("title",label) else title.ifBlank { label },
+                when { apply -> "${name}申请加入你的队伍"; title.isBlank()->"点击查看队伍动态"; else->label },
+                "临时组队:"+room+when { chat -> "/chat"; apply -> "/requests"; else -> "" },
+                (a.optLong("created")*1000).takeIf { it>0 } ?: System.currentTimeMillis(),
+                sourceId=if(chat) a.getLong("seq").toString() else "",read=a.optBoolean("read"))
         })
     }
     if ("experience" in topics) safelyMessage(owner) { interactions(app,owner,device) }
@@ -213,23 +276,21 @@ internal suspend fun syncMessages(app:Application,owner:String,topics:Set<String
         }
     }
     if (topics.any { it in localTopics }) safelyMessage(owner) { checkReminders(app,owner,topics.intersect(localTopics)) }
-    if (!prefs.silent()) {
-        val due=mutableListOf<AppMessage>()
-        editInbox(app,owner) { list -> list.map {
-            if (!it.deferred) it else {
-                // 升级前暂存的主动风险也不能绕过复核进入普通补发摘要。
-                if(!it.read && !it.deleted && prefs.enabled(it.type) && !it.id.startsWith("risk-")) due.add(it)
-                it.copy(deferred=false)
-            }
-        } }
-        if(due.isNotEmpty()) displayMessages(app,owner,listOf(due.first().copy(title="免打扰期间收到 ${due.size} 条消息",body="点击查看消息中心")))
+    if (!prefs.silent() && messageProblem.value?.first!=owner) {
+        val now=System.currentTimeMillis()
+        val deferred=editInbox(app,owner).filter {
+            it.shouldRecover(now,noticesChecked) && prefs.enabled(it.type) && (!it.shared || topics==allTopics)
+        }
+        displayMessages(app,owner,deferred,recovery=true)
     }
+    if (topics==allTopics && messageProblem.value?.first!=owner && app.currentMessages(owner))
+        prefs.data.edit().putLong("lastCheck",System.currentTimeMillis()).apply()
 }
 
-private fun workName(owner:String)="inbox-check-$owner"
+internal fun inboxWorkName(owner:String)="inbox-check-$owner"
 
 internal fun cancelMessages(app:Application,owner:String) {
-    WorkManager.getInstance(app).cancelUniqueWork(workName(owner))
+    WorkManager.getInstance(app).cancelUniqueWork(inboxWorkName(owner))
     cancelCompanionCheck(app,owner)
     cancelReminderAlarm(app)
     val manager=app.getSystemService(NotificationManager::class.java)
@@ -246,6 +307,8 @@ class MessageWorker(context:Context,params:WorkerParameters): CoroutineWorker(co
         return try {
             if (DeviceSession(app).restore()?.canUse(owner,System.currentTimeMillis()/1000)!=true) return Result.success()
             syncMessages(app,owner)
+            if(messageProblem.value?.first!=owner && app.currentMessages(owner))
+                MessagePrefs(app,owner).data.edit().putLong("lastBackground",System.currentTimeMillis()).apply()
             safelyMessage(owner) { checkEventReminders(app,owner) }
             safelyMessage(owner) { recheckCompanionRisks(app,owner) }
             safelyMessage(owner) { AgentCoordinator.refresh(app,owner,RefreshCause.SCHEDULED) }
@@ -278,9 +341,9 @@ internal fun ObserveMessages(model:CampusModel,journal:JournalSession,site:Strin
         safelyMessage(owner) { editInbox(app,owner) }
         WorkManager.getInstance(app).cancelUniqueWork("daily-check-$owner")
         val request=PeriodicWorkRequestBuilder<MessageWorker>(15,TimeUnit.MINUTES)
-            .setInputData(workDataOf("owner" to owner)).setInitialDelay(15,TimeUnit.MINUTES)
+            .setInputData(workDataOf("owner" to owner)).setInitialDelay(1,TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(app).enqueueUniquePeriodicWork(workName(owner),ExistingPeriodicWorkPolicy.KEEP,request)
+        WorkManager.getInstance(app).enqueueUniquePeriodicWork(inboxWorkName(owner),ExistingPeriodicWorkPolicy.UPDATE,request)
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val watched=remoteTopics+setOf("academic","campus")
             // 消息补收独立于页面加载。让初次同步覆盖握手之前的积压，离线超时后先查一次，
@@ -288,7 +351,7 @@ internal fun ObserveMessages(model:CampusModel,journal:JournalSession,site:Strin
             if (live!=null && !live.connected) withTimeoutOrNull(3000L) { live.online.first { it } }
             fun revisions()=watched.associateWith { live?.revision(it) ?: 0 }
             var previous=revisions()
-            safelyMessage(owner) { syncMessages(app,owner,if(currentSite=="market") watched else watched+"market") }
+            safelyMessage(owner) { syncMessages(app,owner,allTopics) }
             while (isActive) {
                 snapshotFlow { revisions() }.first { it!=previous }
                 delay(350)

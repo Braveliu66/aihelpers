@@ -3,10 +3,11 @@ import { ArrowLeft, ArrowUpRight, CheckCheck, RefreshCw, Star, Trash2 } from 'lu
 import { request, sessionKey, type LiveHost } from './client'
 import { useMarket, attention, isRequest, openChat } from './MarketFeed'
 import './inbox.css'
+import { subscribeTeams } from './teamLive'
 
 type Content = { id: string; title: string; body: string; created: number }
 type Flags = { read: boolean; deleted: boolean; favorite: boolean }
-type Activity = Content & { type: 'share' | 'experience' | 'friend'; target: string }
+type Activity = Content & { type: 'share' | 'experience' | 'friend' | 'teams'; target: string }
 type Notices = {
   targeting: boolean
   items: (Content & Flags & { delivered: boolean })[]
@@ -14,7 +15,7 @@ type Notices = {
 }
 type Entry = Content & Flags & { key: string; opened: boolean; subject?: Activity }
 type State = { items: Entry[]; targeting: boolean }
-const sources = { share: '好物与美食', experience: '经验分享与求助', friend: '同频交友' }
+const sources = { teams: '临时组队', share: '好物与美食', experience: '经验分享与求助', friend: '同频交友' }
 const dateText = (n: number) =>
   new Date(n).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' })
 const dotEvent = 'student-notices-dot'
@@ -25,10 +26,15 @@ async function stateKey(signature: string) {
   return Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('')
 }
 
-async function load(): Promise<State> {
-  const [notices, flags] = await Promise.all([
+type TeamEvent = {
+  id: number; room: string; title?: string; kind?: string; label: string; created?: number
+  byline?: { nickname: string }; read?: boolean
+}
+export async function loadInbox(): Promise<State> {
+  const [notices, flags, teams] = await Promise.all([
     request<Notices>('/notices'),
     request<{ items: (Flags & { key: string })[] }>('/message-states'),
+    request<{items:TeamEvent[]}>('/teams?view=alerts',{method:'GET'}).then(v=>v.items || []).catch(():TeamEvent[]=>[]),
   ])
   const known = new Map(flags.items.map((f) => [f.key, f]))
   const rows = await Promise.all([
@@ -38,6 +44,16 @@ async function load(): Promise<State> {
         const key = await stateKey('system/notice:' + n.id)
         return { ...n, key, opened: n.read, read: n.read || !!known.get(key)?.read }
       }),
+    ...teams.map(async (a) => {
+      const key = await stateKey('teams/teams:' + a.id)
+      const f = known.get(key)
+      const read = !!a.read || !!f?.read
+      const target = (a.kind === 'chat' ? 'chat:' : a.kind === 'board' ? 'board:' :
+        a.kind === 'apply' ? 'requests:' : '') + a.room
+      const title = [a.byline?.nickname, a.title].filter(Boolean).join(' · ') || '临时组队'
+      const subject: Activity = { type: 'teams', id: String(a.id), title, body: a.label, created: (a.created || 0) * 1000, target }
+      return { ...subject, key, subject, read, opened: read, deleted: !!f?.deleted, favorite: !!f?.favorite }
+    }),
     ...notices.activities.map(async (n) => {
       const key = await stateKey(n.type + '/activity:' + n.type + ':' + n.id)
       const f = known.get(key)
@@ -56,46 +72,6 @@ async function load(): Promise<State> {
     items: rows.filter((r) => !r.deleted).sort((a, b) => b.created - a.created),
     targeting: notices.targeting,
   }
-}
-
-// The badge retains a boolean only. Opening the dialog always checks visibility again.
-export function NoticeDot() {
-  const market = useMarket()
-  const [visible, show] = useState(false)
-  useEffect(() => {
-    let revision = 0
-    const update = () => {
-      const check = ++revision
-      if (!navigator.onLine) {
-        show(false)
-        return
-      }
-      load()
-        .then((v) => {
-          if (check === revision) show(v.items.some((m) => !m.read))
-        })
-        .catch(() => {
-          if (check === revision) show(false)
-        })
-    }
-    const notify = (e: Event) => {
-      revision++
-      show((e as CustomEvent<boolean>).detail)
-    }
-    update()
-    window.addEventListener('refresh-web', update)
-    window.addEventListener('online', update)
-    window.addEventListener('offline', update)
-    window.addEventListener(dotEvent, notify)
-    return () => {
-      revision++
-      window.removeEventListener('refresh-web', update)
-      window.removeEventListener('online', update)
-      window.removeEventListener('offline', update)
-      window.removeEventListener(dotEvent, notify)
-    }
-  }, [])
-  return visible || market.data?.threads.some(attention) ? <i /> : null
 }
 
 function syncDot(on: boolean) {
@@ -145,7 +121,7 @@ export function Inbox({ host }: { host: LiveHost }) {
       return
     }
     try {
-      const result = await load()
+      const result = await loadInbox()
       if (check === revision.current) {
         set(result)
         syncDot(result.items.some((m) => !m.read))
@@ -160,8 +136,10 @@ export function Inbox({ host }: { host: LiveHost }) {
   useEffect(() => {
     mounted.current = true
     void reload()
+    const stop=host.online ? subscribeTeams(()=>void reload()) : undefined
     window.addEventListener('refresh-web', reload)
     return () => {
+      stop?.()
       mounted.current = false
       revision.current++
       window.removeEventListener('refresh-web', reload)
@@ -207,6 +185,7 @@ export function Inbox({ host }: { host: LiveHost }) {
     ) || []
   const unread = visible.filter((m) => !m.read)
   function view(entry: Entry) {
+    if(entry.subject?.type==='teams') { if(!entry.opened) void change('read',[entry]); jump(entry.subject); return }
     open(entry.key)
     if (!entry.opened) void change('read', [entry])
   }

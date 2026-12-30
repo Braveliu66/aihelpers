@@ -1,7 +1,10 @@
 ---
 title: 临时组队 · 教务身份、署名与队内权限
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/TeamForm.kt Android/app/src/main/java/cn/youpu/campus/TeamHall.kt harmony/entry/src/main/ets/TeamData.ets harmony/entry/src/main/ets/TeamForm.ets harmony/entry/src/main/ets/Teams.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/EntryAbility.ets server/crates/demo/src/moderation/posts.rs server/migrations/047_mobile_reports.sql
+%% 核对依据（仓库根目录） server/crates/demo/src/main.rs server/crates/demo/src/teams.rs server/crates/demo/src/team_detail.sql Android/app/src/main/java/cn/youpu/campus/Teams.kt Android/app/src/main/java/cn/youpu/campus/TeamRoom.kt server/crates/admin/src/teams.sql server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/TeamForm.kt Android/app/src/main/java/cn/youpu/campus/TeamHall.kt harmony/entry/src/main/ets/TeamData.ets harmony/entry/src/main/ets/TeamForm.ets harmony/entry/src/main/ets/Teams.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/EntryAbility.ets server/crates/demo/src/moderation/posts.rs server/migrations/047_mobile_reports.sql server/migrations/048_chat_recall.sql server/crates/demo/src/team_alerts.sql Android/app/src/main/java/cn/youpu/campus/ChatBubbles.kt web/serve.mjs web/src/Teams.tsx web/src/TeamRoom.tsx web/src/TeamForm.tsx web/src/teamData.ts web/src/teamLive.ts web/src/teamRules.ts
+%% @platform 学生 Web | 大厅、四种招募模板、审批、队内沟通与确认添加待办
+%% @platform Android | 按本次入队范围合并历史，长按可撤回本人的近期消息
+%% @test web/team.test.mjs | older pages and repeated live updates merge in order and keep retractions final | 历史翻页和实时消息不得覆盖撤回
 %% @test harmony/test/teams.test.mjs | transient room errors hide sensitive details and throttle read-only retries without losing draft or nonce | 断网隐藏详情，重连只读复核
 %% @test harmony/test/teams.test.mjs | chat retries reuse nonce, quotes are scoped and pages merge in sequence order | 仅手动重试聊天，按序合并
 %% @test harmony/test/teamLive.test.mjs | only successful live topics can wake a room, even when lines are split or combined | 切换会话时断开旧流
@@ -30,6 +33,9 @@ flowchart TD
     Review -->|否| Out["未成为成员"]
     Review -->|是| Member["建立成员身份和历史起点"]
     Member --> Room["按成员资格查看公告与队内消息"]
+    Room --> Owner["仅个人招募按原创建人标识发起者，转让不改变标识"]
+    Room -->|本人两分钟内撤回群聊或留言| Recall["清除正文和引用，已提交的举报证据独立保留"]
+    Recall --> Sync["更新可见成员的历史版本，客户端重取队内消息"]
     Room --> Report["区分招募、成员或申请、队内消息举报"]
     Hall --> Report
     Report -->|仅招募| Version["记录被举报招募的版本，防止误下架后续修订"]

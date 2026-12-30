@@ -1,6 +1,7 @@
 package cn.youpu.campus
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
@@ -13,9 +14,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -27,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -87,7 +91,6 @@ fun SchoolChallenge(model: CampusModel) {
 }
 
 private val weekdays = "一二三四五六日"
-private val highlight = Color(0xFF006D80)
 
 @Composable
 fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
@@ -115,12 +118,17 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
     val today = weeks[current].onDate(now.toLocalDate())
     val day = if (today != null) now.dayOfWeek.value else 0
     val next = nextCourseSlot(today, times, now.toLocalTime())
+    val currentPeriod = if (today != null) currentSlotProgress(times, now.toLocalTime()) else null
+    val large = LocalDensity.current.fontScale >= 1.25f
+    var agenda by rememberSaveable(large) { mutableStateOf(large) }
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
         MintTopBar("课表", back) {
             if (current != page) TextButton({ scope.launch { pager.scrollToPage(current) } }) {
                 Text(if (today == null) "回默认周" else "回本周")
             }
+            MintIcon(if (agenda) R.drawable.mint_grid_on else R.drawable.mint_list_checks,
+                if (agenda) "切换到周课表" else "切换到课程列表") { agenda = !agenda }
         }
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             SyncStatus(model)
@@ -133,10 +141,10 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
                     Text("第 ${week.number} 周", fontWeight = FontWeight.Bold, fontSize = 21.sp)
                     Glyph(R.drawable.mint_chevron_down, "选择教学周", size = 17)
                     val label = roomWeekTitle(week.number, week.dates)
-                    if (week.range != null) Text(label.substringBefore(" · "), Modifier.padding(start = 8.dp),
+                    if (week.range != null && !large) Text(label.substringBefore(" · "), Modifier.padding(start = 8.dp),
                         color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
                 }
-                Row(Modifier.clip(CircleShape).background(colors.onSurface.copy(alpha = .06f))) {
+                Row(Modifier.clip(CircleShape).background(colors.surface.copy(alpha = .9f))) {
                     for (step in listOf(-1, 1)) {
                         val enabled = page + step in weeks.indices
                         IconButton({ scope.launch { pager.animateScrollToPage(page + step) } },
@@ -148,17 +156,17 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!agenda) Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("节次", Modifier.width(36.dp), textAlign = TextAlign.Center, color = colors.onSurfaceVariant, fontSize = 12.sp)
                 weekdays.forEachIndexed { i, label ->
                     val selected = page == current && i + 1 == day
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("周$label", color = if (selected) colors.primary else colors.onSurfaceVariant, fontSize = 12.sp)
                         week.dates.getOrNull(i)?.let { date ->
-                            Box(Modifier.size(30.dp).background(if (selected) highlight else Color.Transparent, CircleShape),
+                            Box(Modifier.size(30.dp).background(if (selected) colors.primary else Color.Transparent, CircleShape),
                                 contentAlignment = Alignment.Center) {
                                 Text(date.substringAfter('/').removePrefix("0"), fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp, color = if (selected) Color.White else colors.onSurface)
+                                    fontSize = 15.sp, color = if (selected) colors.onPrimary else colors.onSurface)
                             }
                         }
                     }
@@ -166,7 +174,9 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
             }
             HorizontalPager(pager, Modifier.weight(1f), key = { weeks[it].number }) { index ->
                 val selected = weeks[index]
-                BoxWithConstraints(Modifier.fillMaxSize()) {
+                val todayColumn = if (index == current) day else 0
+                if (agenda) WeekAgenda(selected, todayColumn, times, currentPeriod, next) { selectedSlot = it }
+                else BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(colors.surface)) {
                     val rowHeight = (maxHeight / 6).coerceAtLeast(82.dp * LocalDensity.current.fontScale)
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         for (slot in 1..6) {
@@ -180,12 +190,20 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
                                         fontSize = 10.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
                                 }
                                 for (d in 1..7) {
-                                    val active = index == current && day == d
+                                    val active = todayColumn == d
                                     val lessons = selected.at(d, slot)
                                     Box(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 1.5.dp)
                                         .background(if (active) colors.primaryContainer else Color.Transparent)
                                         .padding(vertical = 2.dp)) {
                                         if (lessons.isNotEmpty()) CourseTile(lessons, active && next == slot) { selectedSlot = d to slot }
+                                        if (active && currentPeriod != null && currentPeriod.first == slot) {
+                                            val ink = if (lessons.isNotEmpty() && next == slot) colors.onPrimary else colors.primary
+                                            Canvas(Modifier.fillMaxSize()) {
+                                                val y = (size.height - 6.dp.toPx()) * currentPeriod.second + 3.dp.toPx()
+                                                drawCircle(ink, 2.5.dp.toPx(), Offset(3.dp.toPx(), y))
+                                                drawLine(ink.copy(alpha = .6f), Offset(3.dp.toPx(), y), Offset(size.width, y), 1.dp.toPx())
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -209,11 +227,11 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
                 group.forEach { i ->
                     val item = weeks[i]
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                        .background(if (i == page) highlight else colors.onSurface.copy(alpha = .06f))
+                        .background(if (i == page) colors.primary else colors.onSurface.copy(alpha = .06f))
                         .mintPress().clickable { picking = false; scope.launch { pager.scrollToPage(i) } }
                         .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("第${item.number}周", fontWeight = FontWeight.Bold, color = if (i == page) Color.White else colors.onSurface)
-                        item.range?.let { Text(it, fontSize = 11.sp, color = if (i == page) Color.White else colors.onSurfaceVariant) }
+                        Text("第${item.number}周", fontWeight = FontWeight.Bold, color = if (i == page) colors.onPrimary else colors.onSurface)
+                        item.range?.let { Text(it, fontSize = 11.sp, color = if (i == page) colors.onPrimary else colors.onSurfaceVariant) }
                     }
                 }
                 repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
@@ -237,6 +255,43 @@ fun ScheduleScreen(model: CampusModel, back: () -> Unit) {
 }
 
 @Composable
+private fun WeekAgenda(
+    week: Week, today: Int, times: Map<Int, Pair<LocalTime, LocalTime>?>, current: Pair<Int, Float>?,
+    next: Int?, select: (Pair<Int, Int>) -> Unit
+) {
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (week.lessons.isEmpty()) Text("本周无课程安排", color = c.onSurfaceVariant)
+        for (day in 1..7) {
+            val slots = week.lessons.filter { it.day == day }.groupBy { it.slot }.toSortedMap()
+            if (slots.isEmpty()) continue
+            val date = week.dates.getOrNull(day - 1).orEmpty()
+            Text("周${weekdays[day - 1]}   $date" + if (today == day) "  ·  今天" else "",
+                Modifier.padding(top = 6.dp), fontWeight = FontWeight.Bold,
+                color = if (today == day) c.primary else c.onSurfaceVariant)
+            for ((slot, lessons) in slots) {
+                val progress = current?.takeIf { today == day && slot == it.first }?.second
+                val focused = today == day && (slot == next || progress != null)
+                val time = times[slot]?.let { "${it.first} – ${it.second}" } ?: "第${slot * 2 - 1}–${slot * 2}节"
+                Surface({ select(day to slot) }, Modifier.fillMaxWidth().mintPress(), shape = RoundedCornerShape(18.dp),
+                    color = if (focused) c.primaryContainer else c.surface) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(time + when { progress != null -> "  ·  上课中"; focused -> "  ·  下一节"; else -> "" },
+                            color = if (focused) c.primary else c.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                        lessons.forEach { lesson ->
+                            Text(lesson.name, style = MaterialTheme.typography.titleMedium)
+                            if (lesson.room.isNotBlank()) LessonInfo(R.drawable.mint_map_pin, lesson.room)
+                        }
+                        if (progress != null) LinearProgressIndicator({ progress }, Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LessonInfo(icon: Int, text: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph(icon, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -247,11 +302,12 @@ private fun LessonInfo(icon: Int, text: String) {
 @Composable
 private fun CourseTile(lessons: List<Lesson>, active: Boolean, show: () -> Unit) {
     val lesson = lessons.first()
-    val (bg, tint) = if (active) highlight to Color.White else academicTone(lesson.name.hashCode())
+    val c = MaterialTheme.colorScheme
+    val (bg, tint) = if (active) c.primary to c.onPrimary else academicTone(lesson.name.hashCode())
     Column(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg).mintPress()
         .clickable(onClick = show).padding(horizontal = 1.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
-        Text(lesson.name, Modifier.widthIn(max = 31.dp), color = tint, fontWeight = FontWeight.Bold,
+        Text(lesson.name, Modifier.padding(horizontal = 1.dp), color = tint, fontWeight = FontWeight.Bold,
             fontSize = 13.sp, lineHeight = 16.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
         val extra = if (lessons.size > 1) "共${lessons.size}门" else lesson.room
         if (extra.isNotEmpty()) Text(extra, Modifier.padding(top = 4.dp), color = tint, fontSize = 10.sp, lineHeight = 12.sp,

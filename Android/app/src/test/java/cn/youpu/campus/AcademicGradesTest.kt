@@ -33,6 +33,15 @@ class AcademicGradesTest {
         assertEquals(2, missing.ranks.size)
     }
 
+    @Test fun scheduleTimelineOnlyUsesOneKnownCurrentPeriod() {
+        val times = mapOf(1 to classRange("08:00-09:40"), 2 to classRange("10:00-11:40"), 3 to null)
+        assertEquals(1 to 0f, currentSlotProgress(times, LocalTime.of(8,0)))
+        assertEquals(1 to .5f, currentSlotProgress(times, LocalTime.of(8,50)))
+        assertNull(currentSlotProgress(times, LocalTime.of(9,40)))
+        assertNull(currentSlotProgress(times, LocalTime.NOON))
+        assertNull(currentSlotProgress(times + (3 to times[1]), LocalTime.of(8,30)))
+    }
+
     @Test fun nextCourseRequiresConfirmedDatesAndTimes() {
         val lessons = listOf(Lesson("甲",1,1,"",""),Lesson("乙",1,2,"",""))
         val now = LocalTime.of(10,0)

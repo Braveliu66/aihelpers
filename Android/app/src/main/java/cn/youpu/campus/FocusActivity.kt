@@ -50,8 +50,8 @@ class FocusActivity : ComponentActivity() {
         enableEdgeToEdge()
         confirmStop = savedInstanceState?.getString("stop") ?: intent.getStringExtra("stop")
         setContent {
-            MintTheme {
-                val state by store.view.collectAsStateWithLifecycle()
+            val state by store.view.collectAsStateWithLifecycle()
+            MintTheme(state?.owner ?: GUEST) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     state?.let { key(it.owner) { Content(it) } }
                 }

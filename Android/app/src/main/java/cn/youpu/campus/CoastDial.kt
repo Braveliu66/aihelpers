@@ -23,7 +23,7 @@ import kotlin.math.*
 
 @Composable
 internal fun CoastDial(t: FocusTimer, now: Moment, visible: Boolean, achievement: Long, modifier: Modifier) {
-    val dark = isSystemInDarkTheme()
+    val dark = campusDark()
     val rest = t.phase != Phase.FOCUS
     val moving = visible && t.running && ValueAnimator.areAnimatorsEnabled()
     val left = t.left(now)

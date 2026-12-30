@@ -239,7 +239,11 @@ def run(browser):
         expect(page.get_by_role('switch',name='订阅 AI 日报')).to_be_checked()
         page.reload()
         expect(page.get_by_role('switch',name='订阅 AI 日报')).to_be_checked()
-        go('首页')
+        digest = base + '/student/api/v1/campus/articles?limit=5&channel=notice'
+        with page.expect_response(lambda r:r.url == digest) as first:
+            go('首页')
+        tag = first.value.headers.get('etag')
+        assert first.value.status == 200 and tag
         expect(page.locator('.feed-grid')).to_contain_text('关于期末考试安排的通知')
         go('校园')
         started=perf_counter()
@@ -248,7 +252,22 @@ def run(browser):
         print('Return to home content (ms)',round(1000*(perf_counter()-started)),flush=True)
         expect(page.locator('.agenda')).to_contain_text('高等数学')
         assert any(url.path.endswith('/school/schedule/snapshot') and url.query.startswith('version=') for url in requests)
-        assert any(status==304 for path,status in states if path.endswith('/campus/articles')), states[-10:]
+        # 首页短暂保留。回访显示速度和已展示栏目重新校验分别计量。
+        def refresh_digest():
+            with page.expect_response(lambda r:r.url == digest) as refreshed:
+                page.evaluate("window.dispatchEvent(new Event('refresh-web'))")
+            response = refreshed.value
+            assert response.request.headers.get('if-none-match') == tag
+            return response
+        assert refresh_digest().status == 304
+        expect(page.locator('.feed-grid')).to_contain_text('关于期末考试安排的通知')
+        assert sql("""UPDATE campus.feed_article SET title='期末考试安排已更新', revision=revision+1
+            WHERE current_database()='aihelper_test' AND school='hitwh' AND site='today'
+            AND channel='notice' AND external_id='fixture-web-notice' RETURNING 1""") == '1'
+        changed = refresh_digest()
+        assert changed.status == 200 and changed.headers.get('etag') and changed.headers['etag'] != tag
+        expect(page.locator('.feed-grid')).to_contain_text('期末考试安排已更新')
+        expect(page.locator('.feed-grid')).not_to_contain_text('关于期末考试安排的通知')
         for label,path in [('闲置集市','market/items'),('好物与美食','shares'),('经验分享与求助','experiences'),('同频交友','friendship/status')]:
             with page.expect_response(lambda r: urlsplit(r.url).path=='/student/api/v1/'+path) as response:
                 if label=='闲置集市':
@@ -265,6 +284,8 @@ def run(browser):
             assert response.value.status==304, (label,response.value.status)
             if path=='friendship/status':
                 assert int(response.value.headers['x-youpu-time'])>0
+                expect(page.locator('.friends-stack')).to_contain_text('请先在手机端完善交友卡')
+                assert not any(r.path.endswith('/friendship/conversations') for r in requests)
             print('Revalidated',path,round(1000*(perf_counter()-started)),'ms',flush=True)
         go('资料库')
         page.locator('main .tabs').get_by_text('笔记',exact=True).click()
@@ -357,6 +378,7 @@ def run(browser):
         ctx.close()
 if __name__ == '__main__':
     with sync_playwright() as p:
-        with p.chromium.launch(channel='msedge') as browser:
+        path = os.environ.get('WEB_BROWSER')
+        with p.chromium.launch(executable_path=path, channel=None if path else 'msedge') as browser:
             run(browser)
             mock_school_ui(browser)

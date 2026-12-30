@@ -34,6 +34,7 @@ import kotlin.math.floor
 
 private val card = RoundedCornerShape(22.dp)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Scores(data: JSONArray, gpa: JSONArray?, hidden: Boolean, hide: (Boolean) -> Unit, open: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -49,9 +50,11 @@ internal fun Scores(data: JSONArray, gpa: JSONArray?, hidden: Boolean, hide: (Bo
     var limit by remember(term, search, examOnly) { mutableIntStateOf(20) }
     var expanded by remember(term, search, examOnly) { mutableStateOf<Any?>(null) }
     val summary = remember(gpa, term, hidden) { gradeSummary(gpa?.objects().orEmpty(), term, hidden) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("成绩概览", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        Row(Modifier.mintPress().clickable { picking = true }.heightIn(min = 40.dp),
+    FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("成绩概览", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Row(Modifier.clip(RoundedCornerShape(22.dp)).background(colors.surface.copy(alpha = .92f))
+            .mintPress().clickable { picking = true }.heightIn(min = 44.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(term ?: "全部学期", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Glyph(R.drawable.mint_chevron_down, "选择学期", size = 16)
@@ -59,11 +62,14 @@ internal fun Scores(data: JSONArray, gpa: JSONArray?, hidden: Boolean, hide: (Bo
     }
     Column(Modifier.fillMaxWidth().background(colors.surface, card).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(Modifier.height(IntrinsicSize.Min)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
             val prefix = if (term == null) "累计" else ""
-            Metric("${prefix}学分绩", summary?.average, summary?.averageChange, !rank, hidden, Modifier.weight(1f)) { rank = false }
-            VerticalDivider(Modifier.padding(horizontal = 14.dp), color = colors.onSurface.copy(alpha = .08f))
-            Metric("${prefix}专业排名", summary?.rank, summary?.rankChange, rank, hidden, Modifier.weight(1f)) { rank = true }
+            val stack = maxWidth < 290.dp * LocalDensity.current.fontScale
+            FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (stack) 1 else 2,
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Metric("${prefix}学分绩", summary?.average, summary?.averageChange, !rank, hidden, Modifier.weight(1f)) { rank = false }
+                Metric("${prefix}专业排名", summary?.rank, summary?.rankChange, rank, hidden, Modifier.weight(1f)) { rank = true }
+            }
         }
         if (summary == null) {
             TextButton({ hide(false) }, Modifier.align(Alignment.CenterHorizontally)) { Text("成绩与排名已隐藏，点击显示") }
@@ -80,9 +86,12 @@ internal fun Scores(data: JSONArray, gpa: JSONArray?, hidden: Boolean, hide: (Bo
             }
         }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("课程成绩", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        Text(" ${visible.size}", Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 14.sp)
+    FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("课程成绩", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text(" ${visible.size}", color = colors.onSurfaceVariant, fontSize = 14.sp)
+        }
         Row(Modifier.clickable { examOnly = !examOnly }, verticalAlignment = Alignment.CenterVertically) {
             Text("仅看考试课", color = colors.onSurfaceVariant, fontSize = 13.sp)
             Switch(examOnly, { examOnly = it }, Modifier.padding(start = 6.dp))
@@ -124,22 +133,24 @@ internal fun Scores(data: JSONArray, gpa: JSONArray?, hidden: Boolean, hide: (Bo
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Metric(label: String, value: String?, change: String?, active: Boolean, hidden: Boolean,
                    modifier: Modifier, select: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val main = if (hidden) "•••" else value?.substringBefore(" / ") ?: "—"
     val total = value?.substringAfter(" / ", "").orEmpty()
-    Column(modifier.mintPress().clickable(enabled = !hidden, onClickLabel = "查看${label}趋势", onClick = select),
+    Column(modifier.clip(RoundedCornerShape(15.dp)).background(if (active) colors.primaryContainer else colors.background)
+        .mintPress().clickable(enabled = !hidden, onClickLabel = "查看${label}趋势", onClick = select).padding(9.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (active) Glyph(R.drawable.mint_chart_spline, size = 17)
             Text(label, color = if (active) colors.primary else colors.onSurfaceVariant,
                 fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(main, fontSize = if (main.length >= 6 || (total.isNotEmpty() && main.length >= 3)) 29.sp else 38.sp,
-                lineHeight = 45.sp, fontWeight = FontWeight.Bold)
+        FlowRow(itemVerticalAlignment = Alignment.Bottom) {
+            Text(main, fontSize = if (main.length >= 6 || (total.isNotEmpty() && main.length >= 3)) 27.sp else 34.sp,
+                lineHeight = 41.sp, fontWeight = FontWeight.Bold, color = if (active) colors.onPrimaryContainer else colors.onSurface)
             if (total.isNotEmpty() && !hidden) Text(" / $total", Modifier.padding(bottom = 4.dp),
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
@@ -204,14 +215,14 @@ internal fun AcademicTrend(points: List<TrendPoint>, rank: Boolean, selected: St
     val ticks = List(4) { (low + (if (rank) it else 3 - it) * step).toInt() }
     val levels = points.map { ((it.value - ticks.first()) / (ticks.last() - ticks.first())).toFloat() }
     val fontScale = LocalDensity.current.fontScale
-    val chartHeight = 98.dp
+    val chartHeight = 98.dp * fontScale.coerceAtLeast(1f)
     val top = 32.dp * fontScale
     val ink = colors.primary
     val line = colors.onSurface.copy(alpha = .10f)
     val fill = colors.surface
     val labels = MaterialTheme.typography.bodySmall
     Row(Modifier.fillMaxWidth().mintEnter(rank)) {
-        Box(Modifier.width(28.dp * fontScale)) {
+        Box(Modifier.width((10 + ticks.maxOf { it.toString().length } * 8).dp * fontScale)) {
             ticks.forEachIndexed { i, tick ->
                 Text("$tick", Modifier.offset(y = top + chartHeight * i / 3 - 8.dp * fontScale),
                     color = colors.onSurfaceVariant, style = labels)

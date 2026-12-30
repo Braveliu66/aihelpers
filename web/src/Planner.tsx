@@ -975,6 +975,7 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
   const [title, input] = useState('')
   const [date, setDate] = useState(day())
   const [reviews, log] = useLocal<Record<string, string>>('planner-reflection', {})
+  const [usage] = useLocal<Record<string, number>>('na-usage', {})
   const [session] = useLocal<Session>('focus-session', init)
   const tasks = host.tasks
   if (sub === '待办清单') return <TaskBoard key={host.id} host={host} goals={goals} />
@@ -1048,6 +1049,7 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
     )
   if (sub === '番茄专注') return <Timer host={host} />
   const days = range(7).map((i) => move(date, i - 6))
+  const questions = days.map(d => usage[d] || 0)
   const minutes = days.map((d) =>
     session.history.filter((x) => x.date === d).reduce((a, b) => a + b.minutes, 0),
   )
@@ -1090,6 +1092,18 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
           <strong>{days.filter((d) => reviews[d]).length}</strong>
         </article>
       </div>
+      {isLive && <article className="card usage-summary">
+        <h3>AI 用量与费用</h3>
+        <p>近七日本机问答 <strong>{questions.reduce((a, b) => a + b, 0)}</strong> 次</p>
+        {days.map((d, i) => (
+          <div key={d} className="pl-trend">
+            <span>{d}</span>
+            <div><div style={{ width: (100 * questions[i]) / Math.max(...questions, 1) + '%' }} /></div>
+            <small>{questions[i]} 次</small>
+          </div>
+        ))}
+        <p className="muted">从本版起，仅统计当前浏览器中已回答的问题。网页没有云端模型用量与费用数据，手机账本保存在手机本机。</p>
+      </article>}
       <div className="card">
         <h3>每日专注</h3>
         {days.map((d, i) => (

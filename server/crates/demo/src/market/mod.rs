@@ -83,6 +83,7 @@ impl Market {
             .route("/api/v1/market/photo/{id}", get(photo))
             .route("/api/v1/market/inbox", get(inbox))
             .route("/api/v1/market/pending", get(pending))
+            .route("/api/v1/market/recalls", get(chat::recalls))
             .route(
                 "/api/v1/market/action",
                 post(action).layer(DefaultBodyLimit::max(768 * 1024)),
@@ -243,7 +244,7 @@ async fn action(
                 .map_err(db_error)?;
             Ok(Json(json!({"ok":true})))
         }
-        "ask" | "send" | "read" | "ack" | "finish" | "relation" | "accept" | "ignore" => {
+        "ask" | "send" | "recall" | "read" | "ack" | "finish" | "relation" | "accept" | "ignore" => {
             chat::action(&m, &me, op, &body).await
         }
         "publish" if me.school.is_none() => Err(DENIED),

@@ -1,0 +1,74 @@
+.team-between,.team-meta,.team-member,.team-switch,.team-write {
+  display:flex; gap:10px; align-items:center;
+}
+.team-between {justify-content:space-between; flex-wrap:wrap}
+.team-hall {padding:4px 0 24px}
+.team-hall .team-between .icon {margin-left:auto}
+.team-hall h2 {font-size:18px;margin:22px 0 12px}
+.team-hall .ll-actions {margin:18px 0}
+.team-hall .ll-actions input[type=date] {width:auto}
+.team-switch {padding:4px;gap:2px;max-width:100%;overflow:auto;background:var(--hover);border-radius:32px}
+.team-switch button {
+  color:var(--muted);padding:8px clamp(10px,2vw,22px);border-radius:28px;white-space:nowrap;
+  transition:background .22s,color .22s;
+}
+.team-switch button[aria-pressed=true] {color:var(--green);font-weight:650;background:var(--surface);box-shadow:0 2px 8px #23303a15}
+.team-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:16px}
+.team-card {display:flex;flex-direction:column;text-align:left;gap:9px;padding:18px;border-radius:20px}
+.team-card:hover {border-color:var(--green)}
+.team-card b {font-size:19px}
+.team-card .team-between {width:100%}
+.team-card .team-meta:last-child {margin-top:auto;padding-top:8px}
+.team-card .trade-avatar {height:26px;flex-basis:26px;font-size:12px}
+.team-meta {gap:7px;flex-wrap:wrap;overflow-wrap:anywhere}
+.team-meta svg {color:var(--muted)}
+.team-tag,.chat-by span {background:var(--tint);color:var(--green);border-radius:20px;font-weight:600;font-size:12px;padding:3px 9px}
+.team-list {padding:14px;margin-top:7px;width:100%;text-align:left}
+.team-public,.team-form {max-width:760px;margin:12px auto}
+.team-public article {margin-top:14px}
+.team-info,.team-form,.team-form fieldset,.team-form label {display:flex;flex-direction:column;gap:14px;min-width:0}
+.team-form fieldset {border:none;margin:0;padding:0}
+.team-info,.team-form {padding:20px}
+.team-info {overflow:auto;overflow-wrap:anywhere}
+.team-info p {white-space:pre-wrap}
+.team-info textarea {width:100%;resize:vertical;min-height:76px}
+.team-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(208px,100%),1fr));gap:16px}
+.team-form label {gap:5px}
+.team-info .team-check,.team-form .team-check {display:flex;flex-direction:row;align-items:center;gap:8px}
+.team-info input[type=checkbox],.team-form input[type=checkbox] {width:18px;flex:none;margin:0}
+.team-room {
+  display:flex;flex-direction:column;align-items:stretch;
+  height:var(--chat-available,calc(100dvh - var(--top) - 48px));min-height:220px;
+  overflow:hidden;max-width:1000px;margin:auto;border-radius:22px;
+}
+.team-room header {padding:12px 16px 6px;flex-wrap:nowrap}
+.team-room h2 {font-size:17px;text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}
+.team-room .team-switch {align-self:center;margin:2px auto 10px;flex-shrink:0}
+.team-room>small {align-self:center;padding-bottom:8px}
+.team-pin {padding:10px 18px;background:var(--tint);max-height:24%;overflow:auto;flex:none}
+.team-pin summary {display:flex;align-items:center;gap:10px;cursor:pointer;color:var(--green)}
+.team-pin summary span {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-pin .btn {margin-left:10px}
+.team-directory {flex:1;overflow:auto;padding:10px 20px}
+.team-member,.team-directory article {padding:14px 0;border-top:1px solid var(--line)}
+.team-member {flex-wrap:wrap}
+.team-member .team-meta {margin-right:auto}
+.team-compose {padding:10px 14px;box-shadow:0 -2px 10px #182d3808;background:linear-gradient(160deg,var(--surface),var(--hover))}
+.team-quoted {display:flex;align-items:center;gap:8px;color:var(--muted);text-align:left;padding:4px 6px 10px}
+.team-room .team-write textarea {flex:1;min-width:0;field-sizing:content;max-height:115px;line-height:1.4;font-size:16px;border-radius:24px;padding:10px 14px;resize:none;background:var(--surface)}
+.team-write .btn[aria-pressed=true] {background:var(--tint);color:var(--green)}
+.team-write .btn {border-radius:24px;min-height:40px}
+.team-room .ll-log {background:var(--bg);padding:12px 16px 20px}
+.team-directory .ll-actions {margin-bottom:0}
+@container (max-width:620px) {
+  .team-room {height:var(--chat-available,calc(100dvh - var(--top) - 32px));border-radius:16px}
+  .team-room header {padding:6px}
+  .team-room .ll-log {padding:10px}
+  .team-room .team-switch {margin-bottom:6px}
+  .team-switch button {font-size:13px;padding:7px 10px}
+  .team-compose {padding:8px}
+  .team-write {gap:6px}
+  .team-write .btn {font-size:13px;padding:6px 9px}
+  .team-form {padding:15px}
+  .team-info,.team-form :is(input,select,textarea) {font-size:16px}
+}

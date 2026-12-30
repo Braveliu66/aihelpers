@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import androidx.compose.ui.graphics.toArgb
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -59,6 +60,7 @@ internal fun publishFocus(context: Context, t: FocusTimer, now: Moment, event: S
         }
     }
     val manager = AppWidgetManager.getInstance(this)
+    val colors = campusColors(getSharedPreferences("active-session",Context.MODE_PRIVATE).getString("owner",null) ?: GUEST)
     for (provider in listOf(FocusSmall::class.java, FocusWide::class.java, FocusStrip::class.java)) {
         for (id in manager.getAppWidgetIds(ComponentName(this, provider))) {
             val options = manager.getAppWidgetOptions(id)
@@ -66,6 +68,11 @@ internal fun publishFocus(context: Context, t: FocusTimer, now: Moment, event: S
                 val strip = h < 95 && w >= 200
                 val small = w < 200
                 val v = RemoteViews(packageName, if (strip) R.layout.focus_strip else R.layout.focus_widget)
+                v.setImageViewBitmap(R.id.card_glass,widgetGlass(colors,w,h,provider == FocusWide::class.java,t))
+                v.setTextColor(R.id.focus_phase,colors.primary.toArgb())
+                for (item in listOf(R.id.focus_clock,R.id.focus_static)) v.setTextColor(item,colors.onSurface.toArgb())
+                for (item in listOf(R.id.focus_toggle,R.id.focus_end))
+                    v.setTextColor(item,android.graphics.Color.rgb(28,49,56))
                 val title = if (t.status == Status.PAUSE) "已暂停" else t.phase.title
                 v.setTextViewText(R.id.focus_phase, if (strip || small) title else "$title  ·  第 ${t.round} / ${t.prefs.every} 轮")
                 v.setOnClickPendingIntent(R.id.focus_root, openFocus())
@@ -74,7 +81,10 @@ internal fun publishFocus(context: Context, t: FocusTimer, now: Moment, event: S
                 if (t.running) {
                     v.setChronometerCountDown(R.id.focus_clock, true)
                     v.setChronometer(R.id.focus_clock, deadline, null, true)
-                } else v.setTextViewText(R.id.focus_static, clockText(t.left(now)))
+                } else {
+                    v.setChronometer(R.id.focus_clock,0L,null,false)
+                    v.setTextViewText(R.id.focus_static, clockText(t.left(now)))
+                }
                 val size = if (strip || small) if (t.left(now) >= 3600000) 18f else 23f else 32f
                 for (item in listOf(R.id.focus_static, R.id.focus_clock)) v.setTextViewTextSize(item, TypedValue.COMPLEX_UNIT_SP, size)
                 v.setTextViewText(R.id.focus_toggle, t.label.take(2))
@@ -82,7 +92,7 @@ internal fun publishFocus(context: Context, t: FocusTimer, now: Moment, event: S
                 if (!small && t.status != Status.IDLE) {
                     v.setViewVisibility(R.id.focus_end, View.VISIBLE)
                     v.setOnClickPendingIntent(R.id.focus_end, openFocus(t.revision))
-                }
+                } else v.setViewVisibility(R.id.focus_end, View.GONE)
                 return v
             }
             val narrow = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)

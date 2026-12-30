@@ -1,7 +1,10 @@
 ---
 title: 消息中转 · 收妥与已读分开
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/market/relay.rs server/crates/demo/src/market/chat.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt harmony/entry/src/main/ets/MarketInbox.ets harmony/entry/src/main/ets/MarketData.ets
+%% 核对依据（仓库根目录） server/crates/demo/src/market/relay.rs server/crates/demo/src/market/chat.rs Android/app/src/main/java/cn/youpu/campus/MarketClient.kt harmony/entry/src/main/ets/MarketInbox.ets harmony/entry/src/main/ets/MarketData.ets server/migrations/048_chat_recall.sql server/crates/demo/src/recalls.rs
+%% @test server/crates/demo/src/market/tests.rs | private_photos_need_consent_and_an_image_capable_recipient | 图片撤回与并发收妥
+%% @test Android/app/src/test/java/cn/youpu/campus/ChatRecallTest.kt | recallWindowExcludesRequestsAndOtherSenders | 申请、他人消息和超时不展示撤回
+%% @test Android/app/src/test/java/cn/youpu/campus/ChatRecallTest.kt | recalledPlaceholderWinsOverLocalHistoryDeliveryAndRetry | 重试和旧消息不得恢复本机正文
 %% @test harmony/test/market.test.mjs | only an explicit receipt archives the displayed page before acknowledgement, even after failed writes | 鸿蒙本人确认后先归档当前页再收妥
 %% @test harmony/test/market.test.mjs | a storage layer accepting a write without retaining its body cannot acknowledge a page | 本机未保留正文不得发送收妥回执
 sequenceDiagram
@@ -21,3 +24,11 @@ sequenceDiagram
     B->>P: 确认收妥
     P->>R: 撤销领取资格后清理，失败重试
     Note over P,B: 收妥不代表已读，其他设备不能据此恢复历史
+    opt 发送者在两分钟内撤回已收或待收的正式聊天消息
+        A->>P: 指定会话与原消息编号
+        P->>P: 核对权限、本人和时限，标记撤回并取消未读
+        P->>R: 如仍有中转件则清理，失败重试
+        B->>P: 按会话补查撤回记录
+        P-->>B: 仅返回原编号、时间与是否本人
+        B->>B: 用占位替换正文和图片
+    end

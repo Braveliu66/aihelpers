@@ -206,10 +206,15 @@ def run(browser):
     page.goto(Path("dist/index.html").resolve().as_uri() + "#校园生活/经验分享与求助/post0")
     page.locator(".li-article button").filter(has_text="· 1").click()
     sheet = page.locator(".wx-sheet")
+    assert sheet.bounding_box()["x"] > page.viewport_size["width"] / 2
+    page.set_viewport_size({"width":390,"height":830})
+    page.wait_for_timeout(300)
     before = sheet.bounding_box()["height"]
+    assert abs(before / 830 - .6) < .03
     sheet.locator(".wx-grip button").first.click()
     page.wait_for_timeout(300)
     assert sheet.bounding_box()["height"] > before
+    page.set_viewport_size({"width":1440,"height":960})
     sheet.locator(".wx-meta button").first.click()
     sheet.locator("textarea").fill("可以说得更详细一点吗？")
     sheet.get_by_role("button", name="发送", exact=True).click()

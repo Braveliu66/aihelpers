@@ -1,9 +1,9 @@
 SELECT t.card||jsonb_build_object(
- 'leader',t.leader=$2,'joined',m.person IS NOT NULL,'offered',t.transfer=$2,
+ 'historyVersion',m.history_version, 'leader',t.leader=$2,'joined',m.person IS NOT NULL,'offered',t.transfer=$2,
  'draft',CASE WHEN t.leader=$2 THEN draft END,'pending',t.leader=$2 AND version IS NOT NULL,
  'noteAdmin',CASE WHEN t.leader=$2 THEN note END,
  'muted',m.muted,'confirmed',m.confirmed=t.pin,
- 'unread',(SELECT count(*) FROM teams.post p WHERE p.room=t.id AND kind='chat' AND seq>m.seen AND author<>$2),
+ 'unread',(SELECT count(*) FROM teams.post p WHERE p.room=t.id AND kind='chat' AND NOT p.recalled AND seq>m.seen AND author<>$2),
  'requested',(SELECT id FROM teams.request WHERE room=t.id AND person=$2 AND state='pending'),
  'waiting',CASE WHEN t.leader=$2 AND NOT closed AND (info->>'deadline')::bigint>extract(epoch from now())
     THEN (SELECT count(*) FROM teams.request WHERE room=t.id AND state='pending') ELSE 0 END,

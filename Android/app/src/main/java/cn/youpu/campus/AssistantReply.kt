@@ -1,6 +1,5 @@
 package cn.youpu.campus
 
-import android.content.ClipData
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -11,8 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.heading
@@ -25,7 +23,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.node.*
@@ -55,6 +52,14 @@ internal fun AssistantReply(text: String, chart: GradeChart? = null, streaming: 
                 ReplyBlock(block,link)
                 if (chart != null && index + 1 == minOf(split,blocks.size)) GradeFigure(chart)
             }
+        }
+    }
+    if (!streaming && text.isNotBlank()) {
+        val context = LocalContext.current
+        var copied by remember(text) { mutableStateOf(false) }
+        LaunchedEffect(copied) { if (copied) { delay(1500); copied=false } }
+        TextButton({ copyChatText(context,text); copied=true }, contentPadding = PaddingValues(horizontal = 5.dp)) {
+            Text(if (copied) "已复制" else "复制回答", fontSize = 13.sp, color = colors.onSurfaceVariant)
         }
     }
     if (destination.isNotEmpty()) {
@@ -101,17 +106,31 @@ private fun ReplyBlock(node: Node, link: (String) -> Unit, depth: Int = 0) {
         node is FencedCodeBlock -> {
             val language = node.info.orEmpty().substringBefore(' ')
             val steps = flowSteps(language,node.literal)
-            if (steps != null) Steps(steps) else CodeBlock(language,node.literal)
+            when {
+                steps != null -> Steps(steps)
+                language == "math" || language == "latex" -> DisplayFormula(node.literal)
+                else -> CodeBlock(language,node.literal)
+            }
         }
         node is IndentedCodeBlock -> CodeBlock("",node.literal)
         node is TableBlock -> ReplyTable(node,link)
         else -> {
             val value = richText(node,link)
-            if (value.isNotBlank()) Text(value,fontSize = 16.sp,lineHeight = 27.sp)
+            if (value.length > 4 && value.startsWith("$$") && value.endsWith("$$")) {
+                DisplayFormula(value.text.drop(2).dropLast(2))
+            } else if (value.isNotBlank()) Text(value,fontSize = 16.sp,lineHeight = 27.sp)
             children.filterIsInstance<Picture>().filter { replyImageUrl(it.destination) }.forEach {
                 ReplyImage(it.destination,richText(it,link).text)
             }
         }
+    }
+}
+
+@Composable
+private fun DisplayFormula(source: String) {
+    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,RoundedCornerShape(12.dp))
+        .horizontalScroll(rememberScrollState()).padding(14.dp),contentAlignment = Alignment.Center) {
+        Text(remember(source) { formulaText(source) },fontFamily = FontFamily.Serif,fontSize = 19.sp,lineHeight = 30.sp)
     }
 }
 
@@ -124,7 +143,16 @@ private fun richText(node: Node, link: (String) -> Unit): AnnotatedString {
                 if (depth > 64) return
                 fun inner() = part.children().forEach { visit(it,depth + 1) }
                 when (part) {
-                    is Literal -> append(part.literal)
+                    is Literal -> {
+                        val literal = part.literal
+                        var start = 0
+                        for (match in inlineFormula.findAll(literal)) {
+                            append(literal.substring(start,match.range.first))
+                            withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append(formulaText(match.groupValues[1])) }
+                            start = match.range.last + 1
+                        }
+                        append(literal.substring(start))
+                    }
                     is HtmlInline -> append(part.literal)
                     is HtmlBlock -> append(part.literal.trimEnd())
                     is SoftLineBreak, is HardLineBreak -> append('\n')
@@ -179,18 +207,17 @@ private fun ReplyTable(node: TableBlock, link: (String) -> Unit) {
 @Composable
 private fun CodeBlock(language: String, code: String) {
     val colors = MaterialTheme.colorScheme
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1800); copied = false } }
     Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow,RoundedCornerShape(14.dp))) {
         Row(Modifier.fillMaxWidth().background(colors.onSurface.copy(alpha = .045f),RoundedCornerShape(topStart = 14.dp,topEnd = 14.dp))
             .padding(start = 14.dp,end = 6.dp),verticalAlignment = Alignment.CenterVertically) {
             Text(language.ifBlank { "代码" },Modifier.weight(1f),fontSize = 13.sp,fontWeight = FontWeight.SemiBold,maxLines = 1)
-            TextButton({ scope.launch {
-                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("代码",code)))
+            TextButton({
+                copyChatText(context, code)
                 copied = true
-            } },Modifier.mintPress()) { Text(if (copied) "已复制" else "复制代码",fontSize = 13.sp) }
+            },Modifier.mintPress()) { Text(if (copied) "已复制" else "复制代码",fontSize = 13.sp) }
         }
         Text(code.trimEnd('\n'),Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),
             fontFamily = FontFamily.Monospace,fontSize = 14.sp,lineHeight = 21.sp)

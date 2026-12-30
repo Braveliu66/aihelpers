@@ -56,11 +56,11 @@ internal fun DiscussionSheet(rows: List<DiscussionRow>, busy: Boolean, limit: In
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val keyboardController = LocalSoftwareKeyboardController.current
         val keyboard = WindowInsets.isImeVisible
-        val ratio by animateFloatAsState(if (full || keyboard) 1f else .56f)
+        val ratio by animateFloatAsState(if (full || keyboard) 1f else .60f, label = "展开讨论")
         Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment = Alignment.BottomCenter) {
             Box(Modifier.matchParentSize().clickable(onClickLabel = "关闭讨论",onClick = close))
             Surface(Modifier.widthIn(max = 660.dp).fillMaxWidth().fillMaxHeight(ratio),
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = c.surface) {
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = c.surface) {
                 Column {
                     Box(Modifier.fillMaxWidth().pointerInput(full) {
                         var dy = 0f
@@ -83,15 +83,16 @@ internal fun DiscussionSheet(rows: List<DiscussionRow>, busy: Boolean, limit: In
                             for (id in listOf(root) + if (open) children else children.take(1)) item(key = id) {
                                 val r = byId.getValue(id)
                                 val parent = byId[r.parent]
-                                Column(Modifier.padding(start = if (id == root) 0.dp else 34.dp,top = 10.dp)) {
+                                Column(Modifier.padding(start = if (id == root) 0.dp else 42.dp,top = 12.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         PublishedBy(r.byline,Modifier.weight(1f),large = id == root)
                                         if (r.accepted) Text("✓ 已采纳",color = c.primary,fontSize = 13.sp)
                                     }
-                                    Column(Modifier.padding(start = if (id == root) 40.dp else 25.dp)) {
+                                    Column(Modifier.padding(start = if (id == root) 42.dp else 28.dp)) {
                                         if (parent != null && parent.id != root) Text("回复 ${parent.author}",color = c.primary,fontSize = 13.sp)
-                                        Text(r.body,fontSize = 15.sp,lineHeight = 23.sp)
-                                        Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment = Alignment.CenterVertically) {
+                                        Text(r.body,Modifier.padding(top=2.dp),fontSize = if(id==root)16.sp else 15.sp,lineHeight = 23.sp)
+                                        FlowRow(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Center,
+                                            itemVerticalAlignment = Alignment.CenterVertically) {
                                             Text(r.date,color = c.onSurfaceVariant,fontSize = 12.sp)
                                             if (!readOnly) {
                                                 TextButton({
@@ -101,15 +102,19 @@ internal fun DiscussionSheet(rows: List<DiscussionRow>, busy: Boolean, limit: In
                                                 },enabled = !busy) {
                                                     Text(if (help && r.parent == null) "追问" else "回复")
                                                 }
-                                                actions(id)
+                                                Row(Modifier.weight(1f, fill = true).horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.End,verticalAlignment = Alignment.CenterVertically) {
+                                                    actions(id)
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                             if (children.size > 1) item {
-                                TextButton({ expanded[root] = !open },Modifier.padding(start = 34.dp)) {
-                                    Text(if (open) "收起回复" else "展开另外 ${children.size-1} 条回复 ﹀")
+                                TextButton({ expanded[root] = !open },Modifier.padding(start = 42.dp)) {
+                                    HorizontalDivider(Modifier.width(22.dp))
+                                    Text(if (open) "  收起回复" else "  展开另外 ${children.size-1} 条回复")
                                 }
                             }
                         }
@@ -123,7 +128,8 @@ internal fun DiscussionSheet(rows: List<DiscussionRow>, busy: Boolean, limit: In
                             TextField(draft,{ draft = it.take(limit) },Modifier.weight(1f).focusRequester(focus),
                                 enabled = !busy,maxLines = 4,shape = RoundedCornerShape(22.dp),
                                 placeholder = { Text(if (help && target == null) "写下你的回答…" else "说点什么…") },
-                                colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                colors = TextFieldDefaults.colors(focusedContainerColor = c.surfaceVariant,
+                                    unfocusedContainerColor = c.surfaceContainerLow, focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                                     unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent))
                             TextButton({
                                 send(target,draft.trim()) {

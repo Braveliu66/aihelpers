@@ -7,6 +7,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AssistantRenderTest {
+    @Test fun attachmentLimitIsInBytesAndOnlyAcceptsNonemptyUtf8() {
+        assertEquals("问小懂",readChatAttachment("\uFEFF问小懂".byteInputStream()))
+        assertEquals(65536,readChatAttachment("a".repeat(65536).byteInputStream()).length)
+        for (input in listOf("一".repeat(22000).toByteArray(),byteArrayOf(65,0),byteArrayOf(-1),byteArrayOf(32))) {
+            assertTrue(runCatching { readChatAttachment(input.inputStream()) }.isFailure)
+        }
+    }
+
+    @Test fun formulasStayLocalAndDoNotConsumeCurrencyOrUnknownCommands() {
+        assertEquals("πr² + √(x₁)",formulaText("\\pi r^{2} + \\sqrt{x_1}"))
+        assertEquals("(a+b) / (c)",formulaText("\\frac{a+b}{c}"))
+        assertEquals("\\custom{a}",formulaText("\\custom{a}"))
+        assertEquals(listOf("x^2"),inlineFormula.findAll("预算 \$12 到 \$30，面积 \$x^2\$。").map { it.groupValues[1] }.toList())
+        assertNull(inlineFormula.find("\$\$x^2\$\$"))
+    }
+
     @Test fun streamedMarkdownUsesTheSameBlocksAsHistory() {
         val text = "## 进展\n\n**高数**提升了\n\n- 微积分\n- 代数\n\n|课|分|\n|---|---|\n|英语|88|\n\n~~~kt\nval x = 3"
         val partial = replyBlocks(text)

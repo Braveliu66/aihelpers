@@ -1,4 +1,5 @@
 use super::*;
+use crate::recalls::{Chat, Thread};
 use sqlx::{Postgres, Transaction};
 use std::collections::BTreeMap;
 
@@ -117,7 +118,7 @@ async fn finish(db: &PgPool, me: &User, body: &Value) -> Reply {
         "SELECT d.id FROM market.delivery d
         JOIN market.thread t ON t.id=d.thread
         WHERE t.group_id=$1 AND t.state='accepted' AND $2 IN (d.sender,d.recipient)
-        AND d.status NOT IN ('expired','cancelled') AND NOT (d.silent AND d.recipient=$2)
+        AND d.recalled_at IS NULL AND d.status NOT IN ('expired','cancelled') AND NOT (d.silent AND d.recipient=$2)
         AND NOT EXISTS (SELECT FROM market.relation WHERE
             (owner=$2 AND peer IN(d.sender,d.recipient)) OR
             (peer=$2 AND owner IN(d.sender,d.recipient) AND mode='block'))
@@ -244,8 +245,8 @@ async fn send(m: &Market, me: &User, body: &Value, ask: bool) -> Reply {
         if state == "closed" {
             return Err(CONFLICT);
         }
-        if let Some((mid, at)) = sqlx::query_as::<_, (Uuid, i64)>(
-            "SELECT id,floor(extract(epoch FROM sent_at)*1000)::bigint FROM market.delivery
+        if let Some((mid, at, request, recalled)) = sqlx::query_as::<_, (Uuid, i64,bool,bool)>(
+            "SELECT id,floor(extract(epoch FROM sent_at)*1000)::bigint,is_request,recalled_at IS NOT NULL FROM market.delivery
              WHERE sender=$1 AND client_id=$2 AND thread=$3",
         )
         .bind(me.id)
@@ -255,7 +256,7 @@ async fn send(m: &Market, me: &User, body: &Value, ask: bool) -> Reply {
         .await
         .map_err(db_error)?
         {
-            return Ok(Json(json!({"ok":true,"thread":id,"id":mid,"at":at})));
+            return Ok(Json(json!({"ok":true,"thread":id,"id":mid,"at":at,"isRequest":request,"recalled":recalled})));
         }
         if ask {
             return Ok(Json(json!({"ok":true,"thread":id})));
@@ -283,9 +284,9 @@ async fn send(m: &Market, me: &User, body: &Value, ask: bool) -> Reply {
         .await
         .map_err(db_error)?;
     let (mid,at):(Uuid,i64)=sqlx::query_as(
-        "INSERT INTO market.delivery(thread,sender,recipient,client_id,silent) VALUES($1,$2,$3,$4,$5)
+        "INSERT INTO market.delivery(thread,sender,recipient,client_id,silent,is_request) VALUES($1,$2,$3,$4,$5,$6)
         ON CONFLICT(sender,client_id) DO NOTHING RETURNING id,floor(extract(epoch FROM sent_at)*1000)::bigint")
-        .bind(thread).bind(me.id).bind(peer).bind(client).bind(silent)
+        .bind(thread).bind(me.id).bind(peer).bind(client).bind(silent).bind(ask)
         .fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or(CONFLICT)?;
     sqlx::query(
         "DELETE FROM market.fold WHERE group_id=$1 AND (owner=$2 OR (owner=$3 AND NOT $4))",
@@ -302,11 +303,59 @@ async fn send(m: &Market, me: &User, body: &Value, ask: bool) -> Reply {
         .put(&school, mid, thread, me.id, peer, &text)
         .await?;
     tx.commit().await.map_err(db_error)?;
-    Ok(Json(json!({"ok":true,"thread":thread,"id":mid,"at":at})))
+    Ok(Json(
+        json!({"ok":true,"thread":thread,"id":mid,"at":at,"isRequest":ask,"recalled":false}),
+    ))
+}
+
+async fn accepted(tx: &mut Tx<'_>, owner: i64, thread: Uuid) -> ResultCode<i64> {
+    sqlx::query_scalar(
+        "SELECT CASE WHEN t.buyer=$2 THEN g.seller ELSE t.buyer END
+        FROM market.thread t JOIN market.grp g ON g.id=t.group_id WHERE t.id=$1
+        AND t.state='accepted' AND $2 IN (g.seller,t.buyer)",
+    )
+    .bind(thread)
+    .bind(owner)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?
+    .ok_or(DENIED)
+}
+pub(super) async fn recalls(
+    State(m): State<Market>,
+    h: HeaderMap,
+    Query(q): Query<Thread>,
+) -> Reply {
+    let owner = session(&m.db, &h).await?.id;
+    let mut tx = m.db.begin().await.map_err(db_error)?;
+    // 已接受的私人会话在拉黑后保留。双方仍需同步旧撤回编号以清除本机副本。
+    accepted(&mut tx, owner, q.thread).await?;
+    Chat::Market.list(&mut tx, q.thread, owner).await
+}
+async fn recall(m: &Market, owner: i64, body: &Value) -> Reply {
+    let thread = uuid(&body["thread"])?;
+    let id = uuid(&body["id"])?;
+    let mut tx = m.db.begin().await.map_err(db_error)?;
+    let peer = accepted(&mut tx, owner, thread).await?;
+    allowed(&mut tx, owner, peer).await?;
+    if Chat::Market.apply(&mut tx, thread, owner, id).await? {
+        // This is a quiet directory update, not another incoming-message alert.
+        sqlx::query(
+            "SELECT pg_notify('youpu_live',account||':market') FROM unnest($1::bigint[]) account",
+        )
+        .bind([owner, peer])
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    }
+    tx.commit().await.map_err(db_error)?;
+    let _ = purge(m, Some(owner)).await;
+    ok()
 }
 
 pub async fn action(m: &Market, me: &User, op: &str, body: &Value) -> Reply {
     match op {
+        "recall" => recall(m, me.id, body).await,
         "relation" => relation(m, me, body).await,
         "send" | "ask" => send(m, me, body, op == "ask").await,
         "accept" | "ignore" => respond(&m.db, me, body, op == "accept").await,
@@ -370,8 +419,8 @@ pub(super) async fn pending(m: &Market, owner: i64, query: Pending) -> Reply {
     }
     // 取密文时可能刚发生拉黑或另一设备完成确认。返回前再次核对投递状态。
     let ids: Vec<Uuid> = bodies.keys().take(100).copied().collect();
-    let rows: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(
-        "SELECT d.id,d.thread,d.client_id,floor(extract(epoch FROM d.sent_at)*1000)::bigint
+    let rows: Vec<(Uuid, Uuid, Uuid, i64, bool)> = sqlx::query_as(
+        "SELECT d.id,d.thread,d.client_id,floor(extract(epoch FROM d.sent_at)*1000)::bigint,d.is_request
          FROM market.delivery d JOIN market.thread t ON t.id=d.thread
          WHERE d.id=ANY($1) AND d.recipient=$2 AND d.status='waiting' AND t.state<>'closed'
           AND d.sent_at>now()-interval '72 hours' AND NOT EXISTS (
@@ -386,13 +435,13 @@ pub(super) async fn pending(m: &Market, owner: i64, query: Pending) -> Reply {
     .map_err(db_error)?;
     let mut messages = Vec::new();
     let mut size = 0;
-    for (id, t, c, at) in rows {
+    for (id, t, c, at, request) in rows {
         let body = &bodies[&id];
         if size >= relay::BATCH_BYTES {
             more = true;
             break;
         }
-        let mut message = json!({"id":id,"thread":t,"clientId":c,"at":at});
+        let mut message = json!({"id":id,"thread":t,"clientId":c,"at":at,"isRequest":request});
         if let Some(photo) = body.strip_prefix(PHOTO) {
             if !query.images {
                 partial = true;

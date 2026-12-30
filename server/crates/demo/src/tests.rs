@@ -437,6 +437,22 @@ async fn check_job_filters(db: &PgPool, token: &str) {
     )
     .await;
     assert_eq!(keys["items"].as_array().unwrap().len(), rows.len());
+    let titles = "campus/article-titles";
+    let lookup = json!({"ids":[rows[0]["id"],rows[0]["id"],uuid::Uuid::nil()]});
+    call(db, titles, Some(lookup.clone()), "", 401).await;
+    let result = call(db, titles, Some(lookup), token, 200).await;
+    assert_eq!(
+        result["items"],
+        json!([{"id":rows[0]["id"],"revision":keys["items"][0]["revision"],"title":rows[0]["title"]}])
+    );
+    call(
+        db,
+        titles,
+        Some(json!({"ids":vec![uuid::Uuid::nil();101]})),
+        token,
+        400,
+    )
+    .await;
     for (i, row) in rows.iter().enumerate() {
         assert_eq!(keys["items"][i]["id"], row["id"]);
     }

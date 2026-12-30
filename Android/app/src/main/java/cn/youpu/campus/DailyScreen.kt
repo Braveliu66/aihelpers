@@ -107,6 +107,7 @@ private fun DailyOptions(state: DailyState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Story(item: DailyItem, saved: Boolean, enabled: Boolean, toggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -114,7 +115,15 @@ private fun Story(item: DailyItem, saved: Boolean, enabled: Boolean, toggle: () 
     val rotation by animateFloatAsState(if (expanded) -90f else 90f, label = "展开日报")
     Surface(onClick = { expanded = !expanded }, shape = RoundedCornerShape(20.dp),
         color = colors.surface, modifier = Modifier.fillMaxWidth().mintPress()) {
-        Column(Modifier.animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.animateContentSize().padding(horizontal = 15.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (!item.withdrawn && (item.source.isNotBlank() || saved)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (saved) Glyph(Art.mint_star, "已收藏", colors.primary, 15)
+                    Text(item.source, style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (item.withdrawn) "原内容已撤回" else item.title, Modifier.weight(1f),
                     fontSize = 17.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
@@ -125,15 +134,14 @@ private fun Story(item: DailyItem, saved: Boolean, enabled: Boolean, toggle: () 
             }
             if (expanded) {
                 if (!item.withdrawn) {
-                    if (item.source.isNotEmpty()) Text(item.source, fontSize = 13.sp, color = colors.primary)
-                    if (item.summary.isNotBlank()) Text(item.summary, lineHeight = 25.sp)
+                    if (item.summary.isNotBlank()) Text(item.summary, lineHeight = 27.sp)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
                     if (!item.withdrawn) {
                         LinkButton("AIHOT", item.url)
                         LinkButton("原文", item.original)
                     }
-                    Spacer(Modifier.weight(1f))
                     if (item.id.isNotEmpty()) TextButton(toggle, Modifier.mintPress(), enabled = enabled) {
                         Glyph(Art.mint_star, tint = if (saved) colors.primary else colors.onSurfaceVariant, size = 17)
                         Text(if (saved) " 取消收藏" else " 收藏", fontSize = 14.sp)
@@ -150,7 +158,7 @@ private fun Stories(state: DailyState, entries: List<DailyItem>, saved: Boolean)
     val report = state.report
     val favorites = state.favorites
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (saved && favorites?.isEmpty() == true) item { Text("展开日报中的资讯，点「收藏」即可在这里回看。") }
         if (!saved && report != null && entries.isEmpty()) item { Text("本栏今天暂无资讯") }
         items(entries, key = { it.id }) { item ->

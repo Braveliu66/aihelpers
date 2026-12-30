@@ -137,6 +137,8 @@ async function proxy(req, res) {
   if (!/^\/[\w-]+(?:\/[\w-]+)*$/.test(route) || !['GET', 'PUT', 'POST', 'DELETE', 'PATCH'].includes(method))
     return res.writeHead(400).end()
   if (
+    !(route === '/teams' && ['GET', 'POST'].includes(method)) &&
+    !(method === 'GET' && /^\/avatars\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(route)) &&
     ![
       'health',
       'auth',

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +54,7 @@ private fun Selector(label: String, options: List<String>, selected: String, cho
         Box(Modifier.width(55.dp).heightIn(min = 44.dp).background(surface), contentAlignment = Alignment.Center) {
             Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
-        val fixed = options.size <= 5 && options.all { it.length <= 3 }
+        val fixed = LocalDensity.current.fontScale < 1.25f && options.size <= 5 && options.all { it.length <= 3 }
         val scroll = rememberScrollState()
         BoxWithConstraints(Modifier.weight(1f)) {
             val width = maxOf(40.dp, (maxWidth - 6.dp) / 6)
@@ -153,13 +154,17 @@ internal fun Rooms(snapshot: JSONObject?, week: Week?, calendar: List<Week>) {
         }
     }
     if (searching) AcademicSearch(query, "全校搜索，如 M102 或明学楼") { query = it }
-    Row(Modifier.fillMaxWidth().clip(cardShape).background(colors.surface)) {
+    val large = LocalDensity.current.fontScale >= 1.25f
+    Row(Modifier.fillMaxWidth().clip(cardShape).background(colors.surface)
+        .then(if (large) Modifier.horizontalScroll(rememberScrollState()) else Modifier)) {
         weekdays.forEachIndexed { i, text ->
             val date = dates.getOrNull(i)
             val selected = day == i
-            val color = if (selected || date == todayLabel) green() else colors.onSurface
-            Column(Modifier.weight(1f).clip(cardShape).background(if (selected) mint() else colors.surface).mintPress()
-                .clickable { day = i }.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            val color = if (selected) colors.onPrimary else if (date == todayLabel) green() else colors.onSurface
+            Column((if (large) Modifier.padding(horizontal = 3.dp) else Modifier.weight(1f))
+                .clip(cardShape).background(if (selected) colors.primary else colors.surface).mintPress()
+                .clickable { day = i }.padding(horizontal = if (large) 12.dp else 0.dp, vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (date == todayLabel) "今天" else "周$text", fontSize = 14.sp, color = color,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                 if (date != null) Text(date, fontSize = 12.sp, lineHeight = 16.sp, color = color)
@@ -177,12 +182,18 @@ internal fun Rooms(snapshot: JSONObject?, week: Week?, calendar: List<Week>) {
         }
     }
     val gap = 1.dp
+    if (!slots.isEmpty()) Row(Modifier.fillMaxWidth().background(colors.primaryContainer, cardShape)
+        .padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("第 ${slots.first*2-1}–${slots.last*2} 节空闲 · ${matches.size} 间", Modifier.weight(1f),
+            color = colors.onPrimaryContainer, fontWeight = FontWeight.SemiBold)
+        TextButton({ slots = IntRange.EMPTY }) { Text("清除") }
+    }
     Column(Modifier.fillMaxWidth().clip(cardShape).background(colors.outlineVariant.copy(alpha = .32f)),
         verticalArrangement = Arrangement.spacedBy(gap)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-            Box(Modifier.weight(2f).height(44.dp).background(colors.surface)
+            Box(Modifier.weight(2f).heightIn(min = 44.dp).background(colors.surface)
                 .clickable { slots = IntRange.EMPTY }, contentAlignment = Alignment.Center) {
-                Text(if (slots.isEmpty()) "教室 / 节" else "清除筛选", fontSize = 13.sp)
+                Text(if (large) "教室" else if (slots.isEmpty()) "教室 / 节" else "清除筛选", fontSize = 13.sp)
             }
             (1..6).forEach { n ->
                 Segment(n.toString(), n in slots, Modifier.weight(1f).semantics {
@@ -224,8 +235,7 @@ internal fun Rooms(snapshot: JSONObject?, week: Week?, calendar: List<Week>) {
             Spacer(Modifier.weight(1f))
             Text("周${weekdays[day]} · ${matches.size} 间", fontSize = 13.sp, color = colors.onSurfaceVariant)
         }
-        Text(if (slots.isEmpty()) "每列为一个大节。点列号筛选连续空闲时段，点教室看整周。"
-            else "已选第 ${slots.first*2-1}–${slots.last*2} 节，显示连续空闲的教室。",
+        Text("每列为一个大节。点列号筛选连续空闲时段，点教室看整周。",
             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         Text("调课、考试可能临时占用，请以现场为准。", style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant)

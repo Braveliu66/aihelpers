@@ -105,16 +105,18 @@ pub(super) async fn touch(
     thread: Uuid,
     peer: i64,
     kind: &str,
+    message_id: Option<Uuid>,
 ) -> Result<(), StatusCode> {
     sqlx::query("UPDATE friendship.conversation SET touched=clock_timestamp() WHERE id=$1")
         .bind(thread)
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
-    sqlx::query("INSERT INTO friendship.event(account,kind,ref) VALUES($1,$2,$3)")
+    sqlx::query("INSERT INTO friendship.event(account,kind,ref,message_id) VALUES($1,$2,$3,$4)")
         .bind(peer)
         .bind(kind)
         .bind(thread)
+        .bind(message_id)
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
@@ -133,6 +135,7 @@ async fn list(State(s): State<Market>, h: HeaderMap) -> Reply {
           'reasons',coalesce(m.result->'reasons','[]'),
           'weeklyQuestion',coalesce(r.config->>'weeklyQuestion',''),
           'weeklyAnswer',coalesce(reg.card->>'weeklyAnswer',''),
+          'recallVersion',(SELECT count(*) FROM friendship.delivery d WHERE d.thread=t.id AND d.recalled_at IS NOT NULL),
           'unread',(SELECT count(*) FROM friendship.delivery d WHERE d.thread=t.id AND d.recipient=$1
               AND NOT d.seen AND d.status IN ('waiting','purge','done')),
           'friendship',coalesce(k.state->>'friendship','none'),
@@ -220,7 +223,7 @@ async fn action(
                 .execute(&mut *tx)
                 .await
                 .map_err(db_error)?;
-            touch(&mut tx, thread, peer, "relationship").await?;
+            touch(&mut tx, thread, peer, "relationship", None).await?;
         }
         _ => return Err(INVALID),
     }
@@ -276,7 +279,7 @@ async fn invite(State(s): State<Market>, h: HeaderMap, Json(body): Json<Invite>)
             .fetch_one(&mut *tx).await.map_err(db_error)?;
         return if retry { ok() } else { Err(CONFLICT) };
     }
-    touch(&mut tx, body.thread, peer, "invitation").await?;
+    touch(&mut tx, body.thread, peer, "invitation", None).await?;
     tx.commit().await.map_err(db_error)?;
     ok()
 }
@@ -328,7 +331,7 @@ async fn respond(
             .bind(body["at"].as_i64()).bind(body["end"].as_i64()).fetch_one(&mut *tx).await.map_err(db_error)?;
         return if retry { ok() } else { Err(CONFLICT) };
     }
-    touch(&mut tx, thread, peer, "invitation").await?;
+    touch(&mut tx, thread, peer, "invitation", None).await?;
     tx.commit().await.map_err(db_error)?;
     ok()
 }

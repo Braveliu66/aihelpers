@@ -143,7 +143,9 @@ async fn private_photos_need_consent_and_an_image_capable_recipient() {
     let mut invalid = ask.clone();
     invalid["photo"] = json!(photo);
     call(&r, &b, "action", invalid, 400).await;
-    let t = call(&r, &b, "action", ask, 200).await["thread"].clone();
+    let request = call(&r, &b, "action", ask, 200).await;
+    let t = request["thread"].clone();
+    assert_eq!(request["isRequest"], true);
     let send = json!({"op":"send","thread":t,"clientId":Uuid::new_v4(),"photo":photo});
     call(&r, &b, "action", send.clone(), 409).await;
     call(&r, &s, "action", json!({"op":"accept","thread":t}), 200).await;
@@ -152,7 +154,7 @@ async fn private_photos_need_consent_and_an_image_capable_recipient() {
     bad["photo"] = json!("ZmFrZQ==");
     call(&r, &s, "action", bad, 400).await;
     let result = call(&r, &s, "action", send.clone(), 200).await;
-    assert_eq!(call(&r, &s, "action", send, 200).await, result);
+    assert_eq!(call(&r, &s, "action", send.clone(), 200).await, result);
     for token in [&b, &x] {
         assert_eq!(
             call(&r, token, "pending", Value::Null, 200).await["messages"],
@@ -171,6 +173,29 @@ async fn private_photos_need_consent_and_an_image_capable_recipient() {
     let bytes = STANDARD.decode(msg["photo"].as_str().unwrap()).unwrap();
     assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 8);
     call(&r, &b, "action", json!({"op":"ack","ids":[msg["id"]]}), 200).await;
+    let recall = json!({"op":"recall","thread":t,"id":msg["id"]});
+    let audit = format!("recalls?thread={}", t.as_str().unwrap());
+    call(&r, &x, &audit, Value::Null, 403).await;
+    call(&r, &b, "action", recall.clone(), 403).await;
+    call(
+        &r,
+        &b,
+        "action",
+        json!({"op":"recall","thread":t,"id":request["id"]}),
+        409,
+    )
+    .await;
+    for owner in [&s, &b] {
+        call(&r, &s, "action", recall.clone(), 200).await;
+        let history = call(&r, owner, &audit, Value::Null, 200).await;
+        assert_eq!(history["ids"], json!([msg["id"]]));
+        assert_eq!(history["items"][0]["mine"], owner == &s);
+        assert_eq!(
+            call(&r, owner, "inbox", Value::Null, 200).await["threads"][0]["recallVersion"],
+            1
+        );
+    }
+    assert_eq!(call(&r, &s, "action", send, 200).await["recalled"], true);
     assert_eq!(
         call(&r, &b, &path, Value::Null, 200).await["messages"],
         json!([])
@@ -270,6 +295,34 @@ async fn product_deletion_mute_block_and_receipts() {
             .unwrap()
             .len(),
         1
+    );
+    let remove = json!({"op":"recall","thread":t,"id":delivered["id"]});
+    let ack = json!({"op":"ack","ids":[delivered["id"]]});
+    tokio::join!(
+        call(&r, &b, "action", remove.clone(), 200),
+        call(&r, &s, "action", ack, 200),
+        call(&r, &b, "action", remove, 200)
+    );
+    let refreshed = call(&r, &s, "inbox", Value::Null, 200).await;
+    assert_eq!(refreshed["threads"][0]["unread"], 0);
+    assert_eq!(refreshed["threads"][0]["recallVersion"], 1);
+    assert_eq!(refreshed["threads"][0]["lastId"], first["id"]);
+    // 拉黑后双方仍须补删旧副本，但不允许借撤回产生新的会话动作。
+    call(&r, &s, "action", relation("block"), 200).await;
+    let audit = format!("recalls?thread={}", t.as_str().unwrap());
+    let revoked = call(&r, &s, &audit, Value::Null, 200).await;
+    assert_eq!(revoked["ids"], json!([delivered["id"]]));
+    call(
+        &r,
+        &b,
+        "action",
+        json!({"op":"recall","thread":t,"id":delivered["id"]}),
+        403,
+    )
+    .await;
+    assert_eq!(
+        call(&r, &s, "pending", Value::Null, 200).await["messages"],
+        json!([])
     );
 }
 

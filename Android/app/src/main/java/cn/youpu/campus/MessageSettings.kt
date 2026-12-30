@@ -46,6 +46,7 @@ internal fun MessageSettings(app: Application, owner: String, back: () -> Unit) 
     var permitted by remember { mutableStateOf(manager.areNotificationsEnabled()) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         permitted = manager.areNotificationsEnabled()
+        if(permitted) scope.launch { safelyMessage(owner) { syncMessages(app,owner) } }
     }
     var revision by remember(owner) { mutableIntStateOf(0) }
     var saving by remember(owner) { mutableStateOf(false) }
@@ -60,6 +61,11 @@ internal fun MessageSettings(app: Application, owner: String, back: () -> Unit) 
     LaunchedEffect(owner, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             permitted = manager.areNotificationsEnabled()
+            revision++
+            if (signedIn && permitted) {
+                rescheduleReminders(app,owner)
+                safelyMessage(owner) { syncMessages(app,owner) }
+            }
             if (signedIn) daily.refresh(detail = false, home = false)
         }
     }
@@ -97,6 +103,8 @@ internal fun MessageSettings(app: Application, owner: String, back: () -> Unit) 
                 Glyph(R.drawable.mint_arrow_up_right,size = 16)
             }
         }
+        NotificationHealth(app, owner, revision, permitted, { if(Build.VERSION.SDK_INT>=33)
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS) }, ::refresh)
         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         val options = remember(revision, owner) { data.all }
         messageTypes.entries.groupBy { messageCategory(it.key) }.forEach { (category, types) ->

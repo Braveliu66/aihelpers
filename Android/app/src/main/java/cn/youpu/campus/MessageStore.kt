@@ -2,7 +2,6 @@ package cn.youpu.campus
 
 import android.app.*
 import android.content.Context
-import android.content.Intent
 import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +33,8 @@ internal data class AppMessage(
     val id: String, val type: String, val title: String, val body: String, val target: String,
     val time: Long = System.currentTimeMillis(), val important: Boolean = false,
     val read: Boolean = false, val favorite: Boolean = false, val deleted: Boolean = false,
-    val pending: Set<String> = emptySet(), val deferred: Boolean = false
+    val pending: Set<String> = emptySet(), val deferred: Boolean = false,
+    val sourceId: String = "", val unreadCount: Int = 0
 ) {
     val admin get() = id.startsWith("notice:")
     val shared get() = type !in setOf("task","ai","sync","account","event") && !admin
@@ -58,7 +58,7 @@ internal data class AppMessage(
             else -> this
         }
     }
-    fun erased() = copy(title="",body="",target="",deleted=true,read=true,favorite=false,pending=emptySet(),deferred=false)
+    fun erased() = copy(title="",body="",target="",sourceId="",unreadCount=0,deleted=true,read=true,favorite=false,pending=emptySet(),deferred=false)
     fun merge(incoming: AppMessage): AppMessage {
         if (incoming.deleted) return erased()
         if (deleted) return this
@@ -69,13 +69,14 @@ internal data class AppMessage(
     fun json() = JSONObject().put("id",id).put("type",type).put("title",title).put("body",body)
         .put("target",target).put("time",time).put("important",important).put("read",read)
         .put("favorite",favorite).put("deleted",deleted).put("pending",JSONArray(pending.toList())).put("deferred",deferred)
+        .put("sourceId",sourceId).put("unreadCount",unreadCount)
     companion object {
         fun parse(v:JSONObject):AppMessage {
             val actions = v.getJSONArray("pending")
             return AppMessage(v.getString("id"),v.getString("type"),v.getString("title"),v.getString("body"),
                 v.getString("target"),v.getLong("time"),v.optBoolean("important"),v.optBoolean("read"),
                 v.optBoolean("favorite"),v.optBoolean("deleted"),(0 until actions.length()).map { actions.getString(it) }.toSet(),
-                v.optBoolean("deferred"))
+                v.optBoolean("deferred"),v.optString("sourceId",""),v.optInt("unreadCount"))
         }
     }
 }
@@ -120,7 +121,8 @@ internal suspend fun editInbox(app:Application,owner:String,
             if (old.any { !it.read && !it.deleted }) {
                 val still = next.filterNot { it.read || it.deleted }.mapTo(hashSetOf()) { it.id }
                 val manager=app.getSystemService(NotificationManager::class.java)
-                old.filter { !it.read && !it.deleted && it.id !in still }.forEach { manager.cancel(owner,it.notificationId()) }
+                old.asSequence().filter { !it.read && !it.deleted && it.id !in still }
+                    .map { it.notificationId() }.distinct().forEach { manager.cancel(owner,it) }
             }
         }
         if (app.currentMessages(owner)) inbox.value=Inbox(owner,next)
@@ -128,36 +130,11 @@ internal suspend fun editInbox(app:Application,owner:String,
     }
 }
 
-private fun AppMessage.notificationId() = when {
+internal fun messageNotificationId(key:String) = 1000 + (key.hashCode() and 0x3fffffff)
+internal fun AppMessage.notificationId() = when {
     type == "daily" -> 1
     type == "ai" && id.startsWith("risk-") -> INSIGHT_NOTIFICATION
-    else -> 1000 + (id.hashCode() and 0x3fffffff)
-}
-
-internal fun displayMessages(app:Application,owner:String,items:List<AppMessage>) {
-    val manager=app.getSystemService(NotificationManager::class.java)
-    if (items.isEmpty() || !manager.areNotificationsEnabled() || !app.currentMessages(owner)) return
-    val prefs=MessagePrefs(app,owner)
-    for ((type,batch) in items.filter { prefs.enabled(it.type) && !it.deleted && !it.read }.groupBy { it.type }) {
-        val first=batch.maxBy { it.time }
-        val name=messageTypes[type] ?: "消息"
-        val channel = when (type) {
-            "friend" -> "friendship"; "market" -> "market"; "daily" -> "ai-daily"; else -> "message-$type"
-        }
-        manager.createNotificationChannel(NotificationChannel(channel,name,NotificationManager.IMPORTANCE_DEFAULT))
-        val id=first.notificationId()
-        val intent=Intent(app,MainActivity::class.java).setAction(OPEN_MESSAGE)
-            .putExtra("messageOwner",owner).putExtra("messageId",if(batch.size==1) first.id else "")
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val tap=PendingIntent.getActivity(app,id,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val hidden=Notification.Builder(app,channel).setSmallIcon(R.drawable.ic_bell).setContentTitle("问小懂有新消息").build()
-        val msg=Notification.Builder(app,channel).setSmallIcon(R.drawable.ic_bell)
-            .setContentTitle(if(batch.size==1) first.title else "$name · ${batch.size} 条新消息")
-            .setContentText(if(batch.size==1 && type !in setOf("grade","friend","market","ai","system")) first.body else "打开问小懂查看")
-            .setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden).build()
-        try { if (app.currentMessages(owner)) manager.notify(owner,id,msg) } catch (_:SecurityException) { }
-    }
+    else -> messageNotificationId(if(conversation) target else id)
 }
 
 internal suspend fun postMessage(app:Application, owner:String, item:AppMessage, quiet:Boolean=false) =
@@ -178,7 +155,7 @@ internal suspend fun postMessages(app:Application, owner:String, items:List<AppM
             } + items.map { it.remoteState(owner) }.filter { ids.add(it.id) && !it.expired(System.currentTimeMillis()) }.map {
                 if (quiet || it.read || it.deleted || !prefs.enabled(it.type)) it
                 else if (silent && !(it.important && prefs.data.getBoolean("urgent",false))) it.copy(deferred=true)
-                else it.also(fresh::add)
+                else it.copy(deferred=true).also(fresh::add)
             }
         }
         displayMessages(app,owner,fresh)

@@ -92,6 +92,7 @@ private fun Choices(items: List<String>, selected: String, select: (String) -> U
 
 @Composable
 private fun Exams(rows: JSONArray) {
+    val colors = MaterialTheme.colorScheme
     val exams = remember(rows) { rows.objects().mapNotNull { it.optJSONObject("data")?.let(::ExamEntry) } }
     val now by produceState(LocalDateTime.now(schoolZone)) {
         while (true) {
@@ -107,17 +108,24 @@ private fun Exams(rows: JSONArray) {
     Choices(counts, counts[selected]) { selected = counts.indexOf(it) }
     val list = groups[labels[selected]].orEmpty().sortedBy { it.start }
     if (list.isEmpty()) Sheet { Caption(if (exams.isEmpty()) "暂无已核实的考试记录" else "本组暂无考试") }
-    (if (selected == 2) list.reversed() else list).forEach { entry ->
+    (if (selected == 2) list.reversed() else list).forEachIndexed { index, entry ->
         val d = entry.data
+        val next = selected == 0 && index == 0
         Sheet {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AcademicIcon(R.drawable.mint_book_open_check, if (selected == 0) 3 else selected)
+            Row(Modifier.fillMaxWidth().then(if (next) Modifier.background(colors.primaryContainer,
+                RoundedCornerShape(15.dp)).padding(12.dp) else Modifier),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!next) AcademicIcon(R.drawable.mint_book_open_check, selected)
                 Column(Modifier.weight(1f)) {
-                    Heading(d.optString("课程名称"), entry.countdown(now))
+                    entry.countdown(now).takeIf { it.isNotEmpty() }?.let {
+                        Text(it, color = colors.primary, fontWeight = FontWeight.Bold,
+                            style = if (next) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.labelLarge)
+                    }
+                    Heading(d.optString("课程名称"))
                     Caption(d.valueOfField("type") ?: d.valueOfField("考试时间段") ?: "类型未提供")
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+            if (!next) HorizontalDivider(color = colors.onSurface.copy(alpha = .07f))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Glyph(R.drawable.mint_clock_3, size = 17)
                 Text(if (selected == 1) entry.raw ?: "时间待定"

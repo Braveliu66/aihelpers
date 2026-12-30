@@ -33,16 +33,27 @@ internal data class TeamFilter(val kind:String="", val query:String="", val sort
     }
 }
 
-internal fun mergeTeamPosts(old:List<JSONObject>,new:List<JSONObject>) =
-    (old+new).associateBy { it.getLong("seq") }.toSortedMap().values.toList()
+internal fun mergeTeamPosts(old:List<JSONObject>,new:List<JSONObject>): List<JSONObject> {
+    val merged = old.associateByTo(sortedMapOf()) { it.getLong("seq") }
+    for (post in new) {
+        val seq = post.getLong("seq")
+        if (merged[seq]?.optBoolean("recalled") != true) merged[seq] = post
+    }
+    return merged.values.toList()
+}
 
-internal class TeamHub(app:Application, val owner:String, private val scope:CoroutineScope, initial:String?) {
+internal class TeamHub(val app:Application, val owner:String, private val scope:CoroutineScope, initial:String?) {
     private val api=DeviceSession(app)
     var page by mutableStateOf(if(initial==null) "大厅" else "详情")
     var from="大厅"
-    var id by mutableStateOf(initial.orEmpty())
+    var id by mutableStateOf(initial.orEmpty().substringBefore('/'))
     var filter by mutableStateOf(TeamFilter())
-    var tab by mutableStateOf("留言板")
+    var tab by mutableStateOf(when(initial?.substringAfter('/',"")) {
+        "chat" -> "群聊"
+        "requests" -> "审批"
+        else -> "留言板"
+    })
+    var details by mutableStateOf(false)
     var requestOffset by mutableIntStateOf(0)
     var setup by mutableStateOf(JSONObject())
     var mine by mutableStateOf(JSONObject())
@@ -70,7 +81,7 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
     }
 
     private fun clearRoom(){
-        posts=emptyList(); room=JSONObject(); pin=null; report=null; confirm=null; showForm=false
+        posts=emptyList(); room=JSONObject(); pin=null; report=null; confirm=null; showForm=false; details=false
     }
     fun lock(){
         fetch?.cancel();submit?.cancel();sending=false
@@ -89,7 +100,7 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
         fetch?.cancel()
         if(next=="详情" && page!="编辑" && page!="详情") from=page
         if(next!="编辑") clearRoom()
-        page=next;id=key;tab="留言板";requestOffset=0;message="";error=""
+        page=next;id=key;tab="留言板";requestOffset=0;message="";error="";details=false
         busy=false;ready=false
         if(next!="编辑" || !setup.has("templates")) load()
     }
@@ -166,11 +177,21 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
             val packet=api.request(owner,"teams?id=$id&view=$view$cursor")
             currentCoroutineContext().ensureActive()
             val next=packet.getJSONObject("team")
+            // 退队重入或撤回旧页消息后，增量游标已不能代表整段可见历史。
+            if (room.optBoolean("joined") && !next.optBoolean("joined")) {
+                clearRoom();tab="留言板";mine=JSONObject()
+            } else if(room.optBoolean("joined") && room.str("historyVersion")!=next.str("historyVersion")){
+                posts=emptyList();older=false;pin=null;report=null;confirm=null
+                room=next
+                if(cursor.isNotEmpty()){
+                    cursor=""
+                    continue
+                }
+            }
             if(tab=="审批" && requestOffset>0 && requestOffset>=next.optInt("waiting")){
                 requestOffset=0
                 return detail(false,false)
             }
-            if(!next.optBoolean("joined") && room.optBoolean("joined")) {clearRoom();tab="留言板";mine=JSONObject()}
             if(tab=="审批" && (!next.optBoolean("leader") || next.optLong("finish")<=time)){
                 tab="留言板";requestOffset=0;return detail(false,false)
             }
@@ -197,6 +218,7 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
         submit=scope.launch {
             try{
                 val result=api.request(owner,"teams","POST",body)
+                currentCoroutineContext().ensureActive()
                 sending=false;dirty=false;done()
                 when(op){
                     "create","edit" -> open("详情",result.str("id"))
@@ -205,7 +227,11 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
                 }
                 // 申请与招募审核状态由详情返回，避免实时更新后仍显示旧提示。
                 if(op=="report")message="举报已提交"
-            }catch(e:Exception){failed(e)}
+            }catch(e:Exception){
+                if(op=="recall" && e is ApiError && e.status==409)
+                    error="消息已超过两分钟或当前不可撤回"
+                else failed(e)
+            }
             finally{sending=false}
         }
     }
@@ -214,7 +240,7 @@ internal class TeamHub(app:Application, val owner:String, private val scope:Coro
 @Composable
 internal fun TeamsScreen(app:Application,owner:String,live:LiveUpdates?,journal:JournalSession,initial:String?,close:()->Unit){
     val scope=rememberCoroutineScope()
-    val h=remember(owner){TeamHub(app,owner,scope,initial)}
+    val h=remember(owner,initial){TeamHub(app,owner,scope,initial)}
     val scroll=rememberLazyListState()
     fun back(){if(!h.sending){if(h.page=="大厅")close() else h.back()}}
     BackHandler {back()}
@@ -227,13 +253,21 @@ internal fun TeamsScreen(app:Application,owner:String,live:LiveUpdates?,journal:
     val colors=MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding()
         .wrapContentWidth().widthIn(max=660.dp).fillMaxWidth().padding(horizontal=12.dp).mintEnter(h.page)){
-        MintTopBar(if(h.page=="大厅")"临时组队" else if(h.page=="编辑")if(h.id.isEmpty())"发起组队" else "修改招募" else h.page,::back){
+        val joined=h.page=="详情" && h.room.optBoolean("joined")
+        val title=when(h.page){
+            "大厅" -> "临时组队"
+            "编辑" -> if(h.id.isEmpty())"发起组队" else "修改招募"
+            "详情" -> h.room.str("title").ifBlank { "队伍详情" }
+            else -> h.page
+        }
+        MintTopBar(title,::back){
             if(h.page=="大厅"){
                 val waiting=h.summary.optInt("waiting")
                 val unread=h.summary.optInt("unread")
                 TextButton({h.open("我的队伍")}){ Text("我的队伍"+(if(waiting>0)" · 待审$waiting" else "")+(if(unread>0)" · $unread 未读" else "")) }
             }
-            if(h.page!="编辑" || !h.setup.has("templates"))TextButton({h.load()},enabled=!h.busy&&!h.sending){Text("刷新")}
+            if(joined) MintIcon(R.drawable.mint_ellipsis, "队伍详情与操作") { h.details=true }
+            else if(h.page!="编辑" || !h.setup.has("templates"))TextButton({h.load()},enabled=!h.busy&&!h.sending){Text("刷新")}
         }
         AnimatedVisibility(h.busy || h.sending){LinearProgressIndicator(Modifier.fillMaxWidth())}
         if(h.error.isNotBlank())Text(h.error,color=colors.error)

@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -28,9 +28,11 @@ private val darkTones = listOf(
 
 @Composable
 internal fun academicTone(index: Int): Pair<Color, Color> {
-    val palette = if (MaterialTheme.colorScheme.surface.luminance() < .5f) darkTones else lightTones
+    val colors = MaterialTheme.colorScheme
+    val palette = if (campusDark()) darkTones else lightTones
     val tone = palette[Math.floorMod(index, palette.size)]
-    return Color(tone.first) to Color(tone.second)
+    // 保留课程之间的色相差异，并让底色与当前主题一致。
+    return lerp(Color(tone.first), colors.primaryContainer, .30f) to lerp(Color(tone.second), colors.onSurface, .20f)
 }
 
 @Composable
@@ -44,18 +46,20 @@ internal fun AcademicIcon(icon: Int, index: Int) {
 @Composable
 internal fun AcademicSearch(value: String, hint: String, change: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    BasicTextField(value, change, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-        .background(colors.onSurface.copy(alpha = .06f)).semantics { contentDescription = hint },
+    val shape = RoundedCornerShape(24.dp)
+    BasicTextField(value, change, Modifier.fillMaxWidth().clip(shape)
+        .background(colors.surface.copy(alpha = .9f)).border(1.dp, colors.onSurface.copy(alpha = .08f), shape)
+        .semantics { contentDescription = hint },
         singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary)) { field ->
-        Row(Modifier.heightIn(min = 42.dp).padding(horizontal = 12.dp),
+        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             Glyph(R.drawable.mint_search, tint = colors.onSurfaceVariant, size = 17)
             Box(Modifier.weight(1f)) {
                 if (value.isEmpty()) Text(hint, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 field()
             }
-            if (value.isNotEmpty()) IconButton({ change("") }, Modifier.size(36.dp)) {
+            if (value.isNotEmpty()) IconButton({ change("") }) {
                 Glyph(R.drawable.mint_x, "清空", colors.onSurfaceVariant, 17)
             }
         }

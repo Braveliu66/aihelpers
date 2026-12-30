@@ -1,7 +1,7 @@
 ---
 title: 消息中心 · 到达、阅读和提醒分开处理
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/MessageScreen.kt Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/aihelper.yaml Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets harmony/entry/src/main/ets/ForegroundSync.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/BackgroundInbox.ets harmony/entry/src/main/ets/MessageWorker.ets harmony/entry/src/main/ets/InboxSettings.ets harmony/entry/src/main/ets/LocalReminder.ets harmony/entry/src/main/ets/EntryAbility.ets harmony/entry/src/main/module.json5 harmony/entry/src/main/ets/pages/Index.ets server/crates/demo/src/activities.sql
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/MessageScreen.kt Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/aihelper.yaml Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets harmony/entry/src/main/ets/ForegroundSync.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/BackgroundInbox.ets harmony/entry/src/main/ets/MessageWorker.ets harmony/entry/src/main/ets/InboxSettings.ets harmony/entry/src/main/ets/LocalReminder.ets harmony/entry/src/main/ets/EntryAbility.ets harmony/entry/src/main/module.json5 harmony/entry/src/main/ets/pages/Index.ets server/crates/demo/src/activities.sql Android/app/src/main/java/cn/youpu/campus/NotificationDelivery.kt Android/app/src/main/java/cn/youpu/campus/MessageStore.kt Android/app/src/main/java/cn/youpu/campus/NotificationHealth.kt Android/app/src/main/java/cn/youpu/campus/ServiceNotice.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt web/src/MessageHub.tsx Android/app/src/main/java/cn/youpu/campus/MessageSettings.kt Android/app/src/main/java/cn/youpu/campus/ConversationDirectory.kt Android/app/src/main/java/cn/youpu/campus/ReminderSync.kt web/src/LiveSettings.tsx
 %% @test harmony/test/inboxService.test.mjs | revoked team events stay hidden when the replacement snapshot cannot be saved | 撤权时隐藏组队消息，保存失败不能恢复旧徽标
 %% @test harmony/test/inboxService.test.mjs | inbox never acknowledges undurable notice data | 公告未可靠保存不得确认送达
 %% @test harmony/test/inboxService.test.mjs | account change during notice fetch cannot deliver or save to new user | 切换账号后停止向新账号投递或保存
@@ -15,6 +15,14 @@ title: 消息中心 · 到达、阅读和提醒分开处理
 %% @test harmony/test/foreground.test.mjs | wait up to three seconds for the first handshake then reconcile even when offline | 握手后补查，断线保留重试
 %% @platform 鸿蒙 | 前台共享变化提示，联网时系统调度后台补查，定时提醒只使用授权的本机资料
 %% @platform 学生 Web | 打开公告详情后发送阅读回执
+%% @adr docs/decisions/ADR-0015-学生界面与消息送达.md
+%% @test Android/app/src/test/java/cn/youpu/campus/GlassNotificationTest.kt | deferredUnreadIsRecoverableButNoResurrectionAfterReadOrDeletion | 仅补发未过期且未读的待提醒消息
+%% @test Android/app/src/test/java/cn/youpu/campus/GlassNotificationTest.kt | groupByThreadAndNeverRedirectSummariesToTheFirstMessage | 单会话直达，跨会话不打开任意一条
+%% @test Android/app/src/test/java/cn/youpu/campus/GlassNotificationTest.kt | showOnlyGradeCountsButIncludeArticleHeadlines | 成绩只显示变动数量，校园资讯按授权显示标题
+%% @test Android/app/src/test/java/cn/youpu/campus/GlassNotificationTest.kt | delayedCourseReminderUsesActualMinutesLeft | 课前提醒用实际剩余时间
+%% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | onlyAdministratorServiceHeadingsCanShowBanners | 只将管理员指定标题识别为服务状态
+%% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | newerStatusNeverRevivesOldMaintenance | 读过、删除或撤回新状态后不回退旧维护公告
+%% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | delayedNoticeRequiresFreshAdministratorSync | 补发管理员提醒前必须成功核对公告
 flowchart TD
     Harmony["鸿蒙登录、前台提示或打开消息中心"] --> Read
     Work["鸿蒙系统调度后台检查"] --> Valid{"设备已解锁，仍处于后台且会话有效？"}
@@ -24,6 +32,9 @@ flowchart TD
     Read --> Filter["过滤已下架分享的点赞、评论和回复"]
     Filter --> Inbox["更新本机消息列表"]
     Inbox -->|公告持久化成功后| Receipt["同步送达状态"]
+    Inbox -->|Android 管理员服务公告| Maintain["按账号保留最新阶段编号和发布时间"]
+    Maintain -->|仍可见、未读且在提示期内| Banner["首页和消息页横幅，收起仅影响本机"]
+    Banner -->|查看详情| Open
     Inbox -->|打开详情| Open["复核原内容权限"]
     Open -->|允许| Detail["展示详情并记录相应阅读状态"]
     Detail -->|Android 指定收件人打开采集验证通知| Challenge["服务端核对接收人、有效期与步骤，仅接受一次回答"]
@@ -35,3 +46,8 @@ flowchart TD
     Inbox --> Notify
     Notify -->|允许| System["系统通知"]
     Notify -->|受限| App["保留应用内入口"]
+    App -->|Android 权限恢复，核对未读和业务可见性| Read
+    System -->|Android 成功提交| Sent["清除本机待提醒标记"]
+    Read -->|已读、撤回、退队、撤权| Cancel["取消通知并清理受限预览"]
+    Read -->|网页| Window["会话未读、标签页与站内横幅"]
+    Window -->|网页仍运行、用户授权且失焦| Computer["同账号跨窗口去重后提交桌面通知"]

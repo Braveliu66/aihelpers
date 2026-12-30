@@ -1,6 +1,7 @@
 """Isolated browser fixtures for the student market. All API traffic stays inside the page."""
 from datetime import datetime
 from pathlib import Path
+import os
 import sys
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
@@ -59,7 +60,8 @@ def mock(route):
                     data.update(thread=t['id'],id='m3',at=now+2)
     route.fulfill(json=data)
 
-with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
+path = os.environ.get('WEB_BROWSER')
+with sync_playwright() as pw, pw.chromium.launch(executable_path=path,channel=None if path else 'msedge') as browser:
     page=browser.new_page(viewport={'width':1440,'height':900})
     page.set_default_timeout(4000)
     page.on('pageerror',lambda e:errors.append(e.name))
@@ -85,7 +87,7 @@ with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
     page.get_by_placeholder('输入消息…').fill('还在，可以面交。')
     page.get_by_role('button',name='发送',exact=True).click()
     expect(page.locator('.ll-log')).to_contain_text('还在，可以面交。')
-    avatars = page.locator('.trade-avatar')
+    avatars = page.locator('.ll-log .trade-avatar')
     expect(avatars).to_have_count(2)
     assert avatars.nth(0).bounding_box()['x'] < avatars.nth(1).bounding_box()['x']
     picker=page.locator('.trade-picker input')
@@ -111,6 +113,17 @@ with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
     expect(page.locator('.market-threads button')).to_have_count(2)
     Path('shots').mkdir(exist_ok=True)
     page.screenshot(path='shots/market-chat.png')
+    for width in [1440,390]:
+        page.set_viewport_size(dict(width=width,height=855))
+        form=page.locator('.market-chat .ll-write')
+        assert form.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+        for label in ['图片','发送']:
+            assert form.get_by_role('button',name=label,exact=True).evaluate("""e=>{
+                const range=document.createRange()
+                range.selectNodeContents(e.lastChild)
+                return range.getClientRects().length===1
+            }"""),(width,label)
+    page.set_viewport_size(dict(width=1440,height=900))
     page.locator('.market-threads button').filter(has_text='羽毛球拍').click()
     page.get_by_role('button',name='忽略申请').click()
     expect(page.locator('.market-threads button')).to_have_count(1)
@@ -120,6 +133,10 @@ with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
     page.get_by_role('button',name='发送联系申请').click()
     expect(page.locator('.market-chat')).to_contain_text('等待卖家')
     expect(page.locator('.ll-log')).to_contain_text('请问还在吗')
+    page.locator('.ll-log .own .chat-bubble').click(button='right')
+    expect(page.get_by_role('menuitem',name='复制')).to_be_visible()
+    expect(page.get_by_role('menuitem',name='撤回')).to_have_count(0)
+    page.keyboard.press('Escape')
     page.locator('nav [title="首页"]').click()
     expect(page.locator('.welcome')).to_be_visible()
     page.locator('[title="集市聊天"]').click()

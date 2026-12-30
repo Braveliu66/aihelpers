@@ -142,6 +142,9 @@ async fn mutual_delivery_expiry_permissions_and_events() {
     let events = call(&api, &bob, "GET", "/sync", Value::Null, 200).await;
     assert_eq!(events["events"].as_array().unwrap().len(), 2);
     assert_eq!(events["events"][1]["type"], "message");
+    assert_eq!(events["events"][1]["ref"], json!(id));
+    assert_eq!(events["events"][1]["messageId"], sent["id"]);
+    assert!(events["events"][0].get("messageId").is_none());
     assert!(!events.to_string().contains("仅本机"));
     let after = events["events"][0]["id"].as_i64().unwrap();
     let req = Request::builder()
@@ -163,6 +166,17 @@ async fn mutual_delivery_expiry_permissions_and_events() {
     call(&api, &other, "POST", "/messages/ack", ack.clone(), 200).await;
     let received = call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await;
     assert_eq!(received["messages"][0]["text"], "仅本机保存😀");
+    let scoped = format!("/messages/pending?thread={id}");
+    assert_eq!(
+        call(&api, &bob, "GET", &scoped, Value::Null, 200).await,
+        received
+    );
+    let later = format!("{scoped}&after={}", sent["id"].as_str().unwrap());
+    let absent = format!("/messages/pending?thread={}", Uuid::new_v4());
+    for (user, url) in [(&bob, &later), (&bob, &absent), (&other, &scoped)] {
+        let empty = call(&api, user, "GET", url, Value::Null, 200).await;
+        assert_eq!(empty, json!({"messages":[], "expired":[], "more":false}));
+    }
     for _ in 0..2 {
         call(&api, &bob, "POST", "/messages/ack", ack.clone(), 200).await;
     }
@@ -186,9 +200,27 @@ async fn mutual_delivery_expiry_permissions_and_events() {
         200,
     )
     .await;
+    let recall = format!("{path}/{mid}/recall");
+    let history = format!("/recalls?thread={id}");
+    call(&api, &bob, "POST", &recall, Value::Null, 403).await;
+    call(&api, &other, "GET", &history, Value::Null, 403).await;
+    for owner in [&alice, &bob] {
+        call(&api, &alice, "POST", &recall, Value::Null, 200).await;
+        let rows = call(&api, owner, "GET", &history, Value::Null, 200).await;
+        assert_eq!(rows["ids"], json!([mid]));
+        let events = call(&api, owner, "GET", "/sync", Value::Null, 200).await;
+        let event = events["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(event["type"], "recall");
+        assert_eq!(event["ref"], json!(id));
+        assert_eq!(event["messageId"], json!(mid));
+        let chat = call(&api, owner, "GET", "/conversations", Value::Null, 200).await;
+        assert_eq!(chat["items"][0]["recallVersion"], 1);
+    }
     let old = call(&api, &alice, "POST", &path, send(), 200).await;
     sqlx::query("UPDATE friendship.delivery SET sent_at=now()-interval '73 hours' WHERE thread=$1 AND status='waiting'")
     .bind(id).execute(&db).await.unwrap();
+    let too_late = format!("{path}/{}/recall", old["id"].as_str().unwrap());
+    call(&api, &alice, "POST", &too_late, Value::Null, 409).await;
     chat::sweep(&service).await.unwrap();
     let pending = call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await;
     assert_eq!(pending["messages"], json!([]));
@@ -202,6 +234,18 @@ async fn mutual_delivery_expiry_permissions_and_events() {
         200,
     )
     .await;
+    let remove = send();
+    let waiting = call(&api, &alice, "POST", &path, remove.clone(), 200).await;
+    let retract = format!("{path}/{}/recall", waiting["id"].as_str().unwrap());
+    call(&api, &alice, "POST", &retract, Value::Null, 200).await;
+    assert_eq!(
+        call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await["messages"],
+        json!([])
+    );
+    assert_eq!(
+        call(&api, &alice, "POST", &path, remove, 200).await["recalled"],
+        true
+    );
     call(&api, &alice, "POST", &path, send(), 200).await;
     sqlx::query("INSERT INTO friendship.block(account,peer) VALUES($1,$2)")
         .bind(a)
@@ -210,6 +254,7 @@ async fn mutual_delivery_expiry_permissions_and_events() {
         .await
         .unwrap();
     call(&api, &bob, "POST", &path, send(), 403).await;
+    call(&api, &bob, "GET", &history, Value::Null, 403).await;
     let blocked = call(&api, &bob, "GET", "/messages/pending", Value::Null, 200).await;
     assert_eq!(blocked["messages"], json!([]));
     assert_eq!(blocked["expired"], json!([]));

@@ -1,12 +1,14 @@
 import { useEffect, useReducer, useState } from 'react'
 import { ApiError, request, sessionKey } from './client'
 import { isLive, storageKey } from './shared'
+import { subscribeTasks } from './teamLive'
+import { teamTask, type LocalTeams } from './teamRules'
 import {
   active, applyTaskPage, beginTaskScan, cycle, op, replace, same, uploadReferences,
   type Attachment, type Remote, type Task, type TaskReplica,
 } from './taskRules'
 
-type Snapshot = TaskReplica & {
+type Snapshot = TaskReplica & LocalTeams & {
   device: string
   enabled: boolean
   files: boolean
@@ -68,6 +70,8 @@ function initial(tasks: Task[]): Snapshot {
 function stage(s: Snapshot, t: Task) {
   const doc = t.purged ? ({ id: t.id, purged: true } as Task) : t
   replace(s, doc)
+  // Local imports stay outside the replica even after editing or enabling sync later.
+  if (s.localTeams && Object.values(s.localTeams).includes(t.id)) return
   if (!s.base[t.id] && doc.purged && !s.enabled) delete s.pending[t.id]
   else s.pending[t.id] = op(doc, s.base[t.id]?.rev)
 }
@@ -84,7 +88,7 @@ export class TaskBoardStore {
   private sid = sessionStorage.getItem(sessionKey)
   private legacyTasks = storageKey('tasks')
   private legacyTrash = storageKey('planner-trash')
-  private stream?: AbortController
+  private unsubscribe?: () => void
   private state = initial([])
   private generation = 0
   private timer = 0
@@ -237,9 +241,20 @@ export class TaskBoardStore {
     this.closed = true
     this.generation++
     clearInterval(this.timer)
-    this.stream?.abort()
+    this.unsubscribe?.()
     this.channel?.close()
     this.db?.close()
+  }
+  async importTeam(room: string, title: string, start: number) {
+    let added = false
+    await this.update(s => {
+      const task = teamTask(s, room, title, start)
+      if (task) {
+        replace(s, task)
+        added = true
+      }
+    })
+    return added
   }
   async save(list: Task[]) {
     const seen = this.state
@@ -276,7 +291,8 @@ export class TaskBoardStore {
   }
   async configure(enabled: boolean, files: boolean) {
     this.generation++
-    this.stream?.abort()
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
     if (!enabled || (!files && this.state.files))
       await this.update((s) => {
         s.enabled = s.enabled && enabled
@@ -314,33 +330,9 @@ export class TaskBoardStore {
     })
     void this.tick()
   }
-  private listen() {
-    if (this.stream || !this.sid) return
-    const controller = (this.stream = new AbortController())
-    void (async () => {
-      const r = await fetch('/student/api/v1/live', {
-        headers: { 'X-Student-Web': '1', 'X-Web-Session': this.sid! },
-        signal: controller.signal,
-      })
-      if (!r.ok || !r.body) return
-      const reader = r.body.pipeThrough(new TextDecoderStream()).getReader()
-      let text = ''
-      while (!this.closed) {
-        const part = await reader.read()
-        if (part.done) break
-        const lines = (text + part.value).split('\n')
-        text = lines.pop() || ''
-        if (lines.some((x) => /^data:\s*(tasks|ready)\s*$/.test(x))) void this.tick()
-      }
-    })()
-      .catch(() => {})
-      .finally(() => {
-        if (this.stream === controller) this.stream = undefined
-      })
-  }
   private async sync() {
     const epoch = this.generation
-    this.listen()
+    this.unsubscribe ??= subscribeTasks(() => void this.tick())
     let more = true
     do {
       const after = this.state.after
