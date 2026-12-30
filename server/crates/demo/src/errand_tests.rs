@@ -393,7 +393,7 @@ async fn errand_partial_recruitment_stop_deadline_and_rebinding() {
             call(&db, &chat, None, b, 404).await;
             let masked = call(&db, &chat, None, owner, 200).await;
             let person = &masked["applications"][1];
-            assert_eq!(person["name"], "身份已失效");
+            assert_eq!(person["name"], "身份已失效 · 2 号");
             assert_eq!(person["note"], "");
             assert_eq!(person["canMessage"], false);
             assert_eq!(person["canComplete"], false);

@@ -5,7 +5,7 @@ WITH applicants AS (
 SELECT jsonb_strip_nulls(jsonb_build_object(
     'id',a.id,'state',a.state,'progress',a.progress,
     'note',CASE WHEN v.account IS NULL OR a.progress IN ('cancelled','done') THEN '' ELSE a.note END,
-    'name',CASE WHEN v.account IS NULL THEN '身份已失效' ELSE concat(p.nickname,' · ',a.ordinal,' 号') END
+    'name',concat(CASE WHEN v.account IS NULL THEN '身份已失效' ELSE p.nickname END,' · ',a.ordinal,' 号')
 )), v.account IS NOT NULL
 FROM applicants a
 JOIN campus.appearance p ON p.account=a.account
