@@ -6,7 +6,9 @@ use crate::{
 };
 use chromiumoxide::{
     Page,
-    cdp::browser_protocol::network::{EventResponseReceived, ResourceType},
+    cdp::browser_protocol::network::{
+        EventLoadingFailed, EventRequestWillBeSent, EventResponseReceived, ResourceType,
+    },
     cdp::js_protocol::runtime::{CallArgument, CallFunctionOnParams},
 };
 use futures_util::{FutureExt, StreamExt};
@@ -222,6 +224,16 @@ pub(crate) async fn authenticate(
     rx: &mut mpsc::Receiver<Action>,
 ) -> Result<()> {
     let main = page.mainframe().await.map_err(|_| "navigation_pending")?;
+    // 3xx 的状态随下一跳请求上报。只监听浏览器事件，不能暂停、改写或重放请求。
+    let mut requests = page
+        .event_listener::<EventRequestWillBeSent>()
+        .await
+        .map_err(|_| "listener")?;
+    let mut failures = page
+        .event_listener::<EventLoadingFailed>()
+        .await
+        .map_err(|_| "listener")?;
+    let mut blocked = false;
     let mut responses = page
         .event_listener::<EventResponseReceived>()
         .await
@@ -241,24 +253,45 @@ pub(crate) async fn authenticate(
     let mut submitted_at = tokio::time::Instant::now();
     let mut verification = crate::mfa::Verification::new(None);
     let mut last = "";
+    let mut last_path = String::new();
     let mut ticks = entry::page_checks();
     for _ in 0..450 {
         ticks.tick().await;
-        // 只记主文档的固定分类和状态码，不记录回跳参数、票据和响应正文。
+        // 只标记当前标签是否有请求被浏览器过滤，不能据此判断主文档被拦。
+        while let Some(Some(event)) = failures.next().now_or_never() {
+            if !blocked && (event.blocked_reason.is_some() || event.error_text == "UrlBlocked") {
+                println!("AUTH_RESOURCE_BLOCKED");
+                blocked = true;
+            }
+        }
+        // 仅记录主文档分类、状态码及脱敏后的门户路径。
+        while let Some(Some(event)) = requests.next().now_or_never() {
+            if event.r#type == Some(ResourceType::Document) && event.frame_id == main {
+                let target = entry::navigation_target(&event.request.url);
+                if let Some(previous) = &event.redirect_response {
+                    println!("AUTH_REDIRECT {} {target}", previous.status);
+                } else {
+                    println!("AUTH_NAVIGATE {target}");
+                }
+            }
+        }
         while let Some(Some(event)) = responses.next().now_or_never() {
-            if event.r#type == ResourceType::Document
-                && event.frame_id == main
-                && let Ok(url) = url::Url::parse(&event.response.url)
-                && url.host_str() == Some("i.hitwh.edu.cn")
-                && url.path() == "/common/casLogin"
-            {
+            if event.r#type != ResourceType::Document || event.frame_id != main {
+                continue;
+            }
+            let target = entry::navigation_target(&event.response.url);
+            println!("AUTH_RESPONSE {target} {}", event.response.status);
+            if let Some(path) = entry::portal_log_path(&event.response.url) {
+                println!("AUTH_PORTAL_RESPONSE {} {path}", event.response.status);
+            }
+            if matches!(target, "HTTP_CALLBACK" | "HTTPS_CALLBACK") {
                 println!("PORTAL_CALLBACK_STATUS {}", event.response.status);
                 if event.response.status == 404 {
                     return Err("portal_callback_404");
                 }
             }
         }
-        let state = match entry::observe(page).await {
+        let state = match entry::observe_navigation(page, Some(&mut last_path)).await {
             Err("navigation_pending") => continue,
             result => result?,
         };
@@ -340,16 +373,13 @@ pub fn logout_profile(id: uuid::Uuid) -> Result<()> {
 pub async fn verify_existing(db: sqlx::PgPool, student: String, key: String) -> Result<()> {
     let root = Path::new(DAILY_ROOT);
     let id = mobile_id(&student, &key);
-    if !root.join(id.to_string()).join("Default").is_dir() {
-        return Err("profile_unavailable");
-    }
     crate::dispatch::exclusive(&db, async {
         let profile = Profile::for_identity(root, id);
         profile.finish_logout()?;
-        if profile.login_pending()? {
+        if profile.login_pending()? || !profile.has_mobile_profile() {
             return Err("profile_unavailable");
         }
-        profile.begin_login()?;
+        let attempt = profile.login_attempt()?;
         let result = async {
             let session = profile.launch_mobile(false).await?;
             let result = async {
@@ -362,11 +392,11 @@ pub async fn verify_existing(db: sqlx::PgPool, student: String, key: String) -> 
                     .ok_or("verification")
             }
             .await;
-            session.close().await?;
+            session.close_login(result.is_ok()).await?;
             result
         }
         .await;
-        profile.finish_login(result.is_ok())?;
+        attempt.finish(result.is_ok())?;
         result
     })
     .await
@@ -639,7 +669,7 @@ pub async fn login(
         } else {
             Profile::for_identity(Path::new(DAILY_ROOT), id)
         };
-        profile.begin_login()?;
+        let attempt = profile.login_attempt()?;
         let visible = cfg!(all(windows, debug_assertions))
             && refresh.is_none()
             && std::env::current_exe()
@@ -650,7 +680,7 @@ pub async fn login(
         let session = match profile.launch_mobile(visible).await {
             Ok(session) => session,
             Err(error) => {
-                profile.finish_login(false)?;
+                attempt.finish(false)?;
                 return Err(error);
             }
         };
@@ -768,11 +798,12 @@ pub async fn login(
                 _ = sleep(Duration::from_secs(30)) => {}
             }
         }
-        let closed = session.close().await;
-        let keep = closed.is_ok()
-            && !tx.is_closed()
-            && keep_login(active_owner.is_some(), failure(&result));
-        let cleanup = profile.finish_login(keep);
+        // 必须先确认门户和本地身份才允许导出。关闭过程中本人仍可能取消。
+        let keep = !tx.is_closed() && keep_login(active_owner.is_some(), failure(&result));
+        let cleanup = session
+            .close_login(keep)
+            .await
+            .and_then(|()| attempt.finish(keep && !tx.is_closed()));
         if let Some(owner) = active_owner
             && !manual_rooms
             && result.is_err()
@@ -782,7 +813,6 @@ pub async fn login(
           .bind(owner).execute(&db).await.map_err(|_|"job_update")?;
         }
         cleanup?;
-        closed?;
         result
     };
     let result = crate::dispatch::mobile(&db, &student, priority, &tx, work).await;

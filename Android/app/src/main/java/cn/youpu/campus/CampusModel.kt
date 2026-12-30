@@ -15,6 +15,7 @@ import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLException
 
 private const val LOCAL_ACADEMICS = "暂时无法联网，正在显示本机保存的教务资料。"
+private const val LOGIN_TIMEOUT_HELP = "请在自己的电脑上重新登录学校教务处网站。如出现滑块验证码，请完成验证。登录成功后回到 App 重试。"
 
 internal fun loginProgress(step: String) = when (step) {
     "rooms_waiting" -> "已有同学正在更新空教室，等待同步完成…"
@@ -34,8 +35,9 @@ internal fun schoolLoginFailure(reason: String): String? = when (reason) {
     "login_form_unavailable" -> "校方登录页异常，已清除本次登录的 Cookie，请重新登录。"
     "cookie_clear_failed" -> "未能清除本次登录的 Cookie，已停止验证。请检查电脑上的教务浏览器后重新登录。"
     "browser_closed" -> "校方登录窗口已关闭，请重新登录。"
-    "login_page_timeout" -> "数据库 VPN 未能打开统一认证页，请稍后重新登录。"
-    "login_controls_timeout" -> "认证页已打开，但未找到可用的登录控件，请重新登录。"
+    "login_page_timeout" -> "等待数据库 VPN 打开统一认证页超时。$LOGIN_TIMEOUT_HELP"
+    "login_controls_timeout" -> "认证页已打开，等待登录框超时。$LOGIN_TIMEOUT_HELP"
+    "login_unconfirmed" -> "教务登录超时。$LOGIN_TIMEOUT_HELP"
     "school_proxy_error" -> "电脑浏览器的代理连接失败，请检查代理后重新登录。"
     "school_network_timeout" -> "电脑连接校方网站超时，请稍后重新登录。"
     "school_tls_error" -> "校方网站的安全连接异常，已停止登录。请确认连接安全后重新登录。"
@@ -45,6 +47,7 @@ internal fun schoolLoginFailure(reason: String): String? = when (reason) {
 
 internal fun schoolSyncFailure(reason: String): String? {
     val problem = when (reason) {
+        "login_page_timeout", "login_controls_timeout", "login_unconfirmed" -> "教务登录超时"
         "school_https_warning" -> "校方页面提示不支持安全连接，已停止同步"
         "school_tls_error" -> "校方网站证书或安全连接异常，已停止同步"
         "jwts_connection_reset" -> "新教务平台连接被重置"
@@ -576,7 +579,6 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                         "portal_callback_404" -> "认证后返回学校门户时出现 404，已停止登录。"
                         "school_http_404" -> "学校页面返回 404，已停止登录。"
                         "school_browser_error" -> "浏览器未能打开学校页面，已停止登录。"
-                        "login_unconfirmed" -> "校方尚未确认登录，已停止本次验证。"
                         "timeout" -> "本次验证已超时，请重新登录。"
                         else -> "未完成校方验证，请返回登录后重试。"
                     }

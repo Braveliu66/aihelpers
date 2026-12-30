@@ -49,6 +49,8 @@ services:
     tmpfs: ["/tmp:mode=1777,size=256m"]
     pids_limit: 1024
     mem_limit: 3g
+    environment:
+      YOUPU_LIGHTPANDA: "${YOUPU_LIGHTPANDA-/usr/local/bin/lightpanda}"
     secrets: [db, relay, payload]
     ports: ["127.0.0.1:${YOUPU_API_PORT:-18773}:18772"]
     volumes:

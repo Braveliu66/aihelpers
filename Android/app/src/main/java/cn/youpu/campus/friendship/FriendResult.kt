@@ -162,8 +162,12 @@ internal fun FriendResult(vm: FriendshipViewModel, round: String, leave: ()->Uni
                     Text(peer.field("weeklyAnswer"))
                 }
                 when {
-                    value.field("state") == "matched" -> Button({ chat(id) }, Modifier.fillMaxWidth().mintPress()) {
-                        Text("已互选 · 聊一聊")
+                    value.field("state") == "matched" -> {
+                        FriendTitle("恭喜，匹配成功！", R.drawable.mint_sparkles)
+                        FriendHint("你们都想认识对方。从一个共同爱好聊起吧。")
+                        Button({ chat(id) }, Modifier.fillMaxWidth().mintPress()) {
+                            Text("已互选 · 聊一聊")
+                        }
                     }
                     value == chosen -> {
                         Text("已选择这位同学，互选前可以撤回或改选。")

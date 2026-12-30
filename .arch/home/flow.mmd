@@ -1,7 +1,7 @@
 ---
 title: 首页 · 本机先显示，按栏目核对
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AppUpdate.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets harmony/entry/src/main/ets/HomeLayout.ets harmony/entry/src/main/ets/HomeSummary.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/Important.ets harmony/entry/src/main/ets/ExamBoardData.ets harmony/entry/src/main/ets/GoalData.ets harmony/entry/src/main/ets/Favorites.ets Android/app/src/main/java/cn/youpu/campus/CampusAppearance.kt Android/app/src/main/java/cn/youpu/campus/CampusWidgets.kt web/src/Appearance.tsx web/src/glass.css Android/app/src/main/java/cn/youpu/campus/CampusTools.kt Android/app/src/main/java/cn/youpu/campus/CoastDial.kt Android/app/src/main/java/cn/youpu/campus/WidgetData.kt Android/app/src/main/java/cn/youpu/campus/WidgetLayout.kt Android/app/src/main/java/cn/youpu/campus/WidgetGallery.kt Android/app/src/main/java/cn/youpu/campus/MintTheme.kt Android/app/src/main/java/cn/youpu/campus/MainActivity.kt web/src/main.tsx
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AppUpdate.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets harmony/entry/src/main/ets/HomeLayout.ets harmony/entry/src/main/ets/HomeSummary.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/Important.ets harmony/entry/src/main/ets/ExamBoardData.ets harmony/entry/src/main/ets/GoalData.ets harmony/entry/src/main/ets/Favorites.ets Android/app/src/main/java/cn/youpu/campus/CampusAppearance.kt Android/app/src/main/java/cn/youpu/campus/CampusWidgets.kt web/src/Appearance.tsx web/src/glass.css Android/app/src/main/java/cn/youpu/campus/CampusTools.kt Android/app/src/main/java/cn/youpu/campus/CoastDial.kt Android/app/src/main/java/cn/youpu/campus/WidgetData.kt Android/app/src/main/java/cn/youpu/campus/WidgetLayout.kt Android/app/src/main/java/cn/youpu/campus/WidgetGallery.kt Android/app/src/main/java/cn/youpu/campus/MintTheme.kt Android/app/src/main/java/cn/youpu/campus/MainActivity.kt web/src/main.tsx Android/app/src/main/java/cn/youpu/campus/NewYearFireworks.kt
 %% @test Android/app/src/test/java/cn/youpu/campus/AppUpdateTest.kt | equalOlderOrDismissedUpdatesStayQuiet | 已忽略版本及旧版本不提醒
 %% @test Android/app/src/test/java/cn/youpu/campus/AppUpdateTest.kt | autoChecksAreThrottled | 手动之外限制检查频率
 %% @test harmony/test/session.test.mjs | pinned tools keep empty selections and order by account without changing guest and demo | 常用功能按账号保存，允许清空
@@ -39,6 +39,7 @@ flowchart TD
     Temp -->|不改保存的布局| Show
     Facts --> Show
     Hide --> Show
+    Show -->|Android 仅 1 月 1 日| Holiday["首页可重播元旦烟花"]
     Show -->|查看或修改| Owner["到所属业务处理并回显结果"]
     Show -->|长按编辑| Draft["调整卡片、顺序与宽度"]
     Draft -->|鸿蒙拖动到两侧或上下边缘| Resize["半幅配对或整行横幅，落单暂时铺满"]

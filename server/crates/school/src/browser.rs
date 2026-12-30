@@ -8,6 +8,14 @@ use std::{
 use tokio::{task::JoinHandle, time::timeout};
 use uuid::Uuid;
 
+mod lightpanda;
+
+pub(crate) fn lightpanda_path() -> Option<PathBuf> {
+    std::env::var_os("YOUPU_LIGHTPANDA")
+        .filter(|value| !value.is_empty() && cfg!(target_os = "linux"))
+        .map(PathBuf::from)
+}
+
 // 诊断只返回固定类别。CDP 原始错误可能包含带票据的 URL。
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -15,6 +23,28 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub struct Profile {
     root: PathBuf,
     testing_chrome: Option<PathBuf>,
+}
+
+pub(crate) struct LoginAttempt<'a> {
+    profile: &'a Profile,
+    finished: bool,
+}
+
+impl LoginAttempt<'_> {
+    pub(crate) fn finish(mut self, keep: bool) -> Result<()> {
+        self.profile.finish_login(keep)?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for LoginAttempt<'_> {
+    fn drop(&mut self) {
+        // 租约丢失或任务被取消时，异步收尾可能没有执行。保留未完成标记，防止进程迟写。
+        if !self.finished && self.profile.finish_walk(false).is_err() {
+            eprintln!("MOBILE_LOGIN cookie_clear_failed");
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,11 +88,20 @@ impl Profile {
         self.launch(false).await
     }
 
-    // 仅在独占的 Chromium 进程退出后调用。本人关窗后无法再用 CDP 清理。
+    pub(crate) fn has_mobile_profile(&self) -> bool {
+        if lightpanda_path().is_some() {
+            self.root.join(lightpanda::JAR).is_file()
+        } else {
+            self.root.join("Default").is_dir()
+        }
+    }
+
+    // 两种引擎的配置都按设备清理，切换引擎不能恢复已退出设备的登录。
     pub fn finish_walk(&self, academic_login_complete: bool) -> Result<()> {
         if academic_login_complete {
             return Ok(());
         }
+        lightpanda::clear(&self.root)?;
         let default = self.root.join("Default");
         for dir in [default.join("Network"), default] {
             for file in ["Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm"] {
@@ -109,6 +148,14 @@ impl Profile {
         Ok(())
     }
 
+    pub(crate) fn login_attempt(&self) -> Result<LoginAttempt<'_>> {
+        self.begin_login()?;
+        Ok(LoginAttempt {
+            profile: self,
+            finished: false,
+        })
+    }
+
     pub(crate) fn begin_login(&self) -> Result<()> {
         self.finish_logout()?;
         if self.login_pending()? {
@@ -138,6 +185,16 @@ impl Profile {
 
     async fn start(&self, visible: bool, mode: Mode) -> Result<Session> {
         std::fs::create_dir_all(&self.root).map_err(|_| "profile_unavailable")?;
+        if matches!(mode, Mode::Mobile)
+            && !visible
+            && self.testing_chrome.is_none()
+            && let Some(path) = lightpanda_path()
+        {
+            let (browser, child) = lightpanda::start(&path, &self.root).await?;
+            return self
+                .attach(browser, Some(child), visible, mode, false)
+                .await;
+        }
         let mut config = BrowserConfig::builder()
             .user_data_dir(std::path::absolute(&self.root).map_err(|_| "profile_unavailable")?)
             .disable_default_args()
@@ -205,13 +262,24 @@ impl Profile {
                 .window_size(1680, 1120)
         }
         .viewport(None);
-        let (browser, mut events) =
-            Browser::launch(config.build().map_err(|_| "browser_not_found")?)
-                .await
-                .map_err(|_| "browser_launch_failed")?;
+        let connection = Browser::launch(config.build().map_err(|_| "browser_not_found")?)
+            .await
+            .map_err(|_| "browser_launch_failed")?;
+        self.attach(connection, None, visible, mode, daily).await
+    }
+
+    async fn attach(
+        &self,
+        (browser, mut events): (Browser, chromiumoxide::Handler),
+        child: Option<tokio::process::Child>,
+        visible: bool,
+        mode: Mode,
+        daily: bool,
+    ) -> Result<Session> {
         let pump = tokio::spawn(async move { while let Some(Ok(_)) = events.next().await {} });
         let session = Session {
             browser,
+            child,
             pump,
             profile: self.clone(),
             visible,
@@ -235,12 +303,21 @@ impl Profile {
             ))
             .await
             .map_err(|_| "permission_failed")?;
+        // Lightpanda 在创建首个标签时才加载 Cookie，官网入口将复用此空白页。
+        if session.child.is_some() {
+            session
+                .browser
+                .new_page("about:blank")
+                .await
+                .map_err(|_| "browser_launch_failed")?;
+        }
         Ok(session)
     }
 }
 
 pub struct Session {
     browser: Browser,
+    child: Option<tokio::process::Child>,
     pump: JoinHandle<()>,
     profile: Profile,
     visible: bool,
@@ -260,6 +337,9 @@ impl Session {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        if let Some(child) = self.child.as_mut() {
+            return lightpanda::stop(child, &self.profile.root).await;
+        }
         if self.browser.try_wait().ok().flatten().is_some() {
             return Ok(());
         }
@@ -279,6 +359,14 @@ impl Session {
         self.stop().await
     }
 
+    pub(crate) async fn close_login(mut self, keep: bool) -> Result<()> {
+        // Lightpanda 正常关闭会导出 Cookie。放弃本次登录时直接结束其独占进程，不写回。
+        if !keep && let Some(child) = self.child.as_mut() {
+            return child.kill().await.map_err(|_| "browser_shutdown_failed");
+        }
+        self.stop().await
+    }
+
     // 只在校方明确提示密码错误时执行，不重发凭据，不用于重置多因子验证。
     pub async fn reset_after_wrong_password(&mut self) -> Result<()> {
         if self.profile.testing_chrome.is_some() {
@@ -289,6 +377,9 @@ impl Session {
             .await
             .map_err(|_| "cookie_clear_failed")?;
         self.stop().await?;
+        if self.child.is_some() {
+            lightpanda::clear(&self.profile.root)?;
+        }
         *self = self.profile.start(self.visible, self.mode).await?;
         if !self
             .browser
@@ -448,16 +539,48 @@ mod tests {
             let network = profile.root.join("Default/Network");
             std::fs::create_dir_all(&network).unwrap();
             std::fs::write(network.join("Cookies"), b"fixture").unwrap();
+            std::fs::write(profile.root.join(lightpanda::JAR), b"fixture").unwrap();
             profile.finish_login(true).unwrap();
         }
         a.logout().unwrap();
+        assert!(!a.root.join(lightpanda::JAR).exists());
+        assert!(other.root.join(lightpanda::JAR).exists());
         assert!(!a.root.join("Default/Network/Cookies").exists());
         assert!(other.root.join("Default/Network/Cookies").exists());
         other.begin_login().unwrap();
         other.logout().unwrap();
         other.finish_login(true).unwrap();
+        assert!(!other.root.join(lightpanda::JAR).exists());
         assert!(!other.root.join("Default/Network/Cookies").exists());
         other.logout().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_attempt_clears_only_its_own_cookies_before_reopen() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let a = Profile::fresh(&root);
+        let other = Profile::fresh(&root);
+        for profile in [&a, &other] {
+            std::fs::create_dir_all(profile.root.join("Default")).unwrap();
+            for file in [lightpanda::JAR, "lightpanda.json", "Default/Cookies"] {
+                std::fs::write(profile.root.join(file), b"fixture").unwrap();
+            }
+        }
+        drop(a.login_attempt().unwrap());
+        for file in [lightpanda::JAR, "lightpanda.json", "Default/Cookies"] {
+            assert!(!a.root.join(file).exists());
+            assert!(other.root.join(file).exists());
+        }
+        assert!(a.login_pending().unwrap());
+        // 异常退出的进程可能在稍后写回，重开前仍要复查。
+        std::fs::write(a.root.join(lightpanda::JAR), b"late").unwrap();
+        let next = a.login_attempt().unwrap();
+        assert!(!a.root.join(lightpanda::JAR).exists());
+        std::fs::write(a.root.join(lightpanda::JAR), b"confirmed").unwrap();
+        next.finish(true).unwrap();
+        assert!(a.root.join(lightpanda::JAR).exists());
+        assert!(!a.login_pending().unwrap());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -474,6 +597,8 @@ mod tests {
             for name in ["Cookies", "Cookies-wal", "Cookies-shm", "Cookies-journal"] {
                 std::fs::write(network.join(name), b"fixture").unwrap();
             }
+            std::fs::write(profile.root.join("lightpanda.json"), b"fixture").unwrap();
+            std::fs::write(profile.root.join(lightpanda::JAR), b"fixture").unwrap();
             profile.finish_login(true).unwrap();
         }
         a.begin_login().unwrap();
@@ -481,6 +606,9 @@ mod tests {
         let reopened = Profile::for_identity(&root, id);
         assert!(reopened.login_pending().unwrap());
         reopened.begin_login().unwrap();
+        assert!(!reopened.root.join("lightpanda.json").exists());
+        assert!(!reopened.root.join(lightpanda::JAR).exists());
+        assert!(b.root.join("lightpanda.json").exists());
         assert_eq!(
             std::fs::read_dir(a.root.join("Default/Network"))
                 .unwrap()

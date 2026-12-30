@@ -130,6 +130,10 @@ async fn teams_lifecycle() {
         1
     );
     assert_eq!(call(&db, &chat, None, who, 200).await["posts"], json!([]));
+    assert_eq!(
+        call(&db, "teams?view=mine", None, who, 200).await["items"][0]["lastChatSeq"],
+        0
+    );
     let members = call(&db, &format!("{path}&view=members"), None, who, 200).await;
     assert_eq!(members["team"]["members"][0]["nickname"], "校园同学");
     let board = call(&db, &path, None, who, 200).await;
@@ -151,6 +155,10 @@ async fn teams_lifecycle() {
     let first = call(&db, &chat, None, who, 200).await;
     assert_eq!(first["posts"][0]["isInitiator"], true);
     let seq = &first["posts"][0]["seq"];
+    assert_eq!(
+        call(&db, "teams?view=mine", None, who, 200).await["items"][0]["lastChatSeq"],
+        *seq
+    );
     let before = &first["team"]["historyVersion"];
     assert!(before.is_string());
     let alerts = call(&db, "teams?view=alerts", None, who, 200).await;
@@ -175,6 +183,10 @@ async fn teams_lifecycle() {
     let removed = call(&db, &chat, None, who, 200).await;
     assert_ne!(removed["team"]["historyVersion"], *before);
     assert_eq!(removed["team"]["unread"], 0);
+    assert_eq!(
+        call(&db, "teams?view=mine", None, who, 200).await["items"][0]["lastChatSeq"],
+        0
+    );
     assert_eq!(removed["posts"][0]["recalled"], true);
     assert!(!removed.to_string().contains("新的消息"));
     assert!(

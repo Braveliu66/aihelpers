@@ -61,6 +61,19 @@ mod collector_tests {
             .bind(id).fetch_one(&db).await.unwrap());
         for enabled in [true,false] {
             assert!(change(&db,"test","sources/enable",&json!({"channel":"startup","enabled":enabled,"reason":"fixture"})).await.is_ok());
+            if enabled {
+                for paused in [true, false] {
+                    let req = json!({"channel":"startup","paused":paused,"reason":"fixture"});
+                    assert!(change(&db, "test", "sources/pause", &req).await.is_ok());
+                }
+                assert!(sqlx::query_scalar::<_, bool>(
+                    "SELECT next_check=campus.feed_slot(next_check) AND NOT paused
+                     FROM campus.feed_source WHERE channel='startup'",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap());
+            }
         }
         assert!(change(&db,"test","sources/enable",&json!({"channel":"unknown","enabled":true,"reason":"fixture"})).await.is_err());
         assert!(
@@ -286,14 +299,17 @@ pub async fn change(db: &PgPool, actor: &str, path: &str, v: &Value) -> Result<V
             youpu_school::campus::Channel::parse(ch).map_err(|_| INVALID)?;
             target = format!("{ch} enabled={enabled}");
             sqlx::query("UPDATE campus.feed_source SET enabled=$2,paused=false,
-              next_check=((now() AT TIME ZONE 'Asia/Shanghai')::date+time '08:00') AT TIME ZONE 'Asia/Shanghai'
+              next_check=greatest(campus.feed_slot(now()),
+                campus.feed_slot(date_trunc('hour',attempt,'Asia/Shanghai')+interval '1 hour'))
               WHERE channel=$1 AND enabled<>$2").bind(ch).bind(enabled).execute(&mut *tx).await?
         }
         "sources/pause" => {
             let paused = v["paused"].as_bool().ok_or(INVALID)?;
             let ch = field(v, "channel")?;
             target = format!("{ch} paused={paused}");
-            sqlx::query("UPDATE campus.feed_source s SET paused=$2 FROM campus.feed_access a WHERE s.channel=$1 AND a.channel=s.channel AND a.permitted AND s.paused<>$2").bind(ch).bind(paused).execute(&mut *tx).await?
+            sqlx::query("UPDATE campus.feed_source s SET paused=$2,
+              next_check=greatest(s.next_check,campus.feed_slot(now()))
+              FROM campus.feed_access a WHERE s.channel=$1 AND a.channel=s.channel AND a.permitted AND s.paused<>$2").bind(ch).bind(paused).execute(&mut *tx).await?
         }
         "thresholds/update" => {
             let k = field(v, "key")?;

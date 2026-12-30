@@ -13,15 +13,17 @@ case "$1" in
   admin) shift; exec youpu-admin "$@" ;;
   schedule)
     # Explicit opt-in. Recheck source permissions and due dates in Rust.
+    next_daily=0
     while :; do
       hour=$(TZ=Asia/Shanghai date +%H%M)
-      if [ "$hour" -ge 800 ]; then
-        for channel in disclosure startup internship job fair lecture abroad notice; do
-          campus "$channel" || echo "campus $channel failed" >&2
-        done
+      if [ "$hour" -ge 800 ] && [ "$hour" -le 2000 ]; then
+        campus --all || echo "campus failed" >&2
       fi
-      if [ "$hour" -ge 830 ]; then ai_daily || echo "daily failed" >&2; fi
-      sleep 900
+      if [ "$hour" -ge 830 ] && [ "$(date +%s)" -ge "$next_daily" ]; then
+        ai_daily || echo "daily failed" >&2
+        next_daily=$(($(date +%s) + 900))
+      fi
+      sleep $((60 - $(date +%s) % 60))
     done ;;
   *) exec "$@" ;;
 esac

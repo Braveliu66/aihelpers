@@ -281,7 +281,7 @@ pub async fn resume(browser: &Browser) -> Result<Page> {
 
 // 教务网这条路径必须忽略 HTTPS 警告，否则无头 Chromium 可能只显示空白错误页。
 // 和日常 API 的 HttpAllowlist 同步。仅允许这五个精确主机，不改变认证表单和回跳校验。
-const ACADEMIC_HOSTS: [&str; 5] = [
+pub(crate) const ACADEMIC_HOSTS: [&str; 5] = [
     "www.hitwh.edu.cn",
     "webvpn.hitwh.edu.cn",
     IDS,
@@ -296,17 +296,19 @@ fn academic_certificate_page(document: &str, failed: Option<&str>) -> bool {
         })
 }
 
-// 仅对启用了教务路径策略的日常 API 容器生效。先绑定错误页的原生链接，再核对浏览器主帧。
-// 即使随后发生跳转，旧元素也不能点击新页面。禁止日志记录完整失败地址或回跳票据。
-async fn continue_academic_certificate(page: &Page) -> Result<()> {
-    use chromiumoxide::cdp::browser_protocol::page::GetFrameTreeParams;
+pub(crate) fn academic_policy_enabled() -> bool {
     const POLICY: &str = "/etc/chromium/policies/managed/youpu-academic.json";
-    if !cfg!(target_os = "linux")
-        || std::fs::read(POLICY)
+    cfg!(target_os = "linux")
+        && std::fs::read(POLICY)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_none_or(|policy| policy != serde_json::json!({"HttpAllowlist": ACADEMIC_HOSTS}))
-    {
+            .is_some_and(|policy| policy == serde_json::json!({"HttpAllowlist": ACADEMIC_HOSTS}))
+}
+
+// 先绑定错误页的原生链接，再核对浏览器主帧。即使随后发生跳转，旧元素也不能点击新页面。
+async fn continue_academic_certificate(page: &Page) -> Result<()> {
+    use chromiumoxide::cdp::browser_protocol::page::GetFrameTreeParams;
+    if !academic_policy_enabled() {
         return Err("school_tls_error");
     }
     // 官网 goto 可能在 Chromium 绘制证书警告页之前就返回了证书错误。
@@ -578,13 +580,65 @@ pub enum Callback {
     NeedsUpgrade,
 }
 
+// 回跳诊断只返回固定类别。导航是否就绪由 classify 和 app_point 单独核对。
+pub(crate) fn navigation_target(raw: &str) -> &'static str {
+    let Ok(url) = Url::parse(raw) else {
+        return "OTHER";
+    };
+    match (url.scheme(), url.path()) {
+        ("http", _) if exact_host(&url, IDS) => "HTTP_IDS",
+        ("https", _) if exact_host(&url, IDS) => "HTTPS_IDS",
+        _ if !exact_host(&url, PORTAL) => "OTHER",
+        ("http", "/common/casLogin") => "HTTP_CALLBACK",
+        ("https", "/common/casLogin") => "HTTPS_CALLBACK",
+        ("http", "/mhsy/index" | "/mhsy/yyzx") => "HTTP_PORTAL_NAV",
+        ("https", "/mhsy/index" | "/mhsy/yyzx") => "HTTPS_PORTAL_NAV",
+        ("http", path) if path.starts_with("/mhsy/") => "HTTP_PORTAL_SECTION",
+        ("https", path) if path.starts_with("/mhsy/") => "HTTPS_PORTAL_SECTION",
+        ("http", _) => "HTTP_PORTAL_OTHER",
+        ("https", _) => "HTTPS_PORTAL_OTHER",
+        _ => "OTHER",
+    }
+}
+
+// 仅记录门户路由名。丢弃查询、片段和分号参数，遇到疑似标识或票据时隐藏剩余路径。
+pub(crate) fn portal_log_path(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !exact_host(&url, PORTAL) {
+        return None;
+    }
+    let mut path = String::from("/mhsy");
+    for part in url.path().strip_prefix("/mhsy/")?.split('/') {
+        let name = part.split(';').next()?;
+        let lower = name.to_ascii_lowercase();
+        if path.len() + name.len() > 128
+            || name.len() > 32
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            || name.bytes().filter(u8::is_ascii_digit).count() > 2
+            || lower.starts_with("st-")
+            || ["ticket", "token", "session", "password", "secret"]
+                .iter()
+                .any(|key| lower.contains(key))
+            || matches!(
+                lower.as_str(),
+                "id" | "uid" | "code" | "user" | "student" | "account"
+            )
+        {
+            path.push_str("/[redacted]");
+            break;
+        }
+        path.push('/');
+        path.push_str(name);
+    }
+    Some(path)
+}
+
 pub fn classify(raw: &str, mfa: bool, trust: bool, nav: bool) -> &'static str {
     let Ok(url) = Url::parse(raw) else {
         return "CHECK_ORIGIN";
     };
-    if url.scheme() != "https" {
-        return "CHECK_TRANSPORT";
-    }
     if trusted(&url, IDS) {
         return if trust {
             "WAITING_DEVICE_TRUST"
@@ -594,7 +648,8 @@ pub fn classify(raw: &str, mfa: bool, trust: bool, nav: bool) -> &'static str {
             "WAITING_LOGIN"
         };
     }
-    if trusted(&url, PORTAL) {
+    // 校方可能回跳到 HTTP 门户。只对精确门户站点接受两种协议，统一认证仍要求 HTTPS。
+    if matches!(url.scheme(), "http" | "https") && exact_host(&url, PORTAL) {
         if url.path() == "/mhsy/yyzx" && nav {
             return "APPS_READY";
         }
@@ -608,11 +663,16 @@ pub fn classify(raw: &str, mfa: bool, trust: bool, nav: bool) -> &'static str {
             "NAVIGATING"
         };
     }
-    "CHECK_ORIGIN"
+    if url.scheme() == "https" {
+        "CHECK_ORIGIN"
+    } else {
+        "CHECK_TRANSPORT"
+    }
 }
 
 const APP_POINT: &str = r#"(() => {
-    if (location.origin!=='https://i.hitwh.edu.cn' || !location.pathname.startsWith('/mhsy/')) return null;
+    if (!['http://i.hitwh.edu.cn','https://i.hitwh.edu.cn'].includes(location.origin) ||
+        location.username || location.password || !location.pathname.startsWith('/mhsy/')) return null;
     const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility==='visible';
     const label=e=>e.innerText?.replace(/\s/g,'');
     const links=[...document.querySelectorAll('a')].filter(e=>visible(e) && label(e)==='应用');
@@ -641,6 +701,13 @@ async fn app_point(page: &Page) -> Option<(f64, f64, bool)> {
 
 // 仅在浏览器内匹配可见结构，不提取账号、验证码或带票据的查询串。
 pub async fn observe(page: &Page) -> Result<&'static str> {
+    observe_navigation(page, None).await
+}
+
+pub(crate) async fn observe_navigation(
+    page: &Page,
+    last_path: Option<&mut String>,
+) -> Result<&'static str> {
     let (url, mfa, trust, nav) = page
         .evaluate(OBSERVE)
         .await
@@ -659,7 +726,21 @@ pub async fn observe(page: &Page) -> Result<&'static str> {
         "DNS_ERROR" => Err("school_dns_error"),
         "BROWSER_ERROR" => Err("school_browser_error"),
         _ => {
+            // 页面脚本可通过 history 更改路径而不再请求主文档。只在可见路径变化时输出。
+            if let Some(last) = last_path
+                && let Some(path) = portal_log_path(&url)
+                && *last != path
+            {
+                println!("AUTH_PORTAL_PATH {path}");
+                *last = path;
+            }
             let state = classify(&url, mfa, trust, nav);
+            if state == "CHECK_TRANSPORT" {
+                let target = navigation_target(&url);
+                if target != "OTHER" {
+                    return Ok(target);
+                }
+            }
             if matches!(state, "NAVIGATING" | "PORTAL_ARRIVED")
                 && matches!(app_point(page).await, Some((_, _, true)))
             {
@@ -681,6 +762,7 @@ const OBSERVE: &str = r#"(() => {
             if (/ERR_NAME_NOT_RESOLVED/.test(code)) return ['DNS_ERROR',false,false,false];
             return [/\b404\b/.test(code) ? 'HTTP_404' : 'BROWSER_ERROR', false, false, false];
         }
+        if (location.username || location.password) return ['INVALID_ORIGIN',false,false,false];
         const labels = new Set([...document.querySelectorAll('a,button,span,li,p,[role=tab],[role=button]')]
             .filter(e=>e.getClientRects().length && getComputedStyle(e).visibility==='visible')
             .map(e=>e.innerText?.replace(/\s/g,'')));
@@ -1025,6 +1107,7 @@ pub(crate) async fn vpn_page(
     // 只观察这次点击打开的新标签，重定向由浏览器处理。
     let mut activated = None;
     let mut previous = None;
+    let mut last_path = String::new();
     progress("vpn");
     timeout(Duration::from_secs(12), async {
         loop {
@@ -1036,7 +1119,7 @@ pub(crate) async fn vpn_page(
                     page.bring_to_front().await.map_err(|_| "browser_closed")?;
                     activated = Some(page.target_id().clone());
                 }
-                let state = match observe(&page).await {
+                let state = match observe_navigation(&page, Some(&mut last_path)).await {
                     Err("navigation_pending") => continue,
                     result => result?,
                 };
@@ -1230,6 +1313,38 @@ mod navigation_tests {
     }
 
     #[test]
+    fn portal_log_only_exposes_route_names() {
+        for scheme in ["http", "https"] {
+            let root = format!("{scheme}://i.hitwh.edu.cn/mhsy/");
+            for (suffix, shown) in [
+                (
+                    "mobile/index2.html?ticket=secret#private",
+                    "mobile/index2.html",
+                ),
+                ("index;jsessionid=secret", "index"),
+                ("profile/123456789", "profile/[redacted]"),
+                ("token/secret", "[redacted]"),
+                ("index%0Aprivate", "[redacted]"),
+                ("ST-123456-private", "[redacted]"),
+            ] {
+                assert_eq!(
+                    portal_log_path(&format!("{root}{suffix}")),
+                    Some(format!("/mhsy/{shown}"))
+                );
+            }
+        }
+        for other in [
+            "https://i.hitwh.edu.cn/common/casLogin?ticket=secret",
+            "https://i.hitwh.edu.cn.invalid/mhsy/index",
+            "https://other@i.hitwh.edu.cn/mhsy/index",
+            "http://i.hitwh.edu.cn:8080/mhsy/index",
+            "https://ids.hit.edu.cn/mhsy/index",
+        ] {
+            assert_eq!(portal_log_path(other), None);
+        }
+    }
+
+    #[test]
     fn only_academic_hosts_can_continue_native_certificate_warning() {
         let error = "chrome-error://chromewebdata/";
         let target = "https://jwts.hitwh.edu.cn/loginCAS";
@@ -1406,9 +1521,7 @@ mod navigation_tests {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let session = crate::browser::Profile::fresh(&root).open().await.unwrap();
         let tab = session.browser().new_page("about:blank").await.unwrap();
-        let point = APP_POINT
-            .replace("location.origin", "'https://i.hitwh.edu.cn'")
-            .replace("location.pathname", "'/mhsy/fixture'");
+        let point = APP_POINT.replace("location.pathname", "'/mhsy/fixture'");
         let nav = "<div>首页</div><div>服务</div><div>应用</div><div>我的</div>";
         let tile = r#"<div onclick="window.taps++"><div>新教务平台</div></div>"#;
         for (html, expected) in [
@@ -1420,12 +1533,19 @@ mod navigation_tests {
         ] {
             tab.set_content(html).await.unwrap();
             tab.evaluate("window.taps=0").await.unwrap();
-            let hit = tab
-                .evaluate(point.as_str())
+            let http = tab
+                .evaluate(point.replace("location.origin", "'http://i.hitwh.edu.cn'"))
                 .await
                 .unwrap()
                 .into_value::<(f64, f64, bool)>()
                 .ok();
+            let hit = tab
+                .evaluate(point.replace("location.origin", "'https://i.hitwh.edu.cn'"))
+                .await
+                .unwrap()
+                .into_value::<(f64, f64, bool)>()
+                .ok();
+            assert_eq!(http, hit);
             assert_eq!(hit.is_some(), expected);
             assert!(
                 tab.evaluate(APP_POINT)

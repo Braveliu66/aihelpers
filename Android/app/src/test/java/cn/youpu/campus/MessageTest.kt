@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageTest {
+    @Test fun notificationPromptIsOnlyForTheFirstUseOfANewInstall() {
+        assertTrue(shouldOfferNotifications(false, false, 12L, 12L))
+        assertFalse(shouldOfferNotifications(true, false, 12L, 12L))
+        assertFalse(shouldOfferNotifications(false, true, 12L, 12L))
+        assertFalse(shouldOfferNotifications(false, false, 12L, 24L))
+    }
+
+    @Test fun deletedConversationStaysHiddenUntilANewerChatArrives() {
+        assertTrue(conversationVisible(0, -1))
+        assertFalse(conversationVisible(0, 0))
+        assertFalse(conversationVisible(27, 27))
+        assertFalse(conversationVisible(26, 27)) // 撤回后最新序号变小
+        assertTrue(conversationVisible(28, 27))
+        assertTrue(conversationVisible(1_820_000_000_001, 1_820_000_000_000))
+        val target = "同频交友:thread"
+        assertNotEquals(conversationRemovalKey("alice",target),conversationRemovalKey("bob",target))
+        assertNotEquals(conversationRemovalKey("alice",target),conversationRemovalKey("alice","闲置集市:thread"))
+        assertFalse(conversationRemovalKey("alice",target).contains("thread"))
+    }
+
     @Test fun midnightAndDaytime() {
         assertTrue(quietWindow(1, 1320, 420))
         assertFalse(quietWindow(420, 1320, 420))

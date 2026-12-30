@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
     internal val widgetLink = mutableStateOf<Pair<String,String>?>(null)
     internal val dailyLink = mutableStateOf(false)
     internal val friendLink = mutableStateOf(false)
+    internal val newYear = NewYearState()
     internal val messageLink = mutableStateOf<Pair<String,String>?>(null)
     private fun messageTarget(intent: Intent): Pair<String,String>? {
         if (intent.action != OPEN_MESSAGE) return null
@@ -38,6 +39,7 @@ class MainActivity : ComponentActivity() {
         messageLink.value = messageTarget(intent)
         dailyLink.value = intent.action == OPEN_DAILY
         friendLink.value = intent.action == OPEN_FRIENDS
+        newYear.openFrom(intent)
         marketLink.value = intent.getStringExtra("marketOwner")?.takeIf { intent.action == OPEN_MARKET }
     }
     override fun onStart() {
@@ -54,6 +56,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) messageLink.value = messageTarget(intent)
         dailyLink.value = savedInstanceState == null && intent.action == OPEN_DAILY
         friendLink.value = savedInstanceState == null && intent.action == OPEN_FRIENDS
+        if (savedInstanceState == null) newYear.openFrom(intent)
         if (savedInstanceState == null && intent.action == OPEN_MARKET)
             marketLink.value = intent.getStringExtra("marketOwner")
         enableEdgeToEdge()
@@ -73,7 +76,11 @@ class MainActivity : ComponentActivity() {
                 val colors = MaterialTheme.colorScheme
                 Surface(color = colors.background) {
                     val message = pairing.value
-                    if (message == null) CampusScreen(model)
+                    if (message == null) Box(Modifier.fillMaxSize()) {
+                        CampusScreen(model)
+                        if (BuildConfig.STUDENT_API) FirstNotificationPrompt(application)
+                        NewYearGreeting(newYear)
+                    }
                     else if (message.isNotEmpty()) Box(Modifier.fillMaxSize().safeDrawingPadding().padding(32.dp), contentAlignment = Alignment.Center) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(applicationInfo.loadLabel(packageManager).toString(),

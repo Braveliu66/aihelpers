@@ -67,6 +67,9 @@ export struct Verification {
 }
 
 function loginError(message: string, school: boolean): string {
+  if (school && ['login_page_timeout', 'login_controls_timeout', 'login_unconfirmed'].includes(message)) {
+    return '教务登录超时。请在自己的电脑上重新登录学校教务处网站。如出现滑块验证码，请完成验证。登录成功后回到 App 重试。'
+  }
   switch (message) {
     case 'HTTP 400': return '请核对输入的账号、密码或验证码。'
     case 'HTTP 401': return school ? '本次教务验证已失效，请重新登录。' : '用户名或密码错误。'
@@ -79,10 +82,8 @@ function loginError(message: string, school: boolean): string {
     case 'identity_inactive': return '当前教务身份已停用，无法同步个人资料。'
     case 'identity_mismatch': return '校方资料中的学号与登录学号不一致，请核对账号。'
     case 'login_form_unavailable':
-    case 'login_controls_timeout':
     case 'browser_closed': return '校方登录页异常，请重新登录。'
     case 'school_tls_error': return '校方网站安全连接异常，已停止登录。'
-    case 'login_page_timeout':
     case 'school_network_timeout':
     case 'school_proxy_error':
     case 'school_dns_error': return '服务器暂时无法连接校方网站，请稍后重试。'

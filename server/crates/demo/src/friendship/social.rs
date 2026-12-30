@@ -136,6 +136,9 @@ async fn list(State(s): State<Market>, h: HeaderMap) -> Reply {
           'weeklyQuestion',coalesce(r.config->>'weeklyQuestion',''),
           'weeklyAnswer',coalesce(reg.card->>'weeklyAnswer',''),
           'recallVersion',(SELECT count(*) FROM friendship.delivery d WHERE d.thread=t.id AND d.recalled_at IS NOT NULL),
+          'lastChatAt',coalesce((SELECT floor(extract(epoch FROM max(d.sent_at))*1000)::bigint
+              FROM friendship.delivery d WHERE d.thread=t.id AND d.recalled_at IS NULL
+              AND d.status IN ('waiting','purge','done')),0),
           'unread',(SELECT count(*) FROM friendship.delivery d WHERE d.thread=t.id AND d.recipient=$1
               AND NOT d.seen AND d.status IN ('waiting','purge','done')),
           'friendship',coalesce(k.state->>'friendship','none'),

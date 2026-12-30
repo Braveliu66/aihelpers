@@ -1,7 +1,7 @@
 ---
 title: 同频交友 · 从自愿报名到双方建立联系
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets server/crates/demo/src/friendship/moderation.rs server/crates/admin/src/friendship.rs server/crates/demo/src/moderation/reports.rs server/migrations/048_chat_recall.sql server/crates/demo/src/recalls.rs server/crates/demo/src/friendship/chat.rs server/crates/demo/src/friendship/events.rs Android/app/src/main/java/cn/youpu/campus/ChatBubbles.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendChat.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipViewModel.kt web/src/Friends.tsx web/src/FriendConversation.tsx web/src/FriendShared.tsx web/src/friends.css web/serve.mjs web/friend_smoke.py
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets server/crates/demo/src/friendship/moderation.rs server/crates/admin/src/friendship.rs server/crates/demo/src/moderation/reports.rs server/migrations/048_chat_recall.sql server/crates/demo/src/recalls.rs server/crates/demo/src/friendship/chat.rs server/crates/demo/src/friendship/events.rs Android/app/src/main/java/cn/youpu/campus/ChatBubbles.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendChat.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipViewModel.kt web/src/Friends.tsx web/src/FriendConversation.tsx web/src/FriendShared.tsx web/src/friends.css web/serve.mjs web/friend_smoke.py Android/app/src/main/java/cn/youpu/campus/friendship/FriendResult.kt server/migrations/054_latest_chat.sql server/crates/demo/src/main.rs
 %% @test server/crates/demo/src/friendship/social_tests.rs | mutual_delivery_expiry_permissions_and_events | 交友撤回需有效关系和发送人，双向事件与补查
 %% @test harmony/test/friends.test.mjs | school sign-in or binding replaces separate verification, gender is required for matching | 教务登录或有效绑定，匹配还需性别资料
 %% @test harmony/test/friendSocial.test.mjs | explicit task import checks confirmation, end, revision, epoch and unique origin including trashed tasks | 确认邀约后方可导入，过期或重复不得新增
@@ -18,6 +18,7 @@ title: 同频交友 · 从自愿报名到双方建立联系
 %% @platform 学生 Web | 仅打开当前会话时读取可领取内容，按消息编号分页，不发送收妥回执
 %% @platform Android | 按轮次推荐与互选，画像草稿需要授权
 %% @platform 鸿蒙 | 主动确认才导入本机待办，后续改约需手动调整
+%% @test Android/app/src/test/java/cn/youpu/campus/FriendshipTest.kt | onlyNewConfirmedMutualRoundsDeserveCongratulations | 仅本人新增的有效互选提示一次
 flowchart TD
     Join["一次读取轮次、本人报名和结果状态"] --> Auth{"教务身份有效且本人资料含有效性别？"}
     Auth -->|否| Stop["提示登录、绑定或同步个人资料"]
@@ -39,6 +40,7 @@ flowchart TD
     Round -->|有候选| Pick["看卡后停止临期提醒，七十二小时内双方独立决定"]
     Pick -->|互选成立| Chat["建立关系与会话"]
     Pick -->|未互选或到期| None
+    Chat -->|Android 新增互选| Congrats["双方看到匹配成功祝贺，结果卡可进入聊天"]
     Chat -->|打开网页会话| Pending["按当前会话和游标领取可见消息，再次核对关系"]
     Pending -->|关系失效或切号| Clear["停止读取并清除网页会话内容"]
     Chat -->|本人两分钟内撤回文字| Recall["核对关系，撤销中转与未读，已提交的证据独立保留"]

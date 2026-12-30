@@ -51,6 +51,7 @@ services:
     mem_limit: 3g
     environment:
       CAMPUS_DB: "${CAMPUS_DB:-youpu_campus}"
+      YOUPU_LIGHTPANDA: "${YOUPU_LIGHTPANDA-/usr/local/bin/lightpanda}"
       YOUPU_METRICS_HOST: api
       YOUPU_HTTPS_DIR: /run/origin
       YOUPU_STUDENT_TEAMS: "${YOUPU_STUDENT_TEAMS:-0}"

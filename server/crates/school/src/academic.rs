@@ -54,7 +54,13 @@ pub async fn checked(page: &Page, script: String) -> Result<Value> {
     let event=event.ok_or("closed")?;
     if event.r#type!=DialogType::Alert || !unavailable(&event.message)
     || !["http://jwts.hitwh.edu.cn/","https://jwts.hitwh.edu.cn/"].iter().any(|p|event.url.starts_with(p)){return Err("manual_dialog")}
-    page.execute(HandleJavaScriptDialogParams::new(true)).await.map_err(|_|"dialog_failed")?;
+    // Lightpanda 会在通知 CDP 后自动关闭 alert。仅在上面核实来源、类型和文案后接受这一回执。
+    match page.execute(HandleJavaScriptDialogParams::new(true)).await {
+        Ok(_) => (),
+        Err(chromiumoxide::error::CdpError::Chrome(e))
+            if e.code == -32000 && e.message == "No dialog is showing" => (),
+        Err(_) => return Err("dialog_failed"),
+    }
     println!("TERM_NOT_OPEN");
     Err("term_not_open")
     }

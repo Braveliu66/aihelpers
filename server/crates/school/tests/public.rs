@@ -57,10 +57,26 @@ fn only_recognize_mfa_and_portal_on_their_own_origins() {
         classify("https://i.hitwh.edu.cn/mhsy/yyzx", false, false, true),
         "APPS_READY"
     );
+    let http = "http://i.hitwh.edu.cn/mhsy/index";
+    assert_eq!(classify(http, false, false, false), "PORTAL_ARRIVED");
+    assert_eq!(classify(http, false, false, true), "PORTAL_READY");
     assert_eq!(
-        classify("http://i.hitwh.edu.cn/mhsy/index", false, false, true),
-        "CHECK_TRANSPORT"
+        classify("http://i.hitwh.edu.cn/mhsy/yyzx", false, false, true),
+        "APPS_READY"
     );
+    assert_eq!(
+        classify("http://i.hitwh.edu.cn/common/casLogin", false, false, true),
+        "NAVIGATING"
+    );
+    for bad in [
+        "http://ids.hit.edu.cn/login",
+        "http://i.hitwh.edu.cn.invalid/mhsy/index",
+        "http://i.hitwh.edu.cn:8080/mhsy/index",
+        "http://other@i.hitwh.edu.cn/mhsy/index",
+        "ftp://i.hitwh.edu.cn/mhsy/index",
+    ] {
+        assert_eq!(classify(bad, true, true, true), "CHECK_TRANSPORT");
+    }
     assert_eq!(
         classify("https://ids.hit.edu.cn.invalid/", true, true, false),
         "CHECK_ORIGIN"

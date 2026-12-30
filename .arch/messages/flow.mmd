@@ -1,7 +1,7 @@
 ---
 title: 消息中心 · 到达、阅读和提醒分开处理
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/MessageScreen.kt Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/aihelper.yaml Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets harmony/entry/src/main/ets/ForegroundSync.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/BackgroundInbox.ets harmony/entry/src/main/ets/MessageWorker.ets harmony/entry/src/main/ets/InboxSettings.ets harmony/entry/src/main/ets/LocalReminder.ets harmony/entry/src/main/ets/EntryAbility.ets harmony/entry/src/main/module.json5 harmony/entry/src/main/ets/pages/Index.ets server/crates/demo/src/activities.sql Android/app/src/main/java/cn/youpu/campus/NotificationDelivery.kt Android/app/src/main/java/cn/youpu/campus/MessageStore.kt Android/app/src/main/java/cn/youpu/campus/NotificationHealth.kt Android/app/src/main/java/cn/youpu/campus/ServiceNotice.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt web/src/MessageHub.tsx Android/app/src/main/java/cn/youpu/campus/MessageSettings.kt Android/app/src/main/java/cn/youpu/campus/ConversationDirectory.kt Android/app/src/main/java/cn/youpu/campus/ReminderSync.kt web/src/LiveSettings.tsx
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/MessageSync.kt Android/app/src/main/java/cn/youpu/campus/MessageScreen.kt Android/app/src/main/java/cn/youpu/campus/CollectorChallenge.kt contracts/openapi/aihelper.yaml Android/app/src/main/java/cn/youpu/campus/LiveUpdates.kt Android/app/src/main/java/cn/youpu/campus/ReminderAlarm.kt server/crates/demo/src/notices.rs web/src/Inbox.tsx harmony/entry/src/main/ets/Inbox.ets harmony/entry/src/main/ets/InboxService.ets harmony/entry/src/main/ets/InboxRules.ets harmony/entry/src/main/ets/InboxModel.ets harmony/entry/src/main/ets/ForegroundSync.ets harmony/entry/src/main/ets/TeamLive.ets harmony/entry/src/main/ets/BackgroundInbox.ets harmony/entry/src/main/ets/MessageWorker.ets harmony/entry/src/main/ets/InboxSettings.ets harmony/entry/src/main/ets/LocalReminder.ets harmony/entry/src/main/ets/EntryAbility.ets harmony/entry/src/main/module.json5 harmony/entry/src/main/ets/pages/Index.ets server/crates/demo/src/activities.sql Android/app/src/main/java/cn/youpu/campus/NotificationDelivery.kt Android/app/src/main/java/cn/youpu/campus/MessageStore.kt Android/app/src/main/java/cn/youpu/campus/NotificationHealth.kt Android/app/src/main/java/cn/youpu/campus/ServiceNotice.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt web/src/MessageHub.tsx Android/app/src/main/java/cn/youpu/campus/MessageSettings.kt Android/app/src/main/java/cn/youpu/campus/ConversationDirectory.kt Android/app/src/main/java/cn/youpu/campus/ReminderSync.kt web/src/LiveSettings.tsx Android/app/src/main/java/cn/youpu/campus/NewYear.kt Android/app/src/main/java/cn/youpu/campus/NewYearFireworks.kt Android/app/src/main/java/cn/youpu/campus/MainActivity.kt Android/app/src/main/AndroidManifest.xml server/crates/demo/src/teams.rs server/crates/demo/src/friendship/social.rs server/migrations/054_latest_chat.sql
 %% @test harmony/test/inboxService.test.mjs | revoked team events stay hidden when the replacement snapshot cannot be saved | 撤权时隐藏组队消息，保存失败不能恢复旧徽标
 %% @test harmony/test/inboxService.test.mjs | inbox never acknowledges undurable notice data | 公告未可靠保存不得确认送达
 %% @test harmony/test/inboxService.test.mjs | account change during notice fetch cannot deliver or save to new user | 切换账号后停止向新账号投递或保存
@@ -23,7 +23,11 @@ title: 消息中心 · 到达、阅读和提醒分开处理
 %% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | onlyAdministratorServiceHeadingsCanShowBanners | 只将管理员指定标题识别为服务状态
 %% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | newerStatusNeverRevivesOldMaintenance | 读过、删除或撤回新状态后不回退旧维护公告
 %% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | delayedNoticeRequiresFreshAdministratorSync | 补发管理员提醒前必须成功核对公告
+%% @test Android/app/src/test/java/cn/youpu/campus/MessageTest.kt | deletedConversationStaysHiddenUntilANewerChatArrives | 移除会话后只因新聊天恢复
+%% @test Android/app/src/test/java/cn/youpu/campus/NewYearTest.kt | alertOnceAtMidnightWithOneHourForDelayedDelivery | 零点提醒每年一次，首小时内可补送
+%% @test Android/app/src/test/java/cn/youpu/campus/MessageTest.kt | notificationPromptIsOnlyForTheFirstUseOfANewInstall | 新装首次才提示，升级、已授权和已提示保留原选择
 flowchart TD
+    First["Android 新装首次进入且通知未开"] --> Ask["仅提示一次，用户点开启后才申请系统通知权限"]
     Harmony["鸿蒙登录、前台提示或打开消息中心"] --> Read
     Work["鸿蒙系统调度后台检查"] --> Valid{"设备已解锁，仍处于后台且会话有效？"}
     Valid -->|是| Read
@@ -35,6 +39,12 @@ flowchart TD
     Inbox -->|Android 管理员服务公告| Maintain["按账号保留最新阶段编号和发布时间"]
     Maintain -->|仍可见、未读且在提示期内| Banner["首页和消息页横幅，收起仅影响本机"]
     Banner -->|查看详情| Open
+    Inbox -->|Android 长按通知确认删除| Delete["按原消息规则同步删除，取消本机提醒"]
+    Inbox -->|Android 长按会话确认删除| Hide["按本机账号记录最新可见聊天位置，保留聊天和关系"]
+    Hide -->|出现更新的聊天消息| Inbox
+    NY["Android 元旦零点，之前不预告"] -->|权限允许且非免打扰| Holiday["当年一次新年通知，首小时内可补送"]
+    Holiday -->|点开| Fireworks["应用内播放烟花，可随时关闭"]
+    NY -->|前台或元旦首次打开| Fireworks
     Inbox -->|打开详情| Open["复核原内容权限"]
     Open -->|允许| Detail["展示详情并记录相应阅读状态"]
     Detail -->|Android 指定收件人打开采集验证通知| Challenge["服务端核对接收人、有效期与步骤，仅接受一次回答"]

@@ -64,6 +64,7 @@ internal fun HomeCards(layout: HomePlacement, scroll: ScrollState, model: Campus
                        local: HomeJournal, records: HomeRecords, events: EventBoard, open: (String) -> Unit,
                        ask: (InsightNote) -> Unit) {
     val cards = layout.cards
+    if (!layout.editing) NewYearInvitation()
     val date = localToday(beijing)
     ImportantUndo(important)
     val lessons = week?.onDate(date)
