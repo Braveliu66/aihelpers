@@ -6,7 +6,7 @@ title: 教务直登与本人验证
 %% @test server/crates/school/src/browser/lightpanda.rs | session_cookies_and_expired_cookies_are_not_restored | 仅恢复有明确有效期的持久 Cookie
 %% @test server/crates/school/src/browser.rs | interrupted_attempt_clears_only_its_own_cookies_before_reopen | 任务中断立即清理本配置，下次重开再清除迟写文件
 %% @test server/crates/demo/src/mobile.rs | only_automatic_sign_in_timeouts_are_unconfirmed_logins | 区分自动认证和等待用户输入超时
-%% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | onlySchoolLoginTimeoutSuggestsCompletingTheSliderOnYourComputer | 安卓教务登录超时提示本人用自己的电脑验证
+%% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | schoolLoginTimeoutAndFailureExplainHowToRetryOnYourComputer | 安卓教务认证超时或失败提示本人验证并删除指定可信浏览器
 %% @test harmony/test/account.test.mjs | only school login timeouts suggest completing a slider on a personal computer | 鸿蒙教务登录超时提示本人用自己的电脑验证
 %% @gap Lightpanda 的真实校方验码、门户登录和课表读取待本人复验
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | automaticLoginRequiresTheSameSchoolIdentity | 自动登录必须匹配原教务身份
@@ -45,7 +45,11 @@ sequenceDiagram
     end
     break 未确认门户时取消、失败或超时
         P->>P: 关闭进程并清理本次配置的 Cookie，不重发凭据
-        opt 等待统一认证页面、控件或校方确认登录超时
+        alt 安卓教务直登认证超时或失败
+            P-->>C: 返回认证失败原因
+            C-->>U: 提醒在自己的电脑上重新登录教务处网站，如有滑块则完成验证
+            C-->>U: 提示从门户的可信浏览器中删除 unkonw Chrome，再回 App 重试
+        else 鸿蒙等待统一认证页面、控件或校方确认登录超时
             P-->>C: 返回登录超时原因
             C-->>U: 提醒在自己的电脑上登录教务处网站，如有滑块则完成后回 App 重试
         end
