@@ -1,7 +1,10 @@
 ---
 title: 问小懂 · 谁可以访问哪些系统
 ---
-%% 核对依据（仓库根目录） infra/linux/https.yaml scripts/windows-server.py scripts/start-admin.ps1 scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs server/crates/demo/src/main.rs server/crates/demo/src/paired.rs server/crates/admin/src/main.rs web/serve.mjs harmony/entry/src/main/ets/Transport.ets Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt harmony/entry/src/main/ets/Gateway.ets harmony/AppScope/app.json5 infra/linux/frp.yaml scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/StudentDownload.kt web/android-updates.mjs infra/linux/student-web.yaml infra/linux/https.yaml scripts/windows-server.py scripts/start-admin.ps1 scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs server/crates/demo/src/main.rs server/crates/demo/src/paired.rs server/crates/admin/src/main.rs web/serve.mjs harmony/entry/src/main/ets/Transport.ets Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt harmony/entry/src/main/ets/Gateway.ets harmony/AppScope/app.json5 infra/linux/frp.yaml scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt
+%% @test web/android-updates.test.mjs | updates only serve a fresh manifest and versioned student packages | 公网更新只读目录仅允许学生包及版本清单
+%% @test Android/app/src/test/java/cn/youpu/campus/AppUpdateTest.kt | onlyFixedStudentPathIsAccepted | 客户端不接受任意下载路径
+%% @test Android/app/src/test/java/cn/youpu/campus/AppUpdateTest.kt | rejectsTruncatedExtraOrCorruptBytesBeforeInstall | 文件长度和摘要一致才继续校验
 %% @test server/crates/demo/src/tests.rs | paired_router_excludes_registration_and_keeps_mobile_login | 隔离配对演练保留登录且不提供注册
 %% @adr docs/decisions/ADR-0005-个人公网配对与迁移.md
 %% @adr docs/decisions/ADR-0008-学生测试入口.md
@@ -29,6 +32,9 @@ flowchart TB
     Admin["本机管理员"] --> Console["管理服务 · 本机回环"]
     Console --> DB
     Console --> Monitor["本机监控与告警"]
+    Android -->|仅学生版 HTTPS 直连| Hosted
+    Hosted -->|只读版本清单和学生 APK| Packages["正式包目录 · 独立只读挂载"]
+    Packages --> Verify["手机核对大小、摘要、包名、版本和签名后由本人确认安装"]
     Browser -->|当前页面配置且确认外发| ModelClient
     ModelClient["已配置的客户端"] -->|本人授权的输入| Model["外部模型服务"]
     API -->|获准的交友画像| Model

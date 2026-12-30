@@ -14,14 +14,25 @@ import org.json.JSONObject
 
 // 只允许独立安装的调试包。使用临时账号和内存 ZIP，不操作真实登录态、系统权限或付费接口。
 class FrogAgentProbe : Instrumentation() {
+    private var verifyUpdate = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        verifyUpdate = arguments?.getString("verifyUpdate") == "1"
         start()
     }
     override fun onStart() {
         val failure = runCatching {
             check(BuildConfig.DEBUG && targetContext.packageName == "cn.youpu.campus.student.frogtest")
             runBlocking {
+                // 显式选择后仅下载公开正式包，验证安装器可读的 URI，不请求授权、不安装。
+                if (verifyUpdate) {
+                    val release = studentRelease(fetchStudentRelease())
+                    check(release.code == BuildConfig.VERSION_CODE)
+                    val uri = release.download(targetContext) {}
+                    val resolver = targetContext.contentResolver
+                    check(resolver.openFileDescriptor(uri,"r")?.use { it.statSize } == release.size)
+                    check(resolver.delete(uri,null,null) == 1)
+                }
                 val owner = "fixture-" + UUID.randomUUID()
                 val api = AssistantConfig(DEEPSEEK,FLASH,"mock-only")
                 val ledger = ModelLedger(targetContext,owner)

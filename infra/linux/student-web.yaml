@@ -12,6 +12,8 @@ services:
     volumes:
       - sessions:/home/node
       - ../../web/sessions.mjs:/web/sessions.mjs:ro
+      - ../../web/android-updates.mjs:/web/android-updates.mjs:ro
+      - ../../.local/student-updates:/student-updates:ro
       - ../../web/serve.mjs:/web/serve.mjs:ro
       - ../../web/student:/web/student:ro
       - ../../.local/daily/origin/ca.pem:/etc/student/ca.pem:ro

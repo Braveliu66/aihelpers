@@ -1,4 +1,5 @@
 // Only the fixed student upstream is reachable from this gateway.
+import { serveUpdate } from './android-updates.mjs'
 import http from 'node:http'
 import https from 'node:https'
 import { randomBytes, createHash } from 'node:crypto'
@@ -342,6 +343,7 @@ const server = http.createServer(async (req, res) => {
   if (req.headers.host !== authority || (req.headers.origin && req.headers.origin !== origin))
     return res.writeHead(403).end()
   if (hosted && req.headers['x-forwarded-proto'] !== 'https') return res.writeHead(403).end()
+  if (hosted && req.url.startsWith('/android/')) return serveUpdate(req, res)
   if (!req.url.startsWith('/student/api/v1/'))
     return req.method === 'GET' || req.method === 'HEAD' ? serveAsset(req, res) : res.writeHead(405).end()
   if (req.headers['x-student-web'] !== '1') return res.writeHead(403).end()
