@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, X } from 'lucide-react'
+import { Avatar } from './TradeMessages'
 import './discussion.css'
 
 export function Sheet({ title, close, children, full = false }: {
@@ -51,7 +52,7 @@ export function Sheet({ title, close, children, full = false }: {
 
 export type Comment = {
   id: string; parent?: string | null; replyTo?: string | null; author: string; body: string
-  created?: number; createdAt?: number
+  created?: number; createdAt?: number; byline?: { avatarVersion?: string }
 }
 
 export function Discussion<T extends Comment>({ posts, help, close, actions, children, reply, accepted }: {
@@ -76,7 +77,7 @@ export function Discussion<T extends Comment>({ posts, help, close, actions, chi
   function entry(r: T, nested = false) {
     const time = r.created || r.createdAt
     return <div key={r.id} className={'wx-row' + (nested ? ' child' : '')}>
-      <span className="wx-face">{Array.from(r.author)[0]}</span>
+      <Avatar name={r.author} version={r.byline?.avatarVersion}/>
       <div>
         <small>{r.author} {accepted === r.id && <b>✓ 已采纳</b>}</small>
         <p>{parent(r) && <b>回复 {parent(r)?.author}　</b>}{r.body}</p>

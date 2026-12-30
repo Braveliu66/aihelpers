@@ -15,7 +15,6 @@ import cn.youpu.campus.R.drawable as Art
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,12 +38,13 @@ internal fun MarketChat(pages: MarketPages, id: String) {
     }
     val messages = market.messages[id].orEmpty()
     val latest = messages.lastOrNull()
+    val lastVisible = messages.lastOrNull { !it.recalled }
     val pending = thread.state == "pending"
     val accepted = thread.state == "accepted"
     val gone = thread.ended.isNotEmpty()
     fun read() = market.action(marketOp("read", "thread" to id, "lastId" to thread.lastId))
-    LaunchedEffect(thread.lastId, latest?.id, thread.unread) {
-        if (thread.unread > 0 && latest?.id == thread.lastId) read()
+    LaunchedEffect(thread.lastId, lastVisible?.id, thread.unread) {
+        if (thread.unread > 0 && lastVisible?.id == thread.lastId) read()
     }
     MarketTop(thread.peer.name, pages::back) { MarketPeerMenu(pages, thread.peer) }
     val typing = WindowInsets.isImeVisible
@@ -60,7 +60,7 @@ internal fun MarketChat(pages: MarketPages, id: String) {
                 pages.go("inbox")
             }
         }, enabled = !market.busy) { Text("结束聊天") }
-        if (thread.unread > 0 && latest?.id != thread.lastId)
+        if (thread.unread > 0 && lastVisible?.id != thread.lastId)
             TextButton({ read() }, enabled = !market.busy) { Text("标记已读") }
         if (!gone && thread.selling) MarketMenus("管理商品 ▾",
             listOf(if (thread.reserved) "取消预留" else "为对方预留", "标记售出", "下架")) {
@@ -94,21 +94,20 @@ internal fun MarketChat(pages: MarketPages, id: String) {
             }
         }
     }
-    val scroll = rememberLazyListState()
-    LaunchedEffect(latest?.id,typing) {
-        if (messages.isNotEmpty()) scroll.scrollToItem(messages.lastIndex)
+    if (accepted && !thread.blocked) market.owner?.let { owner ->
+        VisibleChat(market.app, owner, "闲置集市:$id")
     }
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, verticalArrangement = marketGap,
-            contentPadding = PaddingValues(vertical = 14.dp)) {
-            if (messages.isEmpty()) item { Text("本机暂无聊天记录", fontSize = 13.sp) }
-            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
-                if (index == 0 || message.at - messages[index - 1].at >= 300_000L) {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp),contentAlignment = Alignment.Center) {
-                        Text(marketTime(message.at),fontSize = 12.sp,color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+        ChatTimeline(latest?.id, latest?.mine == true, messages.lastIndex) { scroll ->
+            LazyColumn(Modifier.fillMaxSize(), state = scroll, verticalArrangement = Arrangement.spacedBy(7.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)) {
+                if (messages.isEmpty()) item { Text("本机暂无聊天记录", fontSize = 13.sp) }
+                itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                    val previous = messages.getOrNull(index - 1)
+                    val newTime = previous == null || message.at - previous.at >= 300_000L
+                    if (newTime) ChatTime(message.at)
+                    MessageBubble(market, thread, message, !newTime && previous.mine == message.mine && !previous.recalled)
                 }
-                MessageBubble(market,thread,message)
             }
         }
         when {
@@ -127,28 +126,22 @@ internal fun MarketChat(pages: MarketPages, id: String) {
 }
 
 @Composable
-private fun MessageBubble(market: MarketState, thread: MarketThread, message: MarketMessage) {
-    val mine = message.mine
-    val colors = MaterialTheme.colorScheme
-    @Composable fun avatar() {
-        PublisherAvatar(if (mine) market.me?.byline ?: PublicAuthor("我") else thread.peer.byline,34)
-    }
-    val shape = if (mine) RoundedCornerShape(16.dp,4.dp,16.dp,16.dp) else RoundedCornerShape(4.dp,16.dp,16.dp,16.dp)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,if (mine) Alignment.End else Alignment.Start)) {
-        if (!mine) avatar()
-        Box(Modifier.weight(1f,fill = false).widthIn(max = 282.dp)) {
-            if (message.hasPhoto) {
-                var open by remember { mutableStateOf(false) }
-                MarketPhoto(market,message.id,true,Modifier.size(168.dp).clip(shape).clickable { open = true },chat = message)
-                if (open) Dialog({ open = false }) {
-                    MarketPhoto(market,message.id,true,Modifier.fillMaxWidth().fillMaxHeight(.78f).clip(marketRound)
-                        .clickable { open = false },full = true,chat = message)
-                }
-            } else Surface(shape = shape,color = if (mine) colors.primaryContainer else colors.surface) {
-                Text(message.text,Modifier.padding(horizontal = 13.dp,vertical = 10.dp),fontSize = 16.sp,lineHeight = 23.sp)
-            }
-        }
-        if (mine) avatar()
+private fun MessageBubble(market: MarketState, thread: MarketThread, message: MarketMessage, continuation: Boolean) {
+    val author = if (message.mine) market.me?.byline ?: PublicAuthor("我") else thread.peer.byline
+    var open by remember { mutableStateOf(false) }
+    val canRecall = thread.state == "accepted" && !thread.blocked && thread.mode != "block" &&
+        message.mayRecall(System.currentTimeMillis())
+    ChatBubble(author, message.mine, message.text, message.at, message.recalled, continuation,
+        recall = if (!canRecall) null else ({
+            market.action(marketOp("recall", "thread" to thread.id, "id" to message.id))
+        }),
+        photo = if (message.hasPhoto) ({
+            MarketPhoto(market, message.id, true, Modifier.size(168.dp), chat = message)
+        }) else null,
+        openPhoto = if (message.hasPhoto) ({ open = true }) else null)
+    if (open && message.hasPhoto && !message.recalled) Dialog({ open = false }) {
+        MarketPhoto(market,message.id,true,Modifier.fillMaxWidth().fillMaxHeight(.78f).clip(marketRound)
+            .clickable { open = false },full = true,chat = message)
     }
 }
 
@@ -205,15 +198,11 @@ private fun ComposeMessage(market: MarketState, thread: MarketThread, latest: Ma
         TextButton({ text = if (thread.selling) "今天方便面交吗？" else "价格可以优惠吗？" },
             enabled = enabled) { Text(if (thread.selling) "询问时间" else "询价") }
     }
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, marketRound).padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = marketGap) {
         ChatPhotoPicker(market,thread,enabled)
-        MarketField("发消息", text, 1000, Modifier.weight(1f), lines = 3) { text = it }
-        Button({
+        ChatInput(text, { if (it.length <= 1000) text=it }, "发消息", enabled, true) {
             val draft = text
             send(draft) { if (text == draft) text = "" }
-        }, Modifier.mintPress(), enabled = enabled && text.isNotBlank(), contentPadding = PaddingValues(12.dp)) {
-            Glyph(Art.mint_send, "发送", LocalContentColor.current, 19)
         }
     }
     if (offer && thread.ended.isEmpty()) MeetingDialog(enabled, { offer = false }) {

@@ -1,4 +1,7 @@
-import { TradeBubble, TradePicker, jpeg } from './TradeMessages'
+import { Friends } from './Friends'
+import { Avatar, ChatLog, TradeBubble, TradePicker, jpeg } from './TradeMessages'
+import { Teams } from './Teams'
+import { applyRecalls } from './teamRules'
 import { Discussion } from './Discussion'
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
@@ -14,7 +17,6 @@ import {
   Search,
   Send,
   Star,
-  Users,
   X,
 } from 'lucide-react'
 import { imageUrl, request, useQuery, type LiveHost } from './client'
@@ -34,7 +36,8 @@ const market = '闲置集市'
 const shares = '好物与美食'
 const experience = '经验分享与求助'
 const friends = '同频交友'
-const tabs = [market, shares, experience, friends]
+const teamTab = '临时组队'
+const tabs = [market, teamTab, shares, experience, friends]
 const goods = ['宿舍神器', '数码电子', '学习用品', '服饰穿搭', '生活日用', '运动户外', '其他']
 const food = ['校内食堂', '校园周边', '外卖推荐', '奶茶甜品', '零食饮料', '聚餐探店', '其他']
 const topics = ['选课学习', '考试考证', '竞赛科研', '升学', '实习就业', '校园办事', '校园生活', '其他']
@@ -54,7 +57,7 @@ type Query = { loading: boolean; error: string; reload: () => void }
 type Action = (
   path: string,
   body: object,
-  done?: (result: { thread?: string; id?: string; at?: number }) => void,
+  done?: (result: { thread?: string; id?: string; at?: number; recalled?: boolean }) => void,
   method?: string
 ) => Promise<void>
 type Item = {
@@ -303,11 +306,13 @@ type ChatProps = {
 
 function MarketChat({ host, thread, item }: ChatProps) {
   const inbox = useMarket()
-  const { sent, remember } = inbox
+  const { sent, remember, retract } = inbox
   const [text, write] = useState('')
   const { busy, act } = useAction(host)
   const attempt = useRef({ text: '', clientId: '' })
-  const log = useRef<HTMLDivElement>(null)
+  const [removed, remove] = useState<Message[]>([])
+  const [checked, checkedAt] = useState(0)
+  const recalls = thread?.recallVersion ?? 0
   const [received, receive] = useState<Message[]>([])
   const [hint, show] = useState('')
   const [retry, bump] = useState(0)
@@ -318,15 +323,28 @@ function MarketChat({ host, thread, item }: ChatProps) {
   useEffect(() => {
     if (!threadId) return
     let active = true
+    let epoch = 0
     const load = async () => {
       if (document.hidden) return
+      const batchId = ++epoch
       try {
+        if (recalls) {
+          const result = await request<{ ids: string[]; items: Message[] }>(
+            '/market/recalls?thread=' + encodeURIComponent(threadId), { method: 'GET' })
+          if (!active || batchId !== epoch) return
+          const ids = new Set(result.ids)
+          retract(ids)
+          receive(list => applyRecalls(list, ids))
+          remove(result.items.map(m => ({...m, thread: threadId, text: '', recalled: true})))
+          checkedAt(recalls)
+        }
         const rows: Message[] = []
         const params = new URLSearchParams({ images: 'true', thread: threadId })
         let partial = false
         while (active) {
-          const batch = await request<{ messages: Message[]; partial: boolean; more?: boolean }>('/market/pending?' + params)
-          if (!active) return
+          const batch = await request<{ messages: Message[]; partial: boolean; more?: boolean }>(
+            '/market/pending?' + params, { method: 'GET' })
+          if (!active || batchId !== epoch) return
           partial ||= batch.partial
           rows.push(...batch.messages.filter(m => m.thread === threadId))
           const next = batch.messages.at(-1)?.id
@@ -344,8 +362,12 @@ function MarketChat({ host, thread, item }: ChatProps) {
           reload()
         }
       } catch (e) {
-        if (!active) return
-        if ([401, 403].includes((e as { status?: number }).status || 0)) receive([])
+        if (!active || batchId !== epoch) return
+        if ([401, 403, 404].includes((e as { status?: number }).status || 0)) {
+          receive([])
+          remove([])
+          reload()
+        }
         show((e as Error).message)
       }
     }
@@ -355,12 +377,18 @@ function MarketChat({ host, thread, item }: ChatProps) {
       active = false
       document.removeEventListener('visibilitychange', load)
     }
-  }, [threadId, last, unread, retry, reload])
-  const messages = [...received, ...sent.filter((m) => m.thread === threadId)].sort((a, b) => a.at - b.at)
-  useEffect(() => {
-    const el = log.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length, threadId])
+  }, [threadId, last, unread, retry, reload, recalls, retract])
+  const seen = new Set(removed.map(m => m.id))
+  const current = applyRecalls([...received, ...sent.filter(m => m.thread === threadId)], seen)
+  const messages = checked < recalls ? [] : [...new Map([...current, ...removed].map(m => [m.id, m])).values()]
+    .sort((a,b) => a.at - b.at)
+  const recall = (m: Message) => {
+    void act(marketAction, { op: 'recall', thread: threadId, id: m.id }, () => {
+      retract(new Set([m.id]))
+      remove(prev => [...prev, { id: m.id, thread: m.thread, mine: true, at: m.at, text: '', recalled: true }])
+      reload()
+    })
+  }
 
   function send(e: FormEvent) {
     e.preventDefault()
@@ -375,7 +403,8 @@ function MarketChat({ host, thread, item }: ChatProps) {
     void act(marketAction, { ...destination, clientId, ...(photo ? { photo } : { text: body }) }, (result) => {
       const id = result.thread || threadId
       if (id && result.id)
-        remember({ thread: id, id: result.id, at: result.at || Date.now(), text: body, photo, mine: true })
+        remember({ thread: id, id: result.id, at: result.at || Date.now(), text: result.recalled ? '' : body,
+          photo: result.recalled ? undefined : photo, mine: true, isRequest: !thread, recalled: result.recalled })
       if (photo) done?.()
       else write('')
       attempt.current = { text: '', clientId: '' }
@@ -401,7 +430,7 @@ function MarketChat({ host, thread, item }: ChatProps) {
         required
         maxLength={1000}
         aria-label="联系内容"
-        rows={3}
+        rows={thread ? 1 : 3}
         placeholder={thread ? '输入消息…' : '向卖家介绍你的需求，同意后即可聊天。'}
         onKeyDown={(e) => {
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing)
@@ -457,14 +486,18 @@ function MarketChat({ host, thread, item }: ChatProps) {
       <small className="market-retention">
         仅显示待接收和本页发出的消息，手机仍可领取。关闭页面后不保留本机副本。
       </small>
-      <div className="ll-log" role="log" ref={log}>
+      <ChatLog last={messages.at(-1)?.id}>
         {hint && <small role="status">{hint}</small>}
         {!messages.length && !hint && <small>暂无可显示的消息</small>}
-        {messages.map((m) => (
+        {messages.map((m,i) => (
           <TradeBubble key={m.id} name={m.mine ? inbox.data?.me.name || '我' : thread.peer.name}
-            mine={m.mine} text={m.text} photo={m.photo} time={dateText(m.at)} />
+            version={(m.mine ? inbox.data?.me : thread.peer)?.avatarVersion}
+            mine={m.mine} text={m.text} photo={m.photo} at={m.at} toast={host.toast} recalled={m.recalled}
+            continued={i > 0 && !!messages[i-1].mine === !!m.mine && !messages[i-1].recalled && m.at - messages[i-1].at < 300000}
+            onRecall={m.mine && !m.isRequest && thread.state === 'accepted' && !busy ? () => recall(m) : undefined}
+            time={!i || m.at - messages[i-1].at >= 300000 ? dateText(m.at) : undefined} />
         ))}
-      </div>
+      </ChatLog>
       {thread.state === 'accepted' ? (
         composer
       ) : (
@@ -501,6 +534,7 @@ function ChatPage({ host }: ChatProps) {
           <ArrowLeft size={15} />
           返回集市
         </button>
+        {!!id && <button className="btn market-list-back" onClick={() => openChat(host)}>全部会话</button>}
         <h1>集市聊天</h1>
         <button className="icon" title="刷新会话" onClick={inbox.reload}>
           <RefreshCw />
@@ -523,7 +557,7 @@ function ChatPage({ host }: ChatProps) {
                       aria-current={id === t.id ? 'true' : undefined}
                       onClick={() => openChat(host, t.id)}
                     >
-                      <b>{t.peer.name.slice(0, 1)}</b>
+                      <Avatar name={t.peer.name} version={t.peer.avatarVersion}/>
                       <span>
                         <strong>{t.peer.name}</strong>
                         <small>{t.title || '历史商品'}</small>
@@ -1146,8 +1180,8 @@ function Detail({
             reply={id => { target(id); reporting(false); if (report) set('') }}
             actions={r => <>
               {help && !r.parent && <>
-                <button disabled={busy} onClick={() => interaction('like', !r.liked, r.id)}>
-                  {r.liked ? '已赞' : '赞'} {r.likes}
+                <button className="wx-like" aria-pressed={r.liked} aria-label={r.liked ? '取消点赞' : '点赞'} disabled={busy} onClick={() => interaction('like', !r.liked, r.id)}>
+                  <Heart size={17} fill={r.liked ? 'currentColor' : 'none'}/> {r.likes}
                 </button>
                 {p.owned && <button disabled={busy} onClick={() =>
                   p.accepted === r.id ? interaction('solve',false) : interaction('solve',true,r.id)}>
@@ -1498,72 +1532,6 @@ function Editor({ tab, host, original, close, saved }: EditorProps) {
   )
 }
 
-type FriendStatus = {
-  eligible: boolean
-  paused: boolean
-  registered: boolean
-  cutoffAt: number
-  revealAt: number
-  unread: number
-  roundId: string
-  resultRoundId: string | null
-  resultState: string
-}
-const results: Record<string, string> = {
-  computing: '匹配中',
-  empty: '未匹配',
-  expired: '已结束',
-  matched: '已建立联系',
-  ready: '待确认',
-  none: '暂无结果',
-}
-function Friends() {
-  const q = useQuery<FriendStatus>('/friendship/status')
-  const s = q.data
-  if (q.loading || q.error || !s) return <State query={q} />
-  return (
-    <section className="card ll-block ll-friend">
-      <Users size={34} />
-      <h2>同频交友</h2>
-      <p>报名轮次 · {s.roundId}</p>
-      <div className="ll-columns">
-        <div>
-          <small>报名截止 · 北京时间</small>
-          <h3>{dateText(s.cutoffAt)}</h3>
-        </div>
-        <div>
-          <small>结果揭晓 · 北京时间</small>
-          <h3>{dateText(s.revealAt)}</h3>
-        </div>
-      </div>
-      <p>
-        {!s.eligible
-          ? '当前无参与资格，请在手机端单独核验交友身份。'
-          : s.paused
-            ? '已暂停匹配'
-            : s.registered
-              ? '本轮已报名'
-              : '本轮未报名'}
-      </p>
-      {s.eligible && (
-        <>
-          <p>
-            最近一次结果　{s.resultRoundId}　{results[s.resultState] || '暂不可用'}
-          </p>
-          <p>未读消息　{s.unread} 条</p>
-        </>
-      )}
-      <small>报名、查看匹配卡与会话请在手机端继续。</small>
-      <div className="ll-actions">
-        <button className="btn" onClick={q.reload}>
-          <RefreshCw size={15} />
-          刷新状态
-        </button>
-      </div>
-    </section>
-  )
-}
-
 function OnlineTab({ host, tab }: { host: LiveHost; tab: string }) {
   const [locked, lock] = useState(false)
   const revoke = useRef(() => lock(true))
@@ -1580,8 +1548,10 @@ function OnlineTab({ host, tab }: { host: LiveHost; tab: string }) {
     <revokeContext.Provider value={revoke.current}>
       {tab === market ? (
         <Market host={host} />
+      ) : tab === teamTab ? (
+        <Teams host={host} />
       ) : tab === friends ? (
-        <Friends />
+        <Friends host={host} />
       ) : (
         <Board host={host} tab={tab} />
       )}
@@ -1590,7 +1560,7 @@ function OnlineTab({ host, tab }: { host: LiveHost; tab: string }) {
 }
 export function LiveLife({ host }: { host: LiveHost }) {
   const tab = tabs.includes(host.sub) ? host.sub : market
-  const chatting = tab === market && isChat(host.id)
+  const chatting = (tab === friends && host.id.startsWith('thread:')) || (tab === market && isChat(host.id)) || (tab === teamTab && !!host.id)
   return (
     <div className="page ll-page">
       {!chatting && (

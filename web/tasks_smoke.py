@@ -109,5 +109,6 @@ def run(browser):
 
 if __name__ == "__main__":
     with sync_playwright() as p:
-        with p.chromium.launch(channel="msedge") as browser:
+        path = os.environ.get('WEB_BROWSER')
+        with p.chromium.launch(executable_path=path, channel=None if path else 'msedge') as browser:
             run(browser)

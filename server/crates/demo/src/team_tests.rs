@@ -61,6 +61,19 @@ async fn teams_lifecycle() {
     }
     let home = call(&db, "teams?view=home", None, captain, 200).await;
     assert_eq!(home["mine"]["waiting"], 2);
+    let applications = call(&db, "teams?view=alerts", None, captain, 200).await;
+    assert_eq!(
+        applications["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "apply")
+            .count(),
+        2
+    );
+    assert_eq!(applications["items"][0]["kind"], "apply");
+    assert_eq!(applications["items"][0]["byline"]["nickname"], "校园同学");
+    assert!(!applications.to_string().contains("准备好了"));
     assert_eq!(home["items"][0]["byline"]["nickname"], "校园同学");
     assert!(home["items"][0].get("captain").is_none());
     assert!(!home.to_string().contains("集合地点"));
@@ -106,6 +119,16 @@ async fn teams_lifecycle() {
     assert!(matches!((a, b), (200, 409) | (409, 200)));
     let (win, other) = if a == 200 { (1, 2) } else { (2, 1) };
     let who = &tokens[win];
+    let waiting = call(&db, "teams?view=alerts", None, captain, 200).await;
+    assert_eq!(
+        waiting["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "apply")
+            .count(),
+        1
+    );
     assert_eq!(call(&db, &chat, None, who, 200).await["posts"], json!([]));
     let members = call(&db, &format!("{path}&view=members"), None, who, 200).await;
     assert_eq!(members["team"]["members"][0]["nickname"], "校园同学");
@@ -125,7 +148,104 @@ async fn teams_lifecycle() {
         call(&db, &chat, None, who, 200).await["posts"][0]["body"],
         "新的消息"
     );
+    let first = call(&db, &chat, None, who, 200).await;
+    assert_eq!(first["posts"][0]["isInitiator"], true);
+    let seq = &first["posts"][0]["seq"];
+    let before = &first["team"]["historyVersion"];
+    assert!(before.is_string());
+    let alerts = call(&db, "teams?view=alerts", None, who, 200).await;
+    assert_eq!(alerts["items"][0]["seq"], *seq);
+    assert_eq!(alerts["items"][0]["read"], false);
+    assert_eq!(alerts["items"][0]["byline"]["nickname"], "校园同学");
+    let recall = json!({"op":"recall","id":id,"seq":seq});
+    call(&db, x, Some(recall.clone()), who, 403).await;
+    call(
+        &db,
+        x,
+        Some(json!({"op":"recall","id":id,"seq":board["pin"]["seq"]})),
+        captain,
+        409,
+    )
+    .await;
+    let report = json!({"op":"report","id":id,"seq":seq,"reason":"测试"});
+    call(&db, x, Some(report.clone()), who, 200).await;
+    for _ in 0..2 {
+        call(&db, x, Some(recall.clone()), captain, 200).await;
+    }
+    let removed = call(&db, &chat, None, who, 200).await;
+    assert_ne!(removed["team"]["historyVersion"], *before);
+    assert_eq!(removed["team"]["unread"], 0);
+    assert_eq!(removed["posts"][0]["recalled"], true);
+    assert!(!removed.to_string().contains("新的消息"));
+    assert!(
+        !call(&db, "teams?view=alerts", None, who, 200).await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["seq"] == *seq)
+    );
+    call(&db, x, Some(report), who, 403).await;
+    call(
+        &db,
+        x,
+        Some(json!({"op":"chat","id":id,"nonce":uuid::Uuid::new_v4(),"body":"回复","reply":seq})),
+        who,
+        409,
+    )
+    .await;
+    let saved: String =
+        sqlx::query_scalar("SELECT evidence FROM teams.report WHERE room=$1::text::uuid")
+            .bind(id.as_str().unwrap())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(saved, "新的消息");
+    let dismissed: bool = sqlx::query_scalar(
+        "SELECT teams.moderate(id,'dismiss','已复核') FROM teams.report WHERE room=$1::text::uuid",
+    )
+    .bind(id.as_str().unwrap())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(dismissed);
+    sqlx::query("UPDATE teams.post SET created=created-121 WHERE seq=$1")
+        .bind(board["posts"][0]["seq"].as_i64().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    call(
+        &db,
+        x,
+        Some(json!({"op":"recall","id":id,"seq":board["posts"][0]["seq"]})),
+        captain,
+        409,
+    )
+    .await;
+    call(
+        &db,
+        x,
+        Some(json!({"op":"chat","id":id,"nonce":uuid::Uuid::new_v4(),"body":"离队测试"})),
+        captain,
+        200,
+    )
+    .await;
+    let received = call(&db, "teams?view=alerts", None, who, 200).await;
+    assert_eq!(received["items"][0]["kind"], "chat");
+    let seen = json!({"op":"seen", "id":id, "seq":received["items"][0]["seq"]});
+    for _ in 0..2 {
+        call(&db, x, Some(seen.clone()), who, 200).await;
+        let alerts = call(&db, "teams?view=alerts", None, who, 200).await;
+        assert_eq!(alerts["items"][0]["read"], true);
+    }
     call(&db, x, Some(json!({"op":"leave","id":id})), who, 200).await;
+    let left = call(&db, "teams?view=alerts", None, who, 200).await;
+    assert!(
+        left["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["seq"].is_null() && a["title"].is_null() && a["byline"].is_null())
+    );
     assert!(call(&db, &path, None, who, 200).await["pin"].is_null());
     call(&db, x, Some(accept(other - 1)), captain, 200).await;
     call(&db, x, Some(json!({"op":"end","id":id})), captain, 200).await;
@@ -160,6 +280,20 @@ async fn teams_lifecycle() {
     assert_eq!(
         call(&db, &org_url, None, who, 200).await["team"]["byline"]["orgVerified"],
         true
+    );
+    call(
+        &db,
+        x,
+        Some(
+            json!({"op":"board","id":posted["id"],"nonce":uuid::Uuid::new_v4(),"body":"组织队伍"}),
+        ),
+        captain,
+        200,
+    )
+    .await;
+    assert_eq!(
+        call(&db, &org_url, None, captain, 200).await["posts"][0]["isInitiator"],
+        false
     );
     sqlx::query("UPDATE campus.event_org SET active=false WHERE id=$1")
         .bind(org)
@@ -267,6 +401,14 @@ async fn teams_lifecycle() {
     )
     .await;
     call(&db, x, Some(json!({"op":"mute","id":ride_id})), who, 200).await;
+    let mine = call(&db, "teams?view=mine", None, who, 200).await;
+    assert!(
+        mine["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|room| room["id"] == ride_id && room["muted"] == true)
+    );
     call(
         &db,
         x,
@@ -296,6 +438,19 @@ async fn teams_lifecycle() {
     .await;
     let outside = call(&db, &ride_url, None, captain, 200).await;
     assert_eq!(outside["team"]["leader"], false);
+    assert_eq!(outside["pin"]["isInitiator"], true);
+    call(
+        &db,
+        x,
+        Some(json!({"op":"board","id":ride_id,"nonce":uuid::Uuid::new_v4(),"body":"新任队长"})),
+        who,
+        200,
+    )
+    .await;
+    assert_eq!(
+        call(&db, &ride_url, None, captain, 200).await["posts"][0]["isInitiator"],
+        false
+    );
     call(
         &db,
         x,

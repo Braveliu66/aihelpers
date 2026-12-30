@@ -170,6 +170,52 @@ fn decode(key: &Vault, r: Uuid, n: Uuid, cipher: Vec<u8>) -> Result<String, Code
     String::from_utf8(key.open(format!("teams:{r}:{n}"), cipher)?)
         .map_err(|_| Code::SERVICE_UNAVAILABLE)
 }
+// 与 teams.command 的同队写入共用行锁。撤回既不删除原始幂等键，也不改动独立举报证据。
+async fn recall(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    room: Uuid,
+    person: Uuid,
+    seq: i64,
+) -> Result<(), Code> {
+    let (nonce,kind,recalled):(Uuid,String,bool)=sqlx::query_as(
+        "SELECT nonce,kind,recalled FROM teams.post p JOIN teams.member m USING(room)
+         WHERE room=$1 AND person=$2 AND p.author=$2 AND seq=$3 AND (kind<>'chat' OR seq>since_seq)",
+    )
+    .bind(room).bind(person).bind(seq).fetch_optional(&mut **tx).await.map_err(err)?.ok_or(DENIED)?;
+    if recalled {
+        return Ok(());
+    }
+    let placeholder = Vault::load()?.seal(
+        format!("teams:{room}:{nonce}"),
+        "该消息已撤回".as_bytes().to_vec(),
+    )?;
+    let updated = sqlx::query(
+        "UPDATE teams.post SET body=$3,reply=NULL,recalled=true WHERE room=$1 AND seq=$2
+         AND kind IN ('chat','board') AND created+120>extract(epoch FROM clock_timestamp())",
+    )
+    .bind(room)
+    .bind(seq)
+    .bind(placeholder)
+    .execute(&mut **tx)
+    .await
+    .map_err(err)?;
+    if updated.rows_affected() == 0 {
+        return Err(STALE);
+    }
+    sqlx::query(
+        "WITH affected AS (
+            UPDATE teams.member SET history_version=gen_random_uuid()
+            WHERE room=$1 AND ($2<>'chat' OR $3>since_seq) RETURNING person
+        ) SELECT teams.tell(person,$1,'') FROM affected",
+    )
+    .bind(room)
+    .bind(kind)
+    .bind(seq)
+    .execute(&mut **tx)
+    .await
+    .map_err(err)?;
+    Ok(())
+}
 async fn write(State(s): State<Accounts>, h: HeaderMap, Json(mut b): Json<Value>) -> Reply {
     let u = user(&s.db, &h, false).await?;
     validate(&mut b)?;
@@ -186,19 +232,51 @@ async fn write(State(s): State<Accounts>, h: HeaderMap, Json(mut b): Json<Value>
             b["body"].take().as_str().unwrap().as_bytes().to_vec(),
         )?);
     }
-    if b["op"] == "report"
-        && let Some(seq) = b["seq"].as_i64()
-    {
-        let (n,data)=sqlx::query_as("SELECT nonce,body FROM teams.post p JOIN teams.member m USING(room) WHERE room=$1 AND seq=$2 AND person=$3 AND (kind<>'chat' OR seq>since_seq)").bind(r).bind(seq).bind(u.id).fetch_optional(&s.db).await.map_err(err)?.ok_or(DENIED)?;
-        b["evidence"] = json!(decode(&Vault::load()?, r, n, data)?);
-    }
     if b["op"] == "seen" {
         let seq = b["seq"].as_i64().ok_or(BAD)?;
-        sqlx::query("UPDATE teams.member SET seen=$3 WHERE room=$1 AND person=$2 AND seen<$3 AND EXISTS(SELECT FROM teams.post WHERE room=$1 AND seq=$3 AND kind='chat')").bind(r).bind(u.id).bind(seq).execute(&s.db).await.map_err(err)?;
+        sqlx::query(
+            "WITH changed AS (
+                UPDATE teams.member SET seen=$3 WHERE room=$1 AND person=$2 AND seen<$3
+                AND EXISTS(SELECT FROM teams.post WHERE room=$1 AND seq=$3 AND kind='chat')
+                RETURNING person,room
+            ) SELECT teams.tell(person,room,'') FROM changed",
+        )
+        .bind(r)
+        .bind(u.id)
+        .bind(seq)
+        .execute(&s.db)
+        .await
+        .map_err(err)?;
         return Ok(Json(json!({"id":r})));
     }
     let mut tx = s.db.begin().await.map_err(err)?;
     let create = b["op"] == "create";
+    if b["op"] == "recall" || !b["reply"].is_null() || (b["op"] == "report" && !b["seq"].is_null())
+    {
+        sqlx::query("SELECT id FROM teams.room WHERE id=$1 AND NOT hidden AND finish>extract(epoch FROM clock_timestamp()) FOR UPDATE")
+            .bind(r).fetch_optional(&mut *tx).await.map_err(err)?.ok_or(STALE)?;
+        if b["op"] == "recall" {
+            recall(&mut tx, r, u.id, b["seq"].as_i64().ok_or(BAD)?).await?;
+            tx.commit().await.map_err(err)?;
+            return Ok(Json(json!({"id":r})));
+        }
+        if let Some(reply) = b["reply"].as_i64() {
+            sqlx::query("SELECT seq FROM teams.post WHERE room=$1 AND seq=$2 AND NOT recalled")
+                .bind(r)
+                .bind(reply)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(err)?
+                .ok_or(STALE)?;
+        }
+    }
+    if b["op"] == "report"
+        && let Some(seq) = b["seq"].as_i64()
+    {
+        let (n,data)=sqlx::query_as("SELECT nonce,body FROM teams.post p JOIN teams.member m USING(room) WHERE room=$1 AND seq=$2 AND person=$3 AND NOT recalled AND (kind<>'chat' OR seq>since_seq)").bind(r).bind(seq).bind(u.id).fetch_optional(&mut *tx).await.map_err(err)?.ok_or(DENIED)?;
+        b["evidence"] = json!(decode(&Vault::load()?, r, n, data)?);
+    }
+
     if b["op"] == "report" {
         let source = if !b["seq"].is_null() {
             "message"
@@ -322,7 +400,8 @@ async fn read(
         if out["team"]["joined"] == true && !matches!(f.view.as_str(), "requests" | "members") {
             let kind = if f.view == "chat" { "chat" } else { "board" };
             let posts:Vec<(Uuid,Vec<u8>,Value)>=sqlx::query_as("SELECT nonce,body,jsonb_build_object('seq',seq,'name',CASE WHEN p.legacy THEN p.name ELSE a.nickname END,
- 'byline',CASE WHEN NOT p.legacy THEN campus.signature(a,NULL::campus.event_org) END,'own',author=$2,'created',p.created,'reply',reply,'kind',kind,'nonce',nonce)
+ 'byline',CASE WHEN NOT p.legacy THEN campus.signature(a,NULL::campus.event_org) END,'own',author=$2,'created',floor(p.created)::bigint,'reply',reply,'kind',kind,'nonce',nonce,
+ 'recalled',p.recalled,'isInitiator',EXISTS(SELECT FROM teams.publisher i WHERE i.room=p.room AND i.account=u.account AND i.org IS NULL))
  FROM (
  (SELECT p.* FROM teams.post p JOIN teams.member m USING(room) WHERE p.room=$1 AND m.person=$2 AND
  kind=$3 AND ($3<>'chat' OR seq>since_seq) AND ($4=0 OR seq<$4) AND seq>$5
@@ -354,14 +433,14 @@ async fn read(
         return Ok(Json(out).into_response());
     }
     let items:Vec<Value>=match f.view.as_str(){
- "alerts"=>sqlx::query_scalar("SELECT jsonb_build_object('id',id,'label',label,'room',room) FROM teams.alert WHERE person=$1 ORDER BY id DESC LIMIT 100").bind(u.id).fetch_all(db).await,
+ "alerts"=>sqlx::query_scalar(include_str!("team_alerts.sql")).bind(u.id).fetch_all(db).await,
  "mine"=>{
  out["requests"]=json!(sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',a.id,'room',t.id,'title',info->>'title','reason',a.reason,'state',
  CASE WHEN a.state<>'pending' THEN a.state WHEN closed OR (info->>'deadline')::bigint<=extract(epoch from now()) THEN 'expired'
  WHEN seats>=(info->>'capacity')::int THEN 'waiting' ELSE 'pending' END) FROM teams.request a JOIN teams.room t ON t.id=a.room WHERE person=$1 AND NOT hidden AND finish>extract(epoch from now())-604800 ORDER BY a.id DESC")
  .bind(u.id).fetch_all(db).await.map_err(err)?);
  sqlx::query_scalar("SELECT t.card||jsonb_build_object('leader',leader=$1,'draft',CASE WHEN leader=$1 THEN draft END,'pending',version IS NOT NULL,'noteAdmin',note,
- 'unread',(SELECT count(*) FROM teams.post WHERE room=t.id AND kind='chat' AND seq>m.seen AND author<>$1),
+ 'muted',m.muted,'unread',(SELECT count(*) FROM teams.post WHERE room=t.id AND kind='chat' AND NOT recalled AND seq>m.seen AND author<>$1),
  'waiting',CASE WHEN leader=$1 AND NOT closed AND (info->>'deadline')::bigint>extract(epoch from now()) THEN (SELECT count(*) FROM teams.request WHERE room=t.id AND state='pending') ELSE 0 END)
  FROM teams.member m JOIN teams.published t ON t.id=m.room WHERE m.person=$1 AND NOT hidden AND finish>extract(epoch from now())-604800 ORDER BY finish>extract(epoch from now()) DESC,finish")
  .bind(u.id).fetch_all(db).await
@@ -424,7 +503,7 @@ async fn hall(s: &Accounts, u: User, f: Filter) -> Result<Response, Code> {
     }
     let mut out: Value = serde_json::from_slice(&body).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let (mine,colleges,orgs):(Value,Vec<String>,Value)=sqlx::query_as("SELECT jsonb_build_object(
-        'unread',coalesce(sum((SELECT count(*) FROM teams.post p WHERE p.room=t.id AND p.kind='chat' AND p.seq>m.seen AND p.author<>$1)),0),
+        'unread',coalesce(sum((SELECT count(*) FROM teams.post p WHERE p.room=t.id AND p.kind='chat' AND NOT p.recalled AND p.seq>m.seen AND p.author<>$1)),0),
         'waiting',coalesce(sum(CASE WHEN t.leader=$1 AND NOT t.closed AND (t.info->>'deadline')::bigint>extract(epoch from now())
             THEN (SELECT count(*) FROM teams.request a WHERE a.room=t.id AND a.state='pending') ELSE 0 END),0)),
         ARRAY(SELECT DISTINCT c.name FROM campus.colleges c JOIN campus.campuses s ON s.id=c.campus WHERE s.school='hitwh' ORDER BY 1),

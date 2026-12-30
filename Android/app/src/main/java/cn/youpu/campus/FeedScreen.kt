@@ -17,8 +17,12 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -191,14 +195,15 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
             }
             if (search) SocialSearch(filter.q, if (jobs) "搜索企业、岗位或专业" else "搜索标题或发布单位",
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), { filter = filter.copy(q = it.take(128)) })
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)
-                .background(colors.surface.copy(.9f), CircleShape).horizontalScroll(rememberScrollState())
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(CircleShape)
+                .background(colors.surface.copy(.9f)).horizontalScroll(rememberScrollState())
                 .padding(horizontal = 5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 for (key in tabs) {
                     SocialChoice(channels[key] ?: "全部", filter.channel == key) { filter = filter.copy(channel = key) }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
                 if (jobs) {
                     Row(Modifier.clickable { filter = filter.copy(activeOnly = !filter.activeOnly) },
                         verticalAlignment = Alignment.CenterVertically) {
@@ -206,7 +211,6 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
                         Text(" 仅看有效", fontSize = 14.sp)
                     }
                 } else Text("本学期 · 最新发布", color = colors.onSurfaceVariant, fontSize = 13.sp)
-                Spacer(Modifier.weight(1f))
                 if (jobs) TextButton({ sorting = true }) { Text("栏目排序") }
                 TextButton(enabled = owner != null && term.isNotBlank() && !marking && !loading && rows.isNotEmpty(),
                     onClick = {
@@ -225,7 +229,7 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
             }
             PullToRefreshBox(loading && cacheChecked && !hasPreview && rows.isEmpty() && next == null, ::reload, Modifier.weight(1f)) {
                 LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(14.dp, 4.dp, 14.dp, 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val last = checked[filter.channel]
                     if (last != null && warnings.isEmpty()) item {
                         Text("上次更新 $last", color = colors.onSurfaceVariant, fontSize = 13.sp)
@@ -287,26 +291,30 @@ internal fun TabOrder(title: String, current: List<String>, defaults: List<Strin
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ArticleCard(a: Article, now: Instant, read: Boolean, open: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val label = deadlineLabel(a.until, a.channel == "fair", now)
-    Surface(onClick = open, shape = feedShape, color = c.surface, modifier = Modifier.fillMaxWidth().mintPress()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!read) Box(Modifier.padding(end = 6.dp).size(7.dp).background(c.primary, CircleShape))
-                Text(channels[a.channel].orEmpty(), Modifier.background(c.primaryContainer, CircleShape)
-                    .padding(horizontal = 9.dp, vertical = 3.dp), color = c.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                if (label != null) Text(label + "   ", color = if (label.startsWith("已")) c.onSurfaceVariant else c.error, fontSize = 13.sp)
+    Surface(onClick = open, shape = feedShape, color = c.surface, modifier = Modifier.fillMaxWidth().mintPress()
+        .semantics { stateDescription = if (read) "已读" else "未读" }) {
+        Column(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!read) Box(Modifier.padding(end = 6.dp).size(7.dp).background(c.primary, CircleShape))
+                    Text(channels[a.channel].orEmpty(), color = c.primary, style = MaterialTheme.typography.labelLarge)
+                }
                 Text(a.date.format(DateTimeFormatter.ofPattern("MM-dd")), color = c.onSurfaceVariant, fontSize = 13.sp)
+                if (label != null) Text(label, Modifier.background(c.primaryContainer, CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = if (label.startsWith("已")) c.onSurfaceVariant else c.onPrimaryContainer, fontSize = 13.sp)
             }
             Text(a.title, fontSize = 17.sp, lineHeight = 25.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
                 color = if (read) c.onSurfaceVariant else c.onSurface, fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold)
-            a.publisher?.takeIf { it != a.title }?.let {
-                Text(it, color = c.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            a.preview().takeIf { it.isNotBlank() }?.let {
+            val snippet = remember(a) { listOfNotNull(a.publisher?.takeIf { it != a.title && it.isNotBlank() },
+                a.preview().takeIf { it.isNotBlank() }).joinToString("  ·  ") }
+            snippet.takeIf { it.isNotBlank() }?.let {
                 Text(it, color = c.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -363,7 +371,8 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
         return
     }
     val paragraphs = remember(a.body) { a.body.orEmpty().lines().filter { it.isNotBlank() } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 40.dp),
+    val large = LocalDensity.current.fontScale >= 1.25f
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 48.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -375,7 +384,10 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
                     Column(Modifier.fillMaxWidth().background(c.background, feedShape).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         for ((key, name) in factNames) a.facts[key]?.let { value ->
-                            Row {
+                            if (large) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(name, color = c.primary, style = MaterialTheme.typography.labelLarge)
+                                Text(value, style = MaterialTheme.typography.bodyLarge)
+                            } else Row {
                                 Text(name, Modifier.width(86.dp), fontSize = 14.sp, color = c.onSurfaceVariant)
                                 Text(value, lineHeight = 23.sp, fontSize = 15.sp)
                             }
@@ -399,7 +411,7 @@ private fun FeedDetail(model: CampusModel, id: String, now: Instant, term: Strin
         }
         items(paragraphs) { paragraph ->
             androidx.compose.foundation.text.selection.SelectionContainer {
-                Text(paragraph, fontSize = 17.sp, lineHeight = 29.sp)
+                Text(paragraph, fontSize = 17.sp, lineHeight = 30.sp)
             }
         }
         if (verified != null && validArticleLink(a.link)) item {

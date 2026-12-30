@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private val model by viewModels<CampusModel>()
     private val pairing = mutableStateOf(if (BuildConfig.PAIRED_API) "" else null)
+    internal val widgetLink = mutableStateOf<Pair<String,String>?>(null)
     internal val dailyLink = mutableStateOf(false)
     internal val friendLink = mutableStateOf(false)
     internal val messageLink = mutableStateOf<Pair<String,String>?>(null)
@@ -33,6 +34,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        widgetLink.value = widgetTarget(intent)
         messageLink.value = messageTarget(intent)
         dailyLink.value = intent.action == OPEN_DAILY
         friendLink.value = intent.action == OPEN_FRIENDS
@@ -48,6 +50,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) widgetLink.value = widgetTarget(intent)
         if (savedInstanceState == null) messageLink.value = messageTarget(intent)
         dailyLink.value = savedInstanceState == null && intent.action == OPEN_DAILY
         friendLink.value = savedInstanceState == null && intent.action == OPEN_FRIENDS
@@ -60,7 +63,13 @@ class MainActivity : ComponentActivity() {
             if (pairing.value == null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.visibility(true)
         }
         setContent {
-            MintTheme {
+            MintTheme(if (pairing.value == null) model.reader ?: GUEST else GUEST) {
+                val dark=campusDark()
+                androidx.compose.runtime.SideEffect {
+                    val bars=androidx.core.view.WindowCompat.getInsetsController(window,window.decorView)
+                    bars.isAppearanceLightStatusBars=!dark
+                    bars.isAppearanceLightNavigationBars=!dark
+                }
                 val colors = MaterialTheme.colorScheme
                 Surface(color = colors.background) {
                     val message = pairing.value

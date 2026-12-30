@@ -57,12 +57,13 @@ fun CampusScreen(model: CampusModel) {
     }
     if (model.restoring) return
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding(),
+    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+        listOf(colors.primaryContainer,colors.background,colors.surface))).safeDrawingPadding().imePadding(),
         contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 500.dp).fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 18.dp)) {
             if (model.stage.isEmpty()) {
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))) {
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))) {
                     Image(painterResource(R.drawable.mint_coast), null, Modifier.fillMaxWidth().aspectRatio(2.55f),
                         contentScale = ContentScale.Crop)
                     Row(Modifier.align(Alignment.CenterStart).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -73,7 +74,7 @@ fun CampusScreen(model: CampusModel) {
                 }
                 Spacer(Modifier.height(14.dp))
             }
-            Column(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(22.dp))
+            Column(Modifier.fillMaxWidth().background(colors.surface.copy(alpha=.94f), RoundedCornerShape(24.dp))
                 .animateContentSize().padding(16.dp)) {
                 if (model.stage.isNotEmpty()) SchoolChallenge(model)
                 else LoginForm(model) { guestEntry = true }

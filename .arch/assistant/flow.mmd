@@ -1,7 +1,7 @@
 ---
 title: 奶蛙 · 问答、工具与用户动作
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt Android/app/src/main/java/cn/youpu/campus/ModelUsage.kt harmony/entry/src/main/ets/AssistantPanel.ets web/src/Assistant.tsx harmony/entry/src/main/ets/ModelData.ets harmony/entry/src/main/ets/ModelPanel.ets harmony/entry/src/main/ets/ModelService.ets harmony/entry/src/main/ets/ModelTools.ets harmony/entry/src/main/ets/ModelReplyData.ets harmony/entry/src/main/ets/ModelReply.ets harmony/entry/src/main/ets/ModelPicture.ets harmony/entry/src/main/ets/BoardPhoto.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/AssistantSession.kt Android/app/src/main/java/cn/youpu/campus/AssistantTools.kt Android/app/src/main/java/cn/youpu/campus/AssistantApi.kt Android/app/src/main/java/cn/youpu/campus/ModelUsage.kt harmony/entry/src/main/ets/AssistantPanel.ets web/src/Assistant.tsx harmony/entry/src/main/ets/ModelData.ets harmony/entry/src/main/ets/ModelPanel.ets harmony/entry/src/main/ets/ModelService.ets harmony/entry/src/main/ets/ModelTools.ets harmony/entry/src/main/ets/ModelReplyData.ets harmony/entry/src/main/ets/ModelReply.ets harmony/entry/src/main/ets/ModelPicture.ets harmony/entry/src/main/ets/BoardPhoto.ets Android/app/src/main/java/cn/youpu/campus/AssistantComposer.kt Android/app/src/main/java/cn/youpu/campus/AssistantMarkdown.kt Android/app/src/main/java/cn/youpu/campus/AssistantReply.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendPortrait.kt web/src/libraryPreview.ts web/src/Tools.tsx
 %% @test harmony/test/modelTools.test.mjs | a provider proposal cannot read or resubmit on its own and round four has no tools | 模型不能擅自读取或提交资料，第四轮关闭工具
 %% @test harmony/test/modelReply.test.mjs | single image requests carry no credentials and reject redirects, oversized images and stale pages | 外部配图按张加载，禁用跳转、缓存和凭据
 %% @test harmony/test/model.test.mjs | home follow-up contains only selected facts and complete turns, rechecks on consent and before showing results | 建议追问逐次确认，撤权停止
@@ -10,6 +10,7 @@ title: 奶蛙 · 问答、工具与用户动作
 %% @adr docs/decisions/ADR-0006-奶蛙本机工具与主动分析.md
 %% @platform Android | 流式问答，按授权使用本机校园工具
 %% @platform 鸿蒙 | 自带模型多轮文字与流式图文回复。手选单图或勾选校园工具后按本题单独预览，逐次确认。首页追问只带所选建议与本页追问
+%% @test Android/app/src/test/java/cn/youpu/campus/ModelUsageTest.kt | pastedKeysMustContainOnlyVisibleCharactersAndNeverClearStoredInput | 无效粘贴不覆盖密钥
 flowchart TD
     Advice["鸿蒙首页继续追问"] --> Recheck["复核选中事实与当前授权"]
     Recheck -->|仍有效| Context
@@ -32,3 +33,6 @@ flowchart TD
     Local --> Reply
     Reply -->|外部配图| Image["先显示域名，确认完整地址后单独获取限尺寸图片"]
     Reply -->|建议业务变更| Approve["用户确认后交所属业务执行"]
+    Key["手动输入或主动粘贴密钥"] --> Validate{"可见字符且非空？"}
+    Validate -->|是| Secret["仅交原有本机加密配置保存"]
+    Validate -->|否| Reject["拒绝无效粘贴并保留原输入"]

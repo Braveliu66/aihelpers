@@ -134,7 +134,7 @@ internal fun TaskCheck(title: String, done: Boolean, enabled: Boolean,
                        action: String = if (done) "恢复" else "完成", toggle: (Boolean) -> Unit) {
     val c = MaterialTheme.colorScheme
     val fill by animateFloatAsState(if (done) 1f else 0f, tween(175))
-    val stroke = if (isSystemInDarkTheme()) Color(0xFFB3BEC0) else Color(0xFFAFBBBE)
+    val stroke = if (campusDark()) Color(0xFFB3BEC0) else Color(0xFFAFBBBE)
     Box(Modifier.width(33.dp).heightIn(min = 46.dp).mintPress()
         .toggleable(done, enabled = enabled, role = Role.Checkbox, onValueChange = toggle)
         .semantics { contentDescription = action + title }, contentAlignment = Alignment.CenterStart) {
@@ -189,7 +189,7 @@ private fun TaskRow(session: JournalSession, task: LocalTask, today: LocalDate, 
                         value = true
                     }
                 }
-                val orange = if (isSystemInDarkTheme()) Color(0xFFFFA44C) else Color(0xFFC44A00)
+                val orange = if (campusDark()) Color(0xFFFFA44C) else Color(0xFFC44A00)
                 Text(label, Modifier.padding(start = 8.dp).clearAndSetSemantics { contentDescription = "截止 $label" },
                     fontSize = 12.sp, color = if (soon && !done) orange else c.onSurfaceVariant)
             }
@@ -199,7 +199,7 @@ private fun TaskRow(session: JournalSession, task: LocalTask, today: LocalDate, 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TaskEditor(session: JournalSession, today: LocalDate, close: () -> Unit) {
+internal fun TaskEditor(session: JournalSession, today: LocalDate, close: () -> Unit) {
     var title by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(today) }
     val context = LocalContext.current

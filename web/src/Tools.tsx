@@ -20,12 +20,12 @@ import { usePlannerSearch } from './Planner'
 import { demos, seedNotes } from './libraryData'
 import { useLibrarySearch } from './Library'
 
-const features: Record<string, string[]> = {
+export const features: Record<string, string[]> = {
   校园: ['通知公告', '学术讲座', '留学咨询', '信息公开', '校招信息', 'AI 日报', '校园知识库'],
   教务: ['课程表', '考试安排', '成绩', '学分绩与排名', '空闲教室', '教务个人数据', '同步管理'],
   学习规划: ['日历', '待办清单', '目标与规划', '番茄专注', '每日复盘', '学习统计'],
   资料库: ['全部资料', '课程资料', '文件夹', '笔记', '批注', '标签', '集合', '收件箱', '回收站'],
-  校园生活: ['闲置集市', '好物与美食', '经验分享与求助', '同频交友'],
+  校园生活: ['闲置集市', ...(isLive ? ['临时组队'] : []), '好物与美食', '经验分享与求助', '同频交友'],
   奶蛙助手: ['新对话', '历史对话', '独立对话', '记忆', '技能', '关注', '计划草案', '模型与费用'],
   个人设置: ['账号与身份', '设备', '消息订阅', '隐私授权', '数据同步', '缓存', '导出', '外观'],
 }
@@ -272,7 +272,7 @@ function Switch({ checked, label, change }: { checked: boolean; label: string; c
 export function exportCopy(h: Host) {
   if (!h.board.ready) return h.toast('请等待本机待办加载完成后再导出')
   const pairs = Object.keys(localStorage)
-    .filter((k) => k.startsWith(storageKey('')))
+      .filter((k) => k.startsWith(storageKey('')) && k !== storageKey('delivered-alerts'))
     .map((k) => [k.slice(storageKey('').length), JSON.parse(localStorage.getItem(k)!)])
   const link = document.createElement('a')
   link.href = URL.createObjectURL(

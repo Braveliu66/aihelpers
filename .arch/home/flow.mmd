@@ -1,7 +1,7 @@
 ---
 title: 首页 · 本机先显示，按栏目核对
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets harmony/entry/src/main/ets/HomeLayout.ets harmony/entry/src/main/ets/HomeSummary.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/Important.ets harmony/entry/src/main/ets/ExamBoardData.ets harmony/entry/src/main/ets/GoalData.ets harmony/entry/src/main/ets/Favorites.ets
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/Dashboard.kt Android/app/src/main/java/cn/youpu/campus/HomeCards.kt Android/app/src/main/java/cn/youpu/campus/Important.kt web/serve.mjs web/src/Home.tsx harmony/entry/src/main/ets/Home.ets harmony/entry/src/main/ets/HomeLayout.ets harmony/entry/src/main/ets/HomeSummary.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/Important.ets harmony/entry/src/main/ets/ExamBoardData.ets harmony/entry/src/main/ets/GoalData.ets harmony/entry/src/main/ets/Favorites.ets Android/app/src/main/java/cn/youpu/campus/CampusAppearance.kt Android/app/src/main/java/cn/youpu/campus/CampusWidgets.kt web/src/Appearance.tsx web/src/glass.css Android/app/src/main/java/cn/youpu/campus/CampusTools.kt Android/app/src/main/java/cn/youpu/campus/CoastDial.kt Android/app/src/main/java/cn/youpu/campus/WidgetData.kt Android/app/src/main/java/cn/youpu/campus/WidgetLayout.kt Android/app/src/main/java/cn/youpu/campus/WidgetGallery.kt Android/app/src/main/java/cn/youpu/campus/MintTheme.kt Android/app/src/main/java/cn/youpu/campus/MainActivity.kt web/src/main.tsx
 %% @test harmony/test/session.test.mjs | pinned tools keep empty selections and order by account without changing guest and demo | 常用功能按账号保存，允许清空
 %% @test Android/app/src/test/java/cn/youpu/campus/HomeLayoutTest.kt | editingNeverChangesSavedLayoutUntilSave | 仅保存后更新首页布局
 %% @test harmony/test/academic.test.mjs | a delayed home snapshot cannot overwrite a new account | 鸿蒙首页迟到的快照不能覆盖新账号
@@ -18,9 +18,17 @@ title: 首页 · 本机先显示，按栏目核对
 %% @platform 学生 Web | 本机账号先显示待办，远端核对通过后加载获准栏目
 %% @adr docs/decisions/ADR-0012-奶蛙工作台与联合规划.md
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
+%% @adr docs/decisions/ADR-0015-学生界面与消息送达.md
+%% @test Android/app/src/test/java/cn/youpu/campus/CampusWidgetTest.kt | widgetPrivacyHidesLabelsWithoutChangingSourceRecords | 桌面遮挡正文不改源记录
+%% @test Android/app/src/test/java/cn/youpu/campus/CampusWidgetTest.kt | widgetsDoNotAcceptStaleOrPausedTaskActions | 待办失效后不执行桌面旧动作
 flowchart TD
     Enter["打开首页或回到前台"] --> Scope["识别本机身份与可用范围"]
     Scope --> Layout["读取布局、常用入口和本机待办"]
+    Scope --> Theme["按账号加载配色与明暗偏好"]
+    Theme --> Show
+    Theme --> Widgets["Android 按尺寸与隐私选项绘制桌面卡片"]
+    Widgets -->|用户操作，复核账号与当前记录| Owner
+    Widgets -->|退出或切号| Clear["清除上一账号的桌面数据"]
     Scope --> Verify["核对在线身份与栏目版本"]
     Verify -->|获准| Facts["更新课程、考试、资讯与活动卡片"]
     Verify -->|失效| Hide["隐藏失去权限的内容"]

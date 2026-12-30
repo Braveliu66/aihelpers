@@ -2,10 +2,14 @@ use super::{
     db_error, session,
     social::{conversation, ok, touch},
 };
-use crate::{auth::Reply, market::Market};
+use crate::{
+    auth::Reply,
+    market::Market,
+    recalls::{Chat, Thread},
+};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -17,6 +21,11 @@ use uuid::Uuid;
 pub(super) fn routes() -> Router<Market> {
     Router::new()
         .route("/conversations/{id}/messages", post(send))
+        .route(
+            "/conversations/{id}/messages/{message}/recall",
+            post(recall),
+        )
+        .route("/recalls", get(recalls))
         .route("/messages/pending", get(pending))
         .route("/messages/ack", post(ack))
 }
@@ -26,6 +35,37 @@ pub(super) fn routes() -> Router<Market> {
 struct SendText {
     client_id: Uuid,
     text: String,
+}
+
+async fn recalls(State(s): State<Market>, h: HeaderMap, Query(q): Query<Thread>) -> Reply {
+    let owner = session(&s.db, &h).await?;
+    let mut tx = s.db.begin().await.map_err(db_error)?;
+    conversation(&mut tx, owner, q.thread).await?;
+    Chat::Friend.list(&mut tx, q.thread, owner).await
+}
+async fn recall(
+    State(s): State<Market>,
+    h: HeaderMap,
+    Path((thread, id)): Path<(Uuid, Uuid)>,
+) -> Reply {
+    let owner = session(&s.db, &h).await?;
+    let mut tx = s.db.begin().await.map_err(db_error)?;
+    let (peer, _) = conversation(&mut tx, owner, thread).await?;
+    if Chat::Friend.apply(&mut tx, thread, owner, id).await? {
+        sqlx::query(
+            "INSERT INTO friendship.event(account,kind,ref,message_id)
+            SELECT account,'recall',$2,$3 FROM unnest($1::bigint[]) account ORDER BY account",
+        )
+        .bind([owner, peer])
+        .bind(thread)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    }
+    tx.commit().await.map_err(db_error)?;
+    let _ = purge(&s, Some(peer)).await;
+    ok()
 }
 
 async fn send(
@@ -41,8 +81,8 @@ async fn send(
     }
     let mut tx = s.db.begin().await.map_err(db_error)?;
     let (peer, school) = conversation(&mut tx, sender, thread).await?;
-    if let Some((id, at)) = sqlx::query_as::<_, (Uuid, i64)>(
-        "SELECT id,floor(extract(epoch FROM sent_at)*1000)::bigint
+    if let Some((id, at, recalled)) = sqlx::query_as::<_, (Uuid, i64, bool)>(
+        "SELECT id,floor(extract(epoch FROM sent_at)*1000)::bigint,recalled_at IS NOT NULL
          FROM friendship.delivery WHERE sender=$1 AND client_id=$2 AND thread=$3",
     )
     .bind(sender)
@@ -53,7 +93,7 @@ async fn send(
     .map_err(db_error)?
     {
         return Ok(Json(
-            json!({"id":id,"thread":thread,"at":at,"clientId":msg.client_id}),
+            json!({"id":id,"thread":thread,"at":at,"clientId":msg.client_id,"recalled":recalled}),
         ));
     }
     let (id, at): (Uuid, i64) = sqlx::query_as(
@@ -72,21 +112,31 @@ async fn send(
     s.relays
         .put(&school, id, thread, sender, peer, text)
         .await?;
-    touch(&mut tx, thread, peer, "message").await?;
+    touch(&mut tx, thread, peer, "message", Some(id)).await?;
     tx.commit().await.map_err(db_error)?;
     Ok(Json(
-        json!({"id":id,"thread":thread,"at":at,"clientId":msg.client_id}),
+        json!({"id":id,"thread":thread,"at":at,"clientId":msg.client_id,"recalled":false}),
     ))
 }
 
-async fn pending(State(s): State<Market>, h: HeaderMap) -> Reply {
+#[derive(Deserialize)]
+struct Pending {
+    thread: Option<Uuid>,
+    after: Option<Uuid>,
+}
+
+async fn pending(State(s): State<Market>, h: HeaderMap, Query(query): Query<Pending>) -> Reply {
     let owner = session(&s.db, &h).await?;
     let mut batch: Vec<(Uuid, String, bool)> = sqlx::query_as(
         "SELECT d.id,t.school,d.status='waiting' AND d.sent_at>now()-interval '72 hours'
          FROM friendship.delivery d JOIN friendship.active_thread t ON t.id=d.thread
-         WHERE recipient=$1 AND status IN ('waiting','expired') ORDER BY d.id LIMIT 101",
+         WHERE recipient=$1 AND status IN ('waiting','expired')
+         AND ($2::uuid IS NULL OR d.thread=$2) AND ($3::uuid IS NULL OR d.id>$3)
+         ORDER BY d.id LIMIT 101",
     )
     .bind(owner)
+    .bind(query.thread)
+    .bind(query.after)
     .fetch_all(&s.db)
     .await
     .map_err(db_error)?;

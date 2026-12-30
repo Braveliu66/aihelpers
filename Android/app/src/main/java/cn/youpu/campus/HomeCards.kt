@@ -177,7 +177,7 @@ internal fun courseFocus(lessons: List<Lesson>, times: Map<Int, Pair<LocalTime, 
 
 @Composable
 private fun BoxScope.CoastBackground(wide: Boolean) {
-    val dark = isSystemInDarkTheme()
+    val dark = campusDark()
     val shade = if (dark) Color(0xFF164650) else Color(0xFFD9F4F5)
     Box(Modifier.matchParentSize().clip(homeRound).background(shade)) {
         Image(painterResource(R.drawable.mint_coast), null, Modifier.matchParentSize(),
@@ -195,7 +195,7 @@ private fun CourseHero(lessons: List<Lesson>?, owner: String, wide: Boolean, sta
     val lesson = courseFocus(lessons.orEmpty(), times, now)
     val clock = lesson?.let { times[it.slot] }
     val timed = times.values.all { it != null }
-    val dark = isSystemInDarkTheme()
+    val dark = campusDark()
     val ink = if (dark) Color(0xFFE6F4F5) else Color(0xFF0E2731)
     val accent = if (dark) Color(0xFF85CED1) else Color(0xFF005E70)
     val title = when {

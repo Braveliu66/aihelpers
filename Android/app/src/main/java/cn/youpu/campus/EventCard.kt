@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun EventFeature(board: EventBoard,choice: EventChoice,pick: EventPick?,open: ()->Unit) {
-    val night = isSystemInDarkTheme()
+    val night = campusDark()
     val ink = if (night) Color(0xFFEAFAFF) else Color(0xFF113F4B)
     val backdrop = if (night) listOf(Color(0xFF153A47),Color(0xFF255B65)) else listOf(Color(0xFFDBF7F0),Color(0xFFABE3E9))
     Box(Modifier.fillMaxWidth().mintPress().clip(RoundedCornerShape(25.dp)).background(Brush.linearGradient(backdrop))

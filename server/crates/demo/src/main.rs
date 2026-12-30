@@ -1,4 +1,5 @@
 mod moderation;
+mod recalls;
 mod appearance;
 mod auth;
 mod tasks;
@@ -261,6 +262,14 @@ async fn init(db: &PgPool) -> Result<(), sqlx::Error> {
             sqlx::raw_sql(script).execute(&mut *tx).await?;
         }
     }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('market.market_recalls') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/048_chat_recall.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await
 }
 
@@ -325,6 +334,10 @@ fn shared_api(
         .route("/api/v1/school/{section}/refresh", post(school::refresh))
         .route("/api/v1/school/jobs/{job}/cancel", post(school::cancel))
         .layer(DefaultBodyLimit::max(2048))
+        .route(
+            "/api/v1/campus/article-titles",
+            post(campus::titles).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/v1/feedback", post(feedback::submit).layer(DefaultBodyLimit::max(16 * 1024)))
         .merge(appearance::routes())
         .merge(tasks::routes())

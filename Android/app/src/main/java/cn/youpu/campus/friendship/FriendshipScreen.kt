@@ -129,9 +129,9 @@ internal fun FriendIdentity(peer: JSONObject) {
 }
 
 @Composable
-internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession, close: () -> Unit) {
-    var page by remember { mutableStateOf("同频交友") }
-    var thread by remember { mutableStateOf("") }
+internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession, initialThread: String? = null, close: () -> Unit) {
+    var page by remember(initialThread) { mutableStateOf(if (initialThread.isNullOrBlank()) "同频交友" else "聊天") }
+    var thread by remember(initialThread) { mutableStateOf(initialThread.orEmpty()) }
     var result by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
     val status = vm?.status?.collectAsState()?.value
@@ -166,9 +166,12 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession,
                 Modifier.mintPress(), enabled = !vm.busy && progress.pending == null) { Text("刷新") }
         }
         vm?.error?.let { Text(it,Modifier.padding(horizontal = 18.dp),color = colors.error) }
-        key(page,reload,status?.optBoolean("eligible")) {
-            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().mintEnter(page).verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp,vertical = 10.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        key(vm,page,thread,reload,status?.optBoolean("eligible")) {
+            val chatting = page == "聊天" && status?.optBoolean("eligible") == true &&
+                !status.optBoolean("paused") && vm?.offline == null
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().mintEnter(page)
+                .then(if (chatting) Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState()))
+                .padding(horizontal = 14.dp,vertical = 8.dp),verticalArrangement = Arrangement.spacedBy(if (chatting) 0.dp else 12.dp)) {
                 when {
                     vm == null -> {
                         FriendPanel(accent = true) {
@@ -219,7 +222,7 @@ internal fun FriendshipScreen(vm: FriendshipViewModel?, journal: JournalSession,
                         open("同频交友")
                     }) { back() }
                 }
-                Spacer(Modifier.height(24.dp))
+                if (!chatting) Spacer(Modifier.height(24.dp))
             }
         }
     }

@@ -1,7 +1,7 @@
 ---
 title: 浏览复用 · 区分可清理副本与业务记录
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/ContentCache.kt web/src/browseCache.ts harmony/entry/src/main/ets/ContentCache.ets server/crates/demo/src/browse.rs
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/DeviceSession.kt Android/app/src/main/java/cn/youpu/campus/ContentCache.kt web/src/browseCache.ts web/src/client.ts harmony/entry/src/main/ets/ContentCache.ets server/crates/demo/src/browse.rs
 %% @test Android/app/src/test/java/cn/youpu/campus/ContentCacheTest.kt | previewNeedsVisitAndOnlineCheckInTheSameSession | 只读预览要求同会话已访问并已在线核验
 %% @test harmony/test/session.test.mjs | clearing browse data does not remove school, drafts or study records | 鸿蒙清理浏览缓存不删教务、草稿与学习记录
 flowchart TD
@@ -12,5 +12,6 @@ flowchart TD
     Key --> Check["向服务核对权限与版本"]
     Check -->|内容未变| Keep["Android 普通浏览命中续存七天，业务到期优先"]
     Check -->|获准且有更新| Replace["用当前结果替换副本"]
+    Check -->|网页组队提醒、我的队伍或交友目录被拒| Scope["清除对应模块副本，独立核验教务和资讯"]
     Check -->|拒绝或切换身份| Drop["停止展示受限副本"]
     Clear["本人清理浏览缓存"] --> Only["保留独立管理的待办、原件和消息记录"]

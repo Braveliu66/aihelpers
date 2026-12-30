@@ -1,7 +1,8 @@
 ---
 title: 同频交友 · 从自愿报名到双方建立联系
 ---
-%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets server/crates/demo/src/friendship/moderation.rs server/crates/admin/src/friendship.rs server/crates/demo/src/moderation/reports.rs
+%% 核对依据（仓库根目录） server/crates/demo/src/friendship/mod.rs server/crates/demo/src/friendship/rounds.rs server/crates/demo/src/friendship/social.rs server/crates/demo/src/friendship/matching/mod.rs server/crates/demo/src/friendship/matching/scoring.rs server/crates/demo/src/friendship/matching/activities.rs server/migrations/040_pairing.sql Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipScreen.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipRepository.kt harmony/entry/src/main/ets/Friends.ets harmony/entry/src/main/ets/FriendSocial.ets harmony/entry/src/main/ets/FriendSocialData.ets harmony/entry/src/main/ets/FriendsData.ets harmony/entry/src/main/ets/FriendsEditor.ets server/crates/demo/src/friendship/moderation.rs server/crates/admin/src/friendship.rs server/crates/demo/src/moderation/reports.rs server/migrations/048_chat_recall.sql server/crates/demo/src/recalls.rs server/crates/demo/src/friendship/chat.rs server/crates/demo/src/friendship/events.rs Android/app/src/main/java/cn/youpu/campus/ChatBubbles.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendChat.kt Android/app/src/main/java/cn/youpu/campus/friendship/FriendshipViewModel.kt web/src/Friends.tsx web/src/FriendConversation.tsx web/src/FriendShared.tsx web/src/friends.css web/serve.mjs web/friend_smoke.py
+%% @test server/crates/demo/src/friendship/social_tests.rs | mutual_delivery_expiry_permissions_and_events | 交友撤回需有效关系和发送人，双向事件与补查
 %% @test harmony/test/friends.test.mjs | school sign-in or binding replaces separate verification, gender is required for matching | 教务登录或有效绑定，匹配还需性别资料
 %% @test harmony/test/friendSocial.test.mjs | explicit task import checks confirmation, end, revision, epoch and unique origin including trashed tasks | 确认邀约后方可导入，过期或重复不得新增
 %% @test harmony/test/friendSocial.test.mjs | lost authorization, a failed task store or account change cannot be reported as successful import | 撤权、写入失败或切号时不得报告导入成功
@@ -14,6 +15,7 @@ title: 同频交友 · 从自愿报名到双方建立联系
 %% @test harmony/test/friends.test.mjs | the two optional prompts skip old answers and stop after completion | 补答跳过已答题
 %% @adr docs/decisions/ADR-0014-鸿蒙原生预览.md
 %% @pattern 消息收妥 | 接收设备持久化后确认，切号中止，改约需另行同意
+%% @platform 学生 Web | 仅打开当前会话时读取可领取内容，按消息编号分页，不发送收妥回执
 %% @platform Android | 按轮次推荐与互选，画像草稿需要授权
 %% @platform 鸿蒙 | 主动确认才导入本机待办，后续改约需手动调整
 flowchart TD
@@ -35,6 +37,10 @@ flowchart TD
     Round -->|有候选| Pick["看卡后停止临期提醒，七十二小时内双方独立决定"]
     Pick -->|互选成立| Chat["建立关系与会话"]
     Pick -->|未互选或到期| None
+    Chat -->|打开网页会话| Pending["按当前会话和游标领取可见消息，再次核对关系"]
+    Pending -->|关系失效或切号| Clear["停止读取并清除网页会话内容"]
+    Chat -->|本人两分钟内撤回文字| Recall["核对关系，撤销中转与未读，已提交的证据独立保留"]
+    Recall --> Events["双方收到含会话和消息编号的事件，按会话补查并清除本机正文"]
     Chat --> Invite["双方确认邀约，改约需重新同意"]
     Invite -->|鸿蒙本人另行确认添加| Import["复核当前邀约版本、时效和待办版本"]
     Import -->|有效且来源未导入| Task["保存本机待办，后续改约需手动调整"]

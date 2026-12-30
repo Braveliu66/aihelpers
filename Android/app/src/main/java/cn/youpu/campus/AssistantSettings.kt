@@ -6,9 +6,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -30,6 +33,39 @@ internal class ApiEditor(val saved: AssistantConfig?, main: Boolean) {
         val key = secret.ifBlank { if (reuse) saved!!.secret else "" }
         AssistantConfig(base,model,key,window.toInt(),compression,custom)
     }.getOrNull()
+}
+
+internal fun pastedModelKey(raw: CharSequence?) =
+    raw?.toString()?.trim()?.takeIf { value -> value.isNotEmpty() && value.all { it.code in 33..126 } }
+
+@Composable
+internal fun ModelKeyField(value: String, label: String, change: (String) -> Unit) {
+    val context = LocalContext.current
+    var show by remember { mutableStateOf(false) }
+    var invalid by remember { mutableStateOf(false) }
+    fun paste(raw: CharSequence?) {
+        val key = pastedModelKey(raw)
+        invalid = key == null
+        if (key != null) change(key)
+    }
+    OutlinedTextField(value,{ if (it.isEmpty()) { change(""); invalid = false } else paste(it) },
+        Modifier.fillMaxWidth(),label = { Text(label) },
+        singleLine = true, isError = invalid,
+        visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text,
+            capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton({
+                    // 只接收用户主动粘贴的文本，不访问剪贴板内的 URI。
+                    val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                    paste(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text)
+                }) { Text("粘贴") }
+                TextButton({ show = !show }) { Text(if (show) "隐藏" else "显示") }
+            }
+        })
+    if (invalid) Text("请输入单行密钥，不能含空格或换行。", color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -58,10 +94,7 @@ internal fun EditorFields(editor: ApiEditor) {
             label = { Text("HTTPS 地址 · Chat Completions") },singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
         OutlinedTextField(model,{ model = it.trim(); window = defaultWindow(base,model).toString() },Modifier.fillMaxWidth(),label = { Text("模型名") },singleLine = true)
-        OutlinedTextField(secret,{ secret = it.trim() },Modifier.fillMaxWidth(),
-            label = { Text(if (reuse) "API Key · 留空沿用原密钥" else "API Key") },
-            visualTransformation = PasswordVisualTransformation(),singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+        ModelKeyField(secret,if (reuse) "API Key · 留空沿用原密钥" else "API Key") { secret = it }
         OutlinedTextField(window,{ if (it.length <= 7 && it.all(Char::isDigit)) window = it },
             Modifier.fillMaxWidth(),label = { Text("上下文窗口 · Token") },singleLine = true,
             supportingText = { Text("按实际模型填写，支持 2,048 至 4,000,000") },

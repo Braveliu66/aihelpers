@@ -1,5 +1,7 @@
 """Two local sessions against test-service.ps1 -MarketChat. Never use public accounts."""
 import secrets
+import base64
+import os
 from playwright.sync_api import sync_playwright, expect
 from live_smoke import base, sql
 
@@ -18,8 +20,10 @@ def register(browser,name):
     expect(p.locator('.welcome')).to_contain_text(name)
     return p
 
-with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
+path = os.environ.get('WEB_BROWSER')
+with sync_playwright() as pw, pw.chromium.launch(executable_path=path,channel=None if path else 'msedge') as browser:
     seller = register(browser,'测试卖家')
+    seller.on('dialog',lambda d:d.accept())
     buyer = register(browser,'测试买家')
     sql("""INSERT INTO school_identity(school,student,profile_id,account_id)
         SELECT 'hitwh','fixture-chat-seller',uuidv7(),id FROM app_account
@@ -50,4 +54,23 @@ with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
         if sql("select count(*) from market.delivery where status='waiting' and seen")=='2': break
         time.sleep(.4)
     else: raise AssertionError("Expected two seen, unacknowledged relay messages")
-    print('PASS: separate buyer and seller, real local TLS gateway, automatic alert, approval, two-way messages and read receipts without ack')
+    seller.locator('.own .chat-bubble').click(button='right')
+    seller.get_by_role('menuitem',name='撤回').click()
+    for user in (seller,buyer):
+        expect(user.locator('.ll-log')).to_contain_text('撤回了一条消息',timeout=18000)
+        expect(user.locator('.ll-log')).not_to_contain_text('还在，图书馆见。')
+    photo = seller.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+    seller.locator('.trade-picker input').set_input_files({
+        'name':'test.png','mimeType':'image/png','buffer':base64.b64decode(photo)})
+    seller.get_by_role('button',name='发送图片').click()
+    buyer.locator('.trade-thumbnail').wait_for(timeout=18000)
+    seller.locator('.own .chat-bubble').click(button='right')
+    seller.get_by_role('menuitem',name='撤回').click()
+    for user in (seller,buyer):
+        expect(user.locator('.ll-log .trade-thumbnail')).to_have_count(0,timeout=18000)
+        expect(user.locator('.ll-log .chat-stamp').filter(has_text='撤回了一条消息')).to_have_count(2)
+    buyer.reload()
+    expect(buyer.locator('.ll-log .chat-stamp').filter(has_text='撤回了一条消息')).to_have_count(2,timeout=18000)
+    expect(buyer.locator('.ll-log .trade-thumbnail')).to_have_count(0)
+    expect(buyer.locator('.ll-log')).not_to_contain_text('还在，图书馆见。')
+    print('PASS: separate buyer and seller, real local TLS gateway, alert, approval, seen without ack, text and photo recall')

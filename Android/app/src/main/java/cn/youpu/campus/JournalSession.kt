@@ -11,6 +11,7 @@ import java.time.LocalDate
 internal class JournalSession(context: Context, val owner: String, private val signedIn: () -> Boolean) {
     private val db = JournalStore(context, owner)
     val library by lazy { AgentLibrary(context.applicationContext,owner) }
+    val ledger by lazy { ModelLedger(context.applicationContext,owner) }
     val taskSync by lazy { TaskSync(context.applicationContext as android.app.Application, this) }
     fun syncedTasks() { version++ }
     fun syncSettings(enabled: Boolean, files: Boolean) {

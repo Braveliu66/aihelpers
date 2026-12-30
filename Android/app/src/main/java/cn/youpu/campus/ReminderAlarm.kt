@@ -142,7 +142,9 @@ internal suspend fun refreshAlarms(app: Application, owner: String) = localLock.
         fun stamp(time: LocalTime) = day.atTime(time).atZone(beijing).toInstant().toEpochMilli()
         occupied += stamp(start) until stamp(end)
         ranges.add("${stamp(start)}:${stamp(end)}")
-        items += AlarmItem("course",lesson.toString(),lesson.getString("name"),stamp(start),"课程表")
+        val summary=listOf(lesson.getString("name"),lesson.optString("room",""))
+            .filter { it.isNotBlank() && it!="null" }.joinToString(" · ")
+        items += AlarmItem("course",lesson.toString(),summary,stamp(start),"课程表")
     }
     if (ranges != bells.getStringSet("ranges",emptySet())) bells.edit().putStringSet("ranges",ranges).apply()
     for (exam in data.optJSONArray("exams")?.objects().orEmpty()) {
@@ -192,7 +194,7 @@ internal suspend fun refreshAlarms(app: Application, owner: String) = localLock.
             val id = "due:$key:$lead"
             if (id in known.strings(key)) continue
             val title = when (item.type) {
-                "course" -> "即将上课"
+                "course" -> courseAlertTitle(item.at,now)
                 "exam" -> "考试提醒"
                 else -> if (now >= item.at) "待办已到截止时间" else "待办即将截止"
             }

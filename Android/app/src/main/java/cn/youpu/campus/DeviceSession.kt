@@ -71,7 +71,9 @@ internal class DeviceSession(private val app: Application) {
     fun select(owner: String?) {
         ContentCache.resetSession()
         photos.reset()
+        val changed = active.getString("owner",null) != owner
         active.edit().putString("owner", owner).apply()
+        if (changed) app.refreshCampusWidgets()
     }
 
     suspend fun save(account: Account) = lock.withLock {

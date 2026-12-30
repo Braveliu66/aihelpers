@@ -52,8 +52,28 @@ internal class FriendshipRepository(private val app: Application, val owner: Str
             MarketMessage(it, it.getBoolean("mine")).also { message -> require(message.thread == thread) }
         }
 
-    suspend fun history(thread: String) = lock.withLock {
-        if (!active()) emptyList() else load(thread).takeIf { active() }.orEmpty()
+    private val verified = mutableMapOf<String,Int>()
+    suspend fun history(thread: String, recallVersion: Int = 0): List<MarketMessage> {
+        // 旧客户端可能跳过撤回事件后推进游标。重启或目录版本变化时补查本人可见的撤回记录。
+        if (recallVersion > 0 && verified[thread] != recallVersion) {
+            val markers = request("recalls?thread=${UUID.fromString(thread)}").recallMarkers(thread)
+            lock.withLock { save(markers) }
+            verified[thread] = recallVersion
+        }
+        return lock.withLock { if (!active()) emptyList() else load(thread).takeIf { active() }.orEmpty() }
+    }
+
+    suspend fun recall(row: MarketMessage) {
+        request("conversations/${UUID.fromString(row.thread)}/messages/${UUID.fromString(row.id)}/recall","POST")
+        lock.withLock { save(listOf(row.asRecalled())) }
+    }
+
+    suspend fun applyRecalls(events: List<JSONObject>) {
+        val changed = events.filter { it.field("type") == "recall" }.groupBy { it.getString("ref") }
+        for ((thread, batch) in changed) lock.withLock {
+            val removed = batch.mapTo(hashSetOf()) { it.getString("messageId") }
+            save(load(thread).filter { it.id in removed }.map { it.asRecalled() })
+        }
     }
     private suspend fun save(messages: List<MarketMessage>) {
         messages.groupBy { it.thread }.forEach { (thread, batch) ->
@@ -88,8 +108,9 @@ internal class FriendshipRepository(private val app: Application, val owner: Str
         val result = request("conversations/$thread/messages","POST",pending)
         check(result.getString("thread") == thread)
         lock.withLock {
-            save(listOf(MarketMessage(result.getString("id"),thread,pending.getString("clientId"),
-                result.getLong("at"),text,true)))
+            val sent = MarketMessage(result.getString("id"),thread,pending.getString("clientId"),
+                result.getLong("at"),text,true)
+            save(listOf(if (result.optBoolean("recalled")) sent.asRecalled() else sent))
             outbox(thread).forget()
         }
     }
