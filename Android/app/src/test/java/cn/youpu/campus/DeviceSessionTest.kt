@@ -4,24 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeviceSessionTest {
-    @Test fun onlySchoolLoginTimeoutSuggestsCompletingTheSliderOnYourComputer() {
-        for (reason in listOf("login_page_timeout", "login_controls_timeout", "login_unconfirmed")) {
+    @Test fun schoolLoginTimeoutAndFailureExplainHowToRetryOnYourComputer() {
+        val timeouts = listOf("login_page_timeout", "login_controls_timeout", "login_unconfirmed")
+        for (reason in timeouts + listOf("login_form_unavailable", "browser_closed", "cookie_clear_failed",
+            "controls", "mfa_controls", "login_target_unavailable", "portal_callback_404", "verification",
+            "identity_unavailable", "trust_not_confirmed", "login_controls_changed", "login_failed", "")) {
             val message = requireNotNull(loginFailureForState("failed", false, reason))
-            assertTrue(message.contains("超时"))
+            if (reason in timeouts) assertTrue(message.contains("超时"))
             assertTrue(message.contains("自己的电脑上重新登录学校教务处网站"))
             assertTrue(message.contains("如出现滑块验证码，请完成验证"))
-            assertTrue(message.contains("登录成功后回到 App 重试"))
+            assertTrue(message.contains("门户首页 → 用户名 → 统一身份认证设置 → 账号安全 → 可信浏览器"))
+            assertTrue(message.contains("删除「unkonw Chrome」"))
+            assertTrue(message.indexOf("回到 App 重试") > message.indexOf("unkonw Chrome"))
             assertNull(loginFailureForState("schedule_failed", true, reason))
-            assertFalse(requireNotNull(schoolSyncFailure(reason)).contains("滑块"))
+            assertFalse(loginFailureForState("failed", false, reason, signingIn = false).orEmpty().contains("可信浏览器"))
+            assertFalse(schoolSyncFailure(reason).orEmpty().contains("滑块"))
         }
         for (reason in listOf("timeout", "queue_timeout", "code_rejected", "school_network_timeout",
-            "browser_closed", "identity_mismatch", "login_form_unavailable")) {
-            assertFalse(loginFailureForState("failed", false, reason).orEmpty().contains("滑块"))
+            "school_tls_error", "identity_mismatch", "identity_inactive", "school_paused", "cancelled")) {
+            val message = loginFailureForState("failed", false, reason).orEmpty()
+            assertFalse(message.contains("滑块") || message.contains("可信浏览器"))
         }
     }
 
     @Test fun onlyConfirmedCleanupReportsClearedCookies() {
-        assertEquals("校方登录页异常，已清除本次登录的 Cookie，请重新登录。", schoolLoginFailure("login_form_unavailable"))
+        assertTrue(schoolLoginFailure("login_form_unavailable")!!.contains("已清除本次登录的 Cookie"))
         assertTrue(schoolLoginFailure("cookie_clear_failed")!!.contains("未能清除"))
         for (reason in listOf("browser_closed", "login_page_timeout", "login_controls_timeout")) {
             val message = requireNotNull(schoolLoginFailure(reason))
@@ -62,6 +69,10 @@ class DeviceSessionTest {
     }
 
     @Test fun schoolSyncFailuresKeepTheAppSession() {
+        for (reason in listOf("verification", "controls", "portal_callback_404", "trust_not_confirmed", "")) {
+            // 刷新失败时保留当前栏目，重试不应改为重新登录。
+            assertNull(loginFailureForState("failed", false, reason, signingIn = false))
+        }
         for (reason in listOf("jwts_browser_error", "school_https_warning", "school_tls_error",
             "jwts_connection_reset", "jwts_connection_closed", "jwts_connection_refused",
             "school_network_timeout", "school_dns_error", "school_proxy_error")) {

@@ -15,7 +15,9 @@ import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLException
 
 private const val LOCAL_ACADEMICS = "暂时无法联网，正在显示本机保存的教务资料。"
-private const val LOGIN_TIMEOUT_HELP = "请在自己的电脑上重新登录学校教务处网站。如出现滑块验证码，请完成验证。登录成功后回到 App 重试。"
+private const val LOGIN_HELP = "\n1. 请在自己的电脑上重新登录学校教务处网站。如出现滑块验证码，请完成验证。" +
+    "\n2. 登录后，进入门户首页 → 用户名 → 统一身份认证设置 → 账号安全 → 可信浏览器，删除「unkonw Chrome」。" +
+    "\n3. 回到 App 重试。"
 
 internal fun loginProgress(step: String) = when (step) {
     "rooms_waiting" -> "已有同学正在更新空教室，等待同步完成…"
@@ -28,16 +30,16 @@ internal fun loginProgress(step: String) = when (step) {
     else -> "正在连接教务服务"
 }
 
-internal fun schoolLoginFailure(reason: String): String? = when (reason) {
-    "identity_unavailable" -> "暂时无法确认门户登录，请稍后重试。"
+internal fun schoolLoginFailure(reason: String, help: String = LOGIN_HELP): String? = when (reason) {
+    "identity_unavailable" -> "暂时无法确认门户登录。$help"
     "identity_mismatch" -> "个人信息中的学号与登录学号不一致，请核对账号后重试。"
     "identity_inactive" -> "当前教务身份已停用，无法同步个人资料。"
-    "login_form_unavailable" -> "校方登录页异常，已清除本次登录的 Cookie，请重新登录。"
-    "cookie_clear_failed" -> "未能清除本次登录的 Cookie，已停止验证。请检查电脑上的教务浏览器后重新登录。"
-    "browser_closed" -> "校方登录窗口已关闭，请重新登录。"
-    "login_page_timeout" -> "等待数据库 VPN 打开统一认证页超时。$LOGIN_TIMEOUT_HELP"
-    "login_controls_timeout" -> "认证页已打开，等待登录框超时。$LOGIN_TIMEOUT_HELP"
-    "login_unconfirmed" -> "教务登录超时。$LOGIN_TIMEOUT_HELP"
+    "login_form_unavailable" -> "校方登录页异常，已清除本次登录的 Cookie。$help"
+    "cookie_clear_failed" -> "未能清除本次登录的 Cookie，已停止验证。$help"
+    "browser_closed" -> "校方登录窗口已关闭。$help"
+    "login_page_timeout" -> "等待数据库 VPN 打开统一认证页超时。$help"
+    "login_controls_timeout" -> "认证页已打开，等待登录框超时。$help"
+    "login_unconfirmed" -> "教务登录超时。$help"
     "school_proxy_error" -> "电脑浏览器的代理连接失败，请检查代理后重新登录。"
     "school_network_timeout" -> "电脑连接校方网站超时，请稍后重新登录。"
     "school_tls_error" -> "校方网站的安全连接异常，已停止登录。请确认连接安全后重新登录。"
@@ -63,12 +65,21 @@ internal fun schoolSyncFailure(reason: String): String? {
     return "问小懂已登录。$problem。可稍后再次同步，无需退出账号。"
 }
 
-internal fun loginFailureForState(stage: String, verified: Boolean, reason: String): String? = when {
-    stage == "failed" || reason == "identity_mismatch" || reason == "identity_inactive" -> schoolLoginFailure(reason)
-    // 只有服务端确认学校登录后，后台同步结果才可用于进入首页。
-    !verified && (stage == "schedule_failed" || stage == "ready") ->
-        schoolLoginFailure("identity_unavailable")
-    else -> null
+internal fun loginFailureForState(stage: String, verified: Boolean, reason: String, signingIn: Boolean = true): String? {
+    val failure = when {
+        stage == "failed" || reason == "identity_mismatch" || reason == "identity_inactive" -> reason
+        // 只有服务端确认学校登录后，后台同步结果才可用于进入首页。
+        !verified && (stage == "schedule_failed" || stage == "ready") -> "identity_unavailable"
+        else -> return null
+    }
+    if (!signingIn) return schoolLoginFailure(failure, help = "")
+    return schoolLoginFailure(failure) ?: when (failure) {
+        "portal_callback_404" -> "认证后返回学校门户时出现 404，已停止登录。$LOGIN_HELP"
+        "controls", "mfa_controls", "verification", "trust_not_confirmed", "portal_not_confirmed",
+        "remember_not_checked", "login_controls_changed", "login_target_unavailable", "login_page_not_expected",
+        "login_failed", "" -> "教务登录失败。$LOGIN_HELP"
+        else -> null
+    }
 }
 
 internal fun scheduleNotice(reason: String, saved: Boolean): String = when (reason) {
@@ -510,7 +521,7 @@ class CampusModel(app: Application) : AndroidViewModel(app) {
                     return
                 }
             }
-            loginFailureForState(stage, verified, reason)?.let { message ->
+            loginFailureForState(stage, verified, reason, signingIn = !academic)?.let { message ->
                 // 结束本次票据。首次登录回到表单，手动刷新失败时保留账号和课表。
                 clearSchool(keepSchedule = academic)
                 error = message

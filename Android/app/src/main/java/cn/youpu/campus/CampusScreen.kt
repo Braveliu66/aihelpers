@@ -114,7 +114,7 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
     fun submit() {
         if (model.busy) return
         if (school && BuildConfig.STUDENT_API && !consent) {
-            model.error = "请先阅读并确认教务登录和同步说明。"
+            model.error = "请先阅读并同意《教务登录与同步说明》。"
             return
         }
         focus.clearFocus()
@@ -193,13 +193,33 @@ private fun LoginForm(model: CampusModel, preview: () -> Unit) {
         Spacer(Modifier.height(10.dp))
         Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
     }
-    if (school) Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。每天首次有人进入新教务平台时，系统会用该次登录自动同步空教室。公共库只保存校区、教室和空闲时段，不保存个人信息。AI 读取需另行授权。账号和密码在手机加密保存，退出即删除。",
-        Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-    if (school && BuildConfig.STUDENT_API) {
-        Text("学生自建服务，非学校官方应用。学号、密码和验证码通过 HTTPS 发送给开发者的个人服务器代为登录。优先由 Sealos 北京的 FRP 转发加密流量。连接失败时自动改用 Cloudflare，届时 Cloudflare 会解密请求并加密转发。服务器会保存校方会话和同步资料，退出手机不会删除服务器上的资料。请仅使用本人账号。", Modifier.padding(top = 8.dp))
+    if (school) {
+        var showNotice by remember { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(consent, { consent = it; model.error = null }, enabled = !model.busy)
-            Text("我同意上述传输方式、代为登录和资料同步")
+            if (BuildConfig.STUDENT_API) {
+                Checkbox(consent, { consent = it; model.error = null }, enabled = !model.busy)
+                Text("我已阅读并同意", style = MaterialTheme.typography.bodyMedium)
+            }
+            TextButton(onClick = { showNotice = true }, contentPadding = PaddingValues(0.dp)) {
+                Text("《教务登录与同步说明》")
+            }
+        }
+        if (showNotice) {
+            AlertDialog(
+                onDismissRequest = { showNotice = false },
+                title = { Text("教务登录与同步说明") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (BuildConfig.STUDENT_API) {
+                            Text("问小懂由学生开发，非学校官方应用。请仅使用本人账号。开发者的个人服务器会接收学号、密码和验证码，代为登录并保存校方会话和同步资料。退出手机不会删除服务器上的资料。")
+                            Text("HTTPS 请求优先由 Sealos 北京的 FRP 转发加密流量。连接失败时自动改用 Cloudflare，届时 Cloudflare 会解密请求并加密转发。")
+                        }
+                        Text("登录后自动同步并保存个人资料、课表、考试、学分绩、成绩、学习进度、四六级和创新学分。AI 读取需另行授权。账号和密码在手机加密保存，退出即删除。")
+                        Text("每天首次有人进入新教务平台时，系统会用该次登录自动同步空教室。公共库只保存校区、教室和空闲时段，不保存个人信息。")
+                    }
+                },
+                confirmButton = { TextButton({ showNotice = false }) { Text("关闭") } }
+            )
         }
     }
     Spacer(Modifier.height(14.dp))
