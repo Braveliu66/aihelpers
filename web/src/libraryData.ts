@@ -207,7 +207,7 @@ export async function discardOriginal(owner: string, id: string) {
     store.delete('text:' + id)
   })
 }
-export async function readBytes(owner: string, doc: Doc) {
+export async function readBytes(owner: string, doc: Pick<Doc,'id'|'linked'|'hash'>) {
   const req = await withFiles(owner, 'readonly', (store) => store.get(doc.id))
   const source: File | FileSystemFileHandle = req.result
   const bytes = await (source instanceof File ? source : await source.getFile()).arrayBuffer()

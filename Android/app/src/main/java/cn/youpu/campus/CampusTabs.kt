@@ -57,6 +57,8 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                           leaveGuest: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val journal = remember(owner) { model.journal(owner) }
+    val updates = remember { AppUpdates(context.applicationContext) }
+    ObserveAppUpdates(updates,BuildConfig.STUDENT_API && !guest && !model.preview && model.account != null)
     JournalErrors(journal)
     LaunchedEffect(owner,journal) { FocusStore.get(context).select(owner,journal) }
     var toolQuery by rememberSaveable(owner) { mutableStateOf("") }
@@ -426,6 +428,10 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                     .padding(horizontal = 18.dp).padding(top = topGap + 42.dp * (fontScale - 1f),
                         bottom = 106.dp * fontScale), verticalArrangement = Arrangement.spacedBy(if (tab == 1) 9.dp else 13.dp)) {
                     if (model.busy && !model.restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (tab == 0 && !arranging && !guest && !model.preview) updates.prompt?.let { release ->
+                        ServiceNoticeCard("问小懂 " + release.version + " 已发布","新版本可用，点击查看更新内容",
+                            "当前版本 " + BuildConfig.VERSION_NAME,{ updates.dialog=true },updates::dismissVersion)
+                    }
                     if (tab==0 && live!=null && !arranging) {
                         ServiceNoticeBanner(model.getApplication(),journal.owner) { id ->
                             initialMessage=id
@@ -468,7 +474,7 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
                             site = "advice"
                         }
                         1 -> CampusTools(homePrefs, homeKey, week, toolQuery, { toolQuery = it }, ::openFunction)
-                        else -> MyPage(model, guest, appearance, ::openSchedule) {
+                        else -> MyPage(model, guest, appearance, updates, ::openSchedule) {
                             openFunction(if (it == "消息通知") "通知设置" else it)
                         }
                     }
@@ -560,7 +566,7 @@ private fun CampusTitle(tab: Int, scroll: ScrollState, week: Week?, owner: Strin
 }
 
 @Composable
-private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppearanceStore,
+private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppearanceStore, updates: AppUpdates,
                    schedule: () -> Unit, show: (String) -> Unit) {
     val account = model.account
     val academic = !guest && !model.preview && model.academic
@@ -644,10 +650,12 @@ private fun MyPage(model: CampusModel, guest: Boolean, appearance: AccountAppear
         OutlinedButton(model::refresh, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("刷新账号信息") }
     }
     if (academic) OutlinedButton(schedule, Modifier.fillMaxWidth()) { Text("查看课表") }
+    if (BuildConfig.STUDENT_API && !model.preview) Panel { AppUpdateRow(updates) }
     val exit = if (guest) "返回登录" else "退出登录"
     TextButton({ show(exit) }, enabled = academic || !model.busy, modifier = Modifier.fillMaxWidth()) {
         Text(exit, color = MaterialTheme.colorScheme.error)
     }
+    CommunityFooter()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

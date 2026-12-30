@@ -1,7 +1,7 @@
 ---
 title: 待办 · 本机编辑与可选同步
 ---
-%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskDatabase.kt Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts harmony/entry/src/main/ets/TaskData.ets harmony/entry/src/main/ets/TaskEditor.ets harmony/entry/src/main/ets/TaskSyncPanel.ets harmony/entry/src/main/ets/TaskSync.ets harmony/entry/src/main/ets/TaskMerge.ets harmony/entry/src/main/ets/TaskFiles.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/FriendSocialData.ets server/crates/demo/src/tasks.rs
+%% 核对依据（仓库根目录） Android/app/src/main/java/cn/youpu/campus/TaskMapView.kt web/src/Planner.tsx web/src/TaskBoard.tsx Android/app/src/main/java/cn/youpu/campus/TaskDatabase.kt Android/app/src/main/java/cn/youpu/campus/TaskSync.kt web/src/taskStore.ts harmony/entry/src/main/ets/TaskData.ets harmony/entry/src/main/ets/TaskEditor.ets harmony/entry/src/main/ets/TaskSyncPanel.ets harmony/entry/src/main/ets/TaskSync.ets harmony/entry/src/main/ets/TaskMerge.ets harmony/entry/src/main/ets/TaskFiles.ets harmony/entry/src/main/ets/Session.ets harmony/entry/src/main/ets/FriendSocialData.ets server/crates/demo/src/tasks.rs
 %% @test Android/app/src/test/java/cn/youpu/campus/TaskSyncTest.kt | reenableReconcilesEveryPageBeforeUploadingMissingItems | 恢复同步时先核对所有分页再上传
 %% @test harmony/test/friendSocial.test.mjs | edited invitation sends revision and time without changing the activity or tasks | 改约不自动改写本机待办
 %% @test harmony/test/taskSync.test.mjs | re-enable reconciles every page including purged rows before uploading missing tasks | 鸿蒙重新开通先取齐分页和删除标记
@@ -20,6 +20,7 @@ flowchart TD
     Edit --> Local["写入当前身份的本机记录"]
     Local --> List["离线查看、完成、回收或恢复"]
     List --> Edit
+    List -->|Android 与学生网页| Calendar["按日、周、月、年和时间轴切换，保留选中日期"]
     Local --> Choice{"当前账号已在本设备预览并确认待办同步？"}
     Choice -->|否| Device["保留在本机"]
     Choice -->|是| Merge["按稳定标识合并变化并处理冲突"]

@@ -1,4 +1,5 @@
 // Only the fixed student upstream is reachable from this gateway.
+import { serveUpdate } from './android-updates.mjs'
 import http from 'node:http'
 import https from 'node:https'
 import { randomBytes, createHash } from 'node:crypto'
@@ -337,11 +338,12 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; font-src 'self' data:; object-src 'none'"
+    "default-src 'self'; connect-src 'self' https://api.deepseek.com https://api.openai.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; font-src 'self' data:; object-src 'none'"
   )
   if (req.headers.host !== authority || (req.headers.origin && req.headers.origin !== origin))
     return res.writeHead(403).end()
   if (hosted && req.headers['x-forwarded-proto'] !== 'https') return res.writeHead(403).end()
+  if (hosted && req.url.startsWith('/android/')) return serveUpdate(req, res)
   if (!req.url.startsWith('/student/api/v1/'))
     return req.method === 'GET' || req.method === 'HEAD' ? serveAsset(req, res) : res.writeHead(405).end()
   if (req.headers['x-student-web'] !== '1') return res.writeHead(403).end()

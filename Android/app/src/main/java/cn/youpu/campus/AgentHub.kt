@@ -28,6 +28,7 @@ internal fun AgentHub(model: CampusModel, s: AssistantSession, journal: JournalS
         }
         Text("了解我的奶蛙",fontWeight=FontWeight.SemiBold,fontSize=18.sp)
         AgentGroup {
+            HubEntry("成长档案",R.drawable.mint_bookmark,"荣誉、项目与实习") { page("growth") }
             HubEntry("让奶蛙了解我",R.drawable.mint_bookmark) { page("memory") }
             HubEntry("我的记忆",R.drawable.mint_bookmark) { library(LibraryRequest("memory")) }
             HubEntry("技能库",R.drawable.mint_sparkles) { library(LibraryRequest()) }

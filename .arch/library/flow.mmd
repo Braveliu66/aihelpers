@@ -14,6 +14,7 @@ title: 个人知识库 · 区分本机资料与配对空间
 flowchart TD
     Add["导入文件、链接或笔记"] --> Local["在所属端和账号保存正文、原件与索引"]
     Local --> Read["本机检索与阅读"]
+    Local -->|Android 与学生网页本人选择| Backup["明文 ZIP 收录笔记与本机原件，缺件列入清单"]
     Local --> Type{"所在入口"}
     Type -->|学生 Web 或访客| Device["保留本端资料"]
     Type -->|Android 或鸿蒙| Pair{"已登录且开启目录同步？"}

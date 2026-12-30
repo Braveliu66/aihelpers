@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "cn.youpu.campus"
     compileSdk { version = release(37) }
+    val agentTest = providers.gradleProperty("youpuAgentTest").orNull == "true"
     val linuxProbe = providers.gradleProperty("youpuLinux").orNull == "true"
     val publicNet = providers.gradleProperty("youpuPublic").orNull == "true"
     val unified = providers.gradleProperty("youpuUnified").orNull == "true" ||
@@ -18,9 +19,9 @@ android {
         minSdk = 26
         targetSdk = 37
         buildConfigField("int", "API_PORT", if (accountApi) "443" else "18765")
-        versionCode = 30
-        versionName = "0.30"
-        testInstrumentationRunner = "cn.youpu.campus.AgentLifecycleProbe"
+        versionCode = 31
+        versionName = "0.31"
+        testInstrumentationRunner = if (agentTest) "cn.youpu.campus.FrogAgentProbe" else "cn.youpu.campus.AgentLifecycleProbe"
         buildConfigField("boolean", "HITWH_PREVIEW", "false")
         buildConfigField("boolean", "PAIRED_API", "false")
         manifestPlaceholders["appName"] = "问小懂"
@@ -39,11 +40,12 @@ android {
             schoolProbe -> ".schoolprobe" to "18770"
             else -> ".debug" to "18765"
         }
-        applicationIdSuffix = suffix
+        applicationIdSuffix = if (agentTest) ".frogtest" else suffix
         buildConfigField("int", "API_PORT", port)
         buildConfigField("boolean", "HITWH_PREVIEW", preview.toString())
         buildConfigField("boolean", "PAIRED_API", linuxProbe.toString())
-        if (linuxProbe) manifestPlaceholders["appName"] = "问小懂·Linux 演练"
+        if (agentTest) manifestPlaceholders["appName"] = "奶蛙·测试"
+        else if (linuxProbe) manifestPlaceholders["appName"] = "问小懂·Linux 演练"
         else manifestPlaceholders["appName"] = "问小懂·调试"
     } }
     val demo = if (providers.gradleProperty("youpuUsb").orNull == "true") "demo-usb" else "demo"
