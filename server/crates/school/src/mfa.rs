@@ -152,11 +152,7 @@ mod tests {
             .launch_mobile(false)
             .await
             .unwrap();
-        let page = session
-            .browser()
-            .new_page("data:text/html,<html><body></body></html>")
-            .await
-            .unwrap();
+        let page = session.browser().new_page("about:blank").await.unwrap();
         page.evaluate(r#"document.body.innerHTML='<button>不信任此设备</button><button><span>信任此设备</span></button>';window.IntersectionObserver=class{observe(){}};document.onclick=e=>{document.title=e.isTrusted?e.target.innerText:"synthetic"};document.querySelectorAll("button")[1].click()"#).await.unwrap();
         assert_eq!(
             page.get_title().await.unwrap().as_deref(),

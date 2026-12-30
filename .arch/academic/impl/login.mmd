@@ -1,10 +1,7 @@
 ---
 title: 教务直登与本人验证
 ---
-%% 核对依据（仓库根目录） infra/linux/https.yaml infra/linux/compose.yaml infra/linux/Dockerfile server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs server/crates/school/src/browser/lightpanda.rs server/crates/school/src/dispatch.rs server/crates/school/src/entry.rs server/crates/school/src/verification.rs server/crates/school/src/read.js Android/app/src/main/java/cn/youpu/campus/CampusModel.kt Android/app/src/main/java/cn/youpu/campus/SchoolScreens.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt
-%% @test server/crates/school/src/browser/lightpanda.rs | lightpanda_restores_only_the_same_profile_until_logout | Lightpanda 仅同设备复用，退出即清理
-%% @test server/crates/school/src/dispatch.rs | sixty_first_login_waits_for_a_free_lightpanda_browser | 第 61 人等待，降容保留已开始的登录
-%% @test server/crates/school/src/mfa.rs | trust_dispatches_a_real_click_without_selecting_decline_unattended | 设备信任选项只触发预期的真实点击
+%% 核对依据（仓库根目录） infra/linux/https.yaml server/crates/demo/src/mobile.rs server/crates/school/src/mobile.rs server/crates/school/src/browser.rs server/crates/school/src/dispatch.rs server/crates/school/src/entry.rs server/crates/school/src/verification.rs server/crates/school/src/read.js Android/app/src/main/java/cn/youpu/campus/CampusModel.kt Android/app/src/main/java/cn/youpu/campus/SchoolScreens.kt Android/app/src/main/java/cn/youpu/campus/CampusTabs.kt
 %% @test Android/app/src/test/java/cn/youpu/campus/DeviceSessionTest.kt | automaticLoginRequiresTheSameSchoolIdentity | 自动登录必须匹配原教务身份
 %% @test server/crates/school/src/dispatch.rs | mobile_takes_school_operation_only_after_local_setup | 手机准备浏览器不占用校方操作
 %% @test server/crates/school/src/browser.rs | mobile_login_uses_chinese_even_with_a_saved_english_profile | 恢复旧配置时也使用中文登录表单
@@ -20,8 +17,7 @@ sequenceDiagram
     participant S as 校方
     U->>C: 阅读授权并发起登录
     C->>P: 提交本次登录请求
-    P->>P: 按内存分配窗口，Linux 教务服务最多 60 个独立 Lightpanda 进程
-    P->>P: 取得配置锁，按账号和设备打开本人会话
+    P->>P: 按内存分配窗口，取得配置锁并准备本人浏览器
     opt 日常容器开启教务路径例外
         P->>P: 仅五个教务主机放行浏览器警告，认证表单仍核对 HTTPS 和目标
     end

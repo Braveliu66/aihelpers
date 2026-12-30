@@ -17,22 +17,12 @@ struct Lane {
 }
 tokio::task_local! { static ACTIVE: Lane; }
 
-enum BrowserBudget {
-    Isolated,
-    Lightpanda,
-    Chromium,
-}
-
-impl BrowserBudget {
-    // 按可用内存估算窗口总数。降容只限制新准入，不收回已有租约。
-    fn capacity(self, free: u64) -> i64 {
-        let (mib, max): (u64, u64) = match self {
-            Self::Isolated => return 1,
-            Self::Lightpanda => (32, 60),
-            Self::Chromium => (512, 4),
-        };
-        (free / (mib << 20)).clamp(1, max) as i64
+// 每 512 MiB 可用内存允许一个窗口，最多四个。降容只限制新准入。
+fn capacity(free: u64, isolated: bool) -> i64 {
+    if isolated {
+        return 1;
     }
+    (free / (512 << 20)).clamp(1, 4) as i64
 }
 
 fn browser_limit() -> i64 {
@@ -52,14 +42,10 @@ fn browser_limit() -> i64 {
     let free = sys
         .cgroup_limits()
         .map_or(available, |limit| available.min(limit.free_memory));
-    let budget = if std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some() {
-        BrowserBudget::Isolated
-    } else if crate::browser::lightpanda_path().is_some() {
-        BrowserBudget::Lightpanda
-    } else {
-        BrowserBudget::Chromium
-    };
-    let n = budget.capacity(free);
+    let n = capacity(
+        free,
+        std::env::var_os("YOUPU_CHROME_TESTING_ONCE").is_some(),
+    );
     *sample = Some((std::time::Instant::now(), n));
     n
 }
@@ -327,15 +313,9 @@ pub async fn report(db: &PgPool, error: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use BrowserBudget::*;
-
-    // 隔离库中的这些用例共用同一所学校的队列和熔断状态。
-    static QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
     #[ignore = "requires isolated aihelper_test"]
     async fn public_verification_yields_to_mobile_without_losing_its_browser() {
-        let _guard = QUEUE.lock().await;
         let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
             .await
             .unwrap();
@@ -403,7 +383,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires isolated aihelper_test"]
     async fn public_batch_allows_late_login_at_next_building() {
-        let _guard = QUEUE.lock().await;
         let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
             .await
             .unwrap();
@@ -437,7 +416,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires isolated aihelper_test"]
     async fn mobile_takes_school_operation_only_after_local_setup() {
-        let _guard = QUEUE.lock().await;
         let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
             .await
             .unwrap();
@@ -461,65 +439,15 @@ mod tests {
     }
     #[test]
     fn browser_budget_shrinks_without_eviction() {
-        assert_eq!(Lightpanda.capacity(3 << 30), 60);
-        assert_eq!(Lightpanda.capacity(1920 << 20), 60);
-        assert_eq!(Lightpanda.capacity((1920 << 20) - 1), 59);
-        assert_eq!(Lightpanda.capacity(1 << 30), 32);
-        assert_eq!(Lightpanda.capacity(0), 1);
-        assert_eq!(Chromium.capacity(3 << 30), 4);
-        assert_eq!(Chromium.capacity(1536 << 20), 3);
-        assert_eq!(Chromium.capacity(1 << 30), 2);
-        assert_eq!(Chromium.capacity(768 << 20), 1);
-        assert_eq!(Isolated.capacity(4 << 30), 1);
+        assert_eq!(capacity(3 << 30, false), 4);
+        assert_eq!(capacity(1536 << 20, false), 3);
+        assert_eq!(capacity(1 << 30, false), 2);
+        assert_eq!(capacity(768 << 20, false), 1);
+        assert_eq!(capacity(4 << 30, true), 1);
     }
-
-    #[tokio::test]
-    #[ignore = "requires isolated aihelper_test"]
-    async fn sixty_first_login_waits_for_a_free_lightpanda_browser() {
-        let _guard = QUEUE.lock().await;
-        let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
-            .await
-            .unwrap();
-        assert_eq!(db.connect_options().get_database(), Some("aihelper_test"));
-        crate::sync::init(&db).await.unwrap();
-        let limit = Lightpanda.capacity(3 << 30);
-        let mut lanes = Vec::new();
-        for n in 0..60 {
-            let lane = Lane::register(&db, Some(&format!("fixture-{n}")), 1)
-                .await
-                .unwrap();
-            assert_eq!(lane.admit(limit).await.unwrap(), 0);
-            lanes.push(lane);
-        }
-        let next = Lane::register(&db, Some("fixture-next"), 1).await.unwrap();
-        assert_eq!(next.admit(limit).await.unwrap(), 1);
-        lanes.pop().unwrap().release().await;
-        assert_eq!(next.admit(Lightpanda.capacity(1 << 30)).await.unwrap(), 1);
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM academic.school_lane WHERE active")
-                .fetch_one(&db)
-                .await
-                .unwrap(),
-            59
-        );
-        assert_eq!(next.admit(limit).await.unwrap(), 0);
-        lanes[0].give_back(1, true).await.unwrap();
-        assert!(lanes[0].claim().await.unwrap());
-        next.give_back(1, true).await.unwrap();
-        assert!(!next.claim().await.unwrap());
-        lanes[0].give_back(0, false).await.unwrap();
-        assert!(next.claim().await.unwrap());
-        next.release().await;
-        for lane in lanes {
-            lane.release().await;
-        }
-        assert!(!foreground_waiting(&db).await.unwrap());
-    }
-
     #[tokio::test]
     #[ignore = "requires isolated aihelper_test"]
     async fn two_identities_share_one_school_operation_and_alert_recovers() {
-        let _guard = QUEUE.lock().await;
         let db = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
             .await
             .unwrap();
