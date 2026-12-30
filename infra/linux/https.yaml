@@ -56,6 +56,7 @@ services:
       YOUPU_HTTPS_DIR: /run/origin
       YOUPU_STUDENT_TEAMS: "${YOUPU_STUDENT_TEAMS:-0}"
       YOUPU_MOBILE_MODERATION: "${YOUPU_MOBILE_MODERATION:-0}"
+      YOUPU_MONITOR_DIR: /app/.local/monitor-history
       YOUPU_CAMPUS_WORKER: "${YOUPU_CAMPUS_WORKER:-1}"
       YOUPU_ACADEMIC_WORKER: "${YOUPU_ACADEMIC_WORKER:-1}"
       YOUPU_REDIS_URL: redis://cache:6379/
@@ -67,6 +68,8 @@ services:
       - collector-keys:/app/.local/collector-keys
       - walk:/app/.local/school-walk
       - ${DAILY_STATE:-../../.local/daily}/admin/scrape:/app/.local/admin/scrape:ro
+      - ${DAILY_STATE:-../../.local/daily}/host-monitor:/run/host-monitor:ro
+      - monitor-history:/app/.local/monitor-history
     secrets: [database, relay, payload, task]
     configs:
       - source: academic_http
@@ -155,6 +158,7 @@ volumes:
   mobile: {external: true, name: "${DATA_PREFIX:-youpu-daily}-mobile"}
   rooms: {external: true, name: "${DATA_PREFIX:-youpu-daily}-rooms"}
   collector-keys: {name: "${DATA_PREFIX:-youpu-daily}-collector-keys"}
+  monitor-history: {name: "${DATA_PREFIX:-youpu-daily}-monitor-history"}
   walk: {external: true, name: "${DATA_PREFIX:-youpu-daily}-walk"}
 configs:
   academic_http:

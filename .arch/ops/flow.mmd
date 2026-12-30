@@ -1,7 +1,10 @@
 ---
 title: 运行与监控 · 服务、采集和告警的边界
 ---
-%% 核对依据（仓库根目录） infra/linux/student-web.yaml web/serve.mjs web/public_smoke.py infra/linux/https.yaml scripts/move-compose.py scripts/set-tunnel.ps1 infra/linux/start-https.sh scripts/windows-server.py scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml infra/linux/frp.yaml infra/linux/frpc.example.toml scripts/set-frp-token.ps1 scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt server/crates/demo/src/moderation/resources.rs scripts/test_windows_server.py
+%% 核对依据（仓库根目录） infra/linux/student-web.yaml web/serve.mjs web/public_smoke.py infra/linux/https.yaml scripts/move-compose.py scripts/set-tunnel.ps1 infra/linux/start-https.sh scripts/windows-server.py scripts/stop-admin.ps1 server/crates/demo/src/metrics.rs scripts/start-admin.ps1 scripts/start-api.ps1 server/crates/admin/src/runtime.rs server/crates/admin/src/monitor.rs infra/monitor/compose.yaml infra/monitor/rules.yml infra/linux/frp.yaml infra/linux/frpc.example.toml scripts/set-frp-token.ps1 scripts/compare-frp.py Android/app/src/main/java/cn/youpu/campus/CampusTransport.kt Android/shared/src/main/java/cn/youpu/network/ApiRoute.kt Android/admin/src/main/java/cn/youpu/admin/ReviewApi.kt server/crates/demo/src/moderation/resources.rs scripts/test_windows_server.py scripts/host_monitor.py scripts/test_host_monitor.py infra/linux/Dockerfile server/crates/demo/src/moderation/overview.rs server/crates/demo/src/moderation/history.rs
+%% @test server/crates/demo/src/moderation/overview.rs | private_names_paths_and_unknown_metrics_are_not_returned | 只返回项目容器和允许的整机字段
+%% @test server/crates/demo/src/moderation/overview.rs | source_timestamps_do_not_repeat_old_data_between_samples | 按来源时间去重，停采不补旧值
+%% @test server/crates/demo/src/moderation/history.rs | ring_wrap_restart_and_expiration_keep_only_the_allowed_window | 7 天环形文件重启恢复与过期
 %% @test server/crates/admin/src/runtime.rs | agent_lines_keep_bounded_utf8_and_resume_after_truncation | 子进程异常长行按限额读取并保留后续日志
 %% @test server/crates/admin/src/runtime.rs | rotate_utf8_logs_by_bytes_across_restarts | 运行日志轮换后仅保留最新三份
 %% @gap 本次核对双线路健康和匿名访问权限，未模拟客户端切线、长期移动网络和换证
@@ -29,7 +32,11 @@ flowchart TD
     Admin -->|Compose 管理网络| Metrics
     Admin -->|仅旧环境| Agent["Windows 采样进程与日志轮换"]
     API -->|私有网络| Metrics["业务与资源指标"]
-    API -->|超级管理员设备只读| Snapshot["按需读取系统、磁盘、API 和连接池用量，仅缓存一份 5 秒"]
+    Windows["Windows 登录后采集 · 整机 15 秒、项目容器 30 秒"] --> Latest["原子替换最新数值快照"]
+    Latest -->|只读挂载，校验时效和字段| API
+    API -->|合并 API 进程和连接池| Ring["私有历史卷 · 每 15 秒一条，7 天循环覆盖"]
+    Ring -->|实时、5 分钟和小时均值| Snapshot["仅在线超级管理员可读"]
+    API -->|旧版兼容| Old["按需读取 Docker 可见资源，缓存 5 秒"]
     Core --> Rotate["服务日志自动轮换 · 每个容器 10 MiB × 3"]
     Web --> Rotate
     Agent --> Bounded["每行最多保留 8 KiB，超长尾部跳过"]

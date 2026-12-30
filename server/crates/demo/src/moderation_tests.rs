@@ -43,7 +43,15 @@ async fn student_credentials_do_not_grant_review_access() {
         .unwrap();
     assert_eq!(disabled.status(), Code::NOT_FOUND);
     let app = app.merge(routes(db));
-    for path in ["queue", "stream", "results", "feedback", "resources"] {
+    for path in [
+        "queue",
+        "stream",
+        "results",
+        "feedback",
+        "resources",
+        "resources/overview?range=live",
+        "resources/overview?range=invalid",
+    ] {
         call(&app, path, "student-session", None, Code::UNAUTHORIZED).await;
     }
     call(
@@ -80,10 +88,12 @@ async fn student_credentials_do_not_grant_review_access() {
 #[ignore = "requires isolated aihelper_test"]
 async fn resource_snapshot_requires_current_super_admin_and_only_contains_metrics() {
     let db = crate::library_tests::database().await;
-    let app = routes(db.clone());
+    let app = routes_with_monitor(db.clone(), Some(overview::sample_for_test(&db)));
     let token = Uuid::new_v4().simple().to_string().repeat(2);
     let read = |status| call(&app, "resources", &token, None, status);
+    let overview = |status| call(&app, "resources/overview?range=day", &token, None, status);
     read(DENIED).await;
+    overview(DENIED).await;
     let admin: Uuid = sqlx::query_scalar(
         "INSERT INTO management.mobile_admin(name,role) VALUES(uuidv7()::text,'super_admin') RETURNING id",
     ).fetch_one(&db).await.unwrap();
@@ -131,18 +141,36 @@ async fn resource_snapshot_requires_current_super_admin_and_only_contains_metric
     assert!(snapshot["uptime_seconds"].is_u64());
     assert!((0.0..=100.0).contains(&snapshot["cpu_percent"].as_f64().unwrap()));
     assert_eq!(snapshot["sampled_at"], read(Code::OK).await["sampled_at"]);
+    let data = overview(Code::OK).await;
+    assert_eq!(data["step_seconds"], 300);
+    assert_eq!(data["range"], "day");
+    assert_eq!(data["history"].as_array().unwrap().len(), 1);
+    assert!(data["service"]["memory_bytes"].as_u64().unwrap() > 0);
+    assert!(data["host"].is_null());
+    assert_eq!(data["containers"], json!([]));
+    for path in [
+        "resources/overview?range=bad",
+        "resources/overview?host=bad",
+    ] {
+        call(&app, path, &token, None, BAD).await;
+    }
+    let data = call(&app, "resources/overview", &token, None, Code::OK).await;
+    assert_eq!(data["range"], "live");
+    assert_eq!(data["step_seconds"], 15);
     sqlx::query("UPDATE management.mobile_admin SET role='admin' WHERE id=$1")
         .bind(admin)
         .execute(&db)
         .await
         .unwrap();
     read(Code::FORBIDDEN).await;
+    overview(Code::FORBIDDEN).await;
     sqlx::query("UPDATE management.review_device SET revoked=now() WHERE id=$1")
         .bind(device)
         .execute(&db)
         .await
         .unwrap();
     read(DENIED).await;
+    overview(DENIED).await;
     sqlx::query("DELETE FROM management.review_device WHERE id=$1")
         .bind(device)
         .execute(&db)
