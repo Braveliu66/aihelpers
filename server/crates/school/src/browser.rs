@@ -8,6 +8,14 @@ use std::{
 use tokio::{task::JoinHandle, time::timeout};
 use uuid::Uuid;
 
+mod lightpanda;
+
+pub(crate) fn lightpanda_path() -> Option<PathBuf> {
+    std::env::var_os("YOUPU_LIGHTPANDA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && cfg!(target_os = "linux"))
+}
+
 // 诊断只返回固定类别。CDP 原始错误可能包含带票据的 URL。
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -58,11 +66,20 @@ impl Profile {
         self.launch(false).await
     }
 
-    // 仅在独占的 Chromium 进程退出后调用。本人关窗后无法再用 CDP 清理。
+    pub(crate) fn has_mobile_profile(&self) -> bool {
+        if lightpanda_path().is_some() {
+            self.root.join(lightpanda::JAR).is_file()
+        } else {
+            self.root.join("Default").is_dir()
+        }
+    }
+
+    // 两种引擎的配置都按设备清理，切换引擎不能恢复已退出设备的登录。
     pub fn finish_walk(&self, academic_login_complete: bool) -> Result<()> {
         if academic_login_complete {
             return Ok(());
         }
+        lightpanda::clear(&self.root)?;
         let default = self.root.join("Default");
         for dir in [default.join("Network"), default] {
             for file in ["Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm"] {
@@ -138,6 +155,16 @@ impl Profile {
 
     async fn start(&self, visible: bool, mode: Mode) -> Result<Session> {
         std::fs::create_dir_all(&self.root).map_err(|_| "profile_unavailable")?;
+        if matches!(mode, Mode::Mobile)
+            && !visible
+            && self.testing_chrome.is_none()
+            && let Some(path) = lightpanda_path()
+        {
+            let (browser, child) = lightpanda::start(&path, &self.root).await?;
+            return self
+                .attach(browser, Some(child), visible, mode, false)
+                .await;
+        }
         let mut config = BrowserConfig::builder()
             .user_data_dir(std::path::absolute(&self.root).map_err(|_| "profile_unavailable")?)
             .disable_default_args()
@@ -205,13 +232,24 @@ impl Profile {
                 .window_size(1680, 1120)
         }
         .viewport(None);
-        let (browser, mut events) =
-            Browser::launch(config.build().map_err(|_| "browser_not_found")?)
-                .await
-                .map_err(|_| "browser_launch_failed")?;
+        let connection = Browser::launch(config.build().map_err(|_| "browser_not_found")?)
+            .await
+            .map_err(|_| "browser_launch_failed")?;
+        self.attach(connection, None, visible, mode, daily).await
+    }
+
+    async fn attach(
+        &self,
+        (browser, mut events): (Browser, chromiumoxide::Handler),
+        child: Option<tokio::process::Child>,
+        visible: bool,
+        mode: Mode,
+        daily: bool,
+    ) -> Result<Session> {
         let pump = tokio::spawn(async move { while let Some(Ok(_)) = events.next().await {} });
         let session = Session {
             browser,
+            child,
             pump,
             profile: self.clone(),
             visible,
@@ -235,12 +273,22 @@ impl Profile {
             ))
             .await
             .map_err(|_| "permission_failed")?;
+        // Lightpanda loads --cookie when the first target is created. The VPN
+        // flow reuses this blank tab, just as it does with Chromium's startup tab.
+        if session.child.is_some() {
+            session
+                .browser
+                .new_page("about:blank")
+                .await
+                .map_err(|_| "browser_launch_failed")?;
+        }
         Ok(session)
     }
 }
 
 pub struct Session {
     browser: Browser,
+    child: Option<tokio::process::Child>,
     pump: JoinHandle<()>,
     profile: Profile,
     visible: bool,
@@ -260,6 +308,9 @@ impl Session {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        if let Some(child) = self.child.as_mut() {
+            return lightpanda::stop(child).await;
+        }
         if self.browser.try_wait().ok().flatten().is_some() {
             return Ok(());
         }
@@ -289,6 +340,9 @@ impl Session {
             .await
             .map_err(|_| "cookie_clear_failed")?;
         self.stop().await?;
+        if self.child.is_some() {
+            lightpanda::clear(&self.profile.root)?;
+        }
         *self = self.profile.start(self.visible, self.mode).await?;
         if !self
             .browser
