@@ -188,17 +188,42 @@ internal fun TaskCalendarView(session: JournalSession, model: CampusModel?, rows
     val byDay = entries.orEmpty().groupBy { it.day }
     val items = byDay[date.toString()].orEmpty().sortedBy { it.time }
     val hours = items.groupBy { it.time.take(2).toIntOrNull() ?: -1 }
+    fun shift(n: Long) = choose(when (view) {
+        "年" -> date.plusYears(n)
+        "月" -> date.plusMonths(n)
+        "周" -> date.plusWeeks(n)
+        else -> date.plusDays(n)
+    })
     val slots = if (view == "时间轴") (-1..23).toList() else listOf(-1)
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ choose(if (view == "月") date.minusMonths(1) else date.minusWeeks(1)) }) { Text("‹") }
+            TextButton({ shift(-1) }) { Text("‹") }
             Text(date.toString(), Modifier.weight(1f), fontWeight = FontWeight.Bold)
-            TextButton({ choose(if (view == "月") date.plusMonths(1) else date.plusWeeks(1)) }) { Text("›") }
-            TaskMenu(view, listOf("月","周","时间轴").map { name -> name to { view = name } })
+            TextButton({ shift(1) }) { Text("›") }
+            TaskMenu(view, listOf("日","周","月","年","时间轴").map { name -> name to { view = name } })
             TextButton({ choose(today) }) { Text("今天") }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             item {
+                if (view == "年") {
+                    val totals = byDay.entries.groupBy { it.key.take(7) }
+                    repeat(4) { row ->
+                        Row {
+                            repeat(3) { column ->
+                                val month = first.withMonth(row * 3 + column + 1)
+                                val count = totals[month.toString().take(7)].orEmpty().sumOf { it.value.size }
+                                Surface(onClick = { choose(month); view = "月" },
+                                    modifier = Modifier.weight(1f).padding(4.dp),shape = RoundedCornerShape(16.dp),
+                                    color = if (month == first) c.primaryContainer else c.surfaceVariant) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text(month.monthValue.toString() + " 月",fontWeight = FontWeight.Bold)
+                                        Text("$count 项",fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (view != "日") {
                 Row { "一二三四五六日".forEach { d -> Box(Modifier.weight(1f),contentAlignment = Alignment.Center) { Text(d.toString()) } } }
                 repeat(if (view == "月") 6 else 1) { week ->
                     Row {
@@ -206,12 +231,13 @@ internal fun TaskCalendarView(session: JournalSession, model: CampusModel?, rows
                             val d = start.plusDays((week * 7 + column).toLong())
                             val count = byDay[d.toString()].orEmpty().size
                             Column(Modifier.weight(1f).height(42.dp).background(if (date == d) c.primaryContainer else Color.Transparent,
-                                RoundedCornerShape(9.dp)).clickable { choose(d) },horizontalAlignment = Alignment.CenterHorizontally) {
+                                RoundedCornerShape(9.dp)).clickable { choose(d); if (view == "月") view = "日" },horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(d.dayOfMonth.toString(),color = if (view == "月" && d.month != date.month) c.outline else c.onSurface)
                                 if (count > 0) Box(Modifier.size(6.dp).background(c.primary, RoundedCornerShape(50)))
                             }
                         }
                     }
+                }
                 }
                 Text("长按事项上下拖动调整" + (if (view == "时间轴") "时刻（半小时）" else "计划日") + "，截止时间不变",
                     fontSize = 12.sp,color = c.onSurfaceVariant)

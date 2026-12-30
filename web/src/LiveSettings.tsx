@@ -119,7 +119,7 @@ export function LiveSettings({
         )}
         {tab === '隐私授权' && (
           <>
-            <p>以下授权仅供普通对话查询，独立对话始终单次确认。此版本不向外部模型发送资料。</p>
+            <p>下列授权允许普通对话在本机直接准备预览。独立对话逐次询问。资料外发前都要再次确认，按模型请求计费。</p>
             {['允许助手查询本机课程', '允许助手查询本机待办'].map((p) => (
               <label key={p} className="setting-row">
                 {p}
@@ -234,8 +234,7 @@ export function LiveSettings({
         {tab === '导出' && (
           <>
             <p>
-              导出此账号在当前浏览器保存的明文
-              JSON，包括个人记录与笔记。请妥善保管。原始文件和服务端内容需单独保存。
+              选择此账号的本机记录及原件，导出 Markdown 和文件组成的明文 ZIP。请妥善保管。
             </p>
             <button className="btn" onClick={()=>exportCopy(h)}>
               <Download size={16} />

@@ -7,14 +7,16 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal enum class ExportKind(val label: String) {
-    REVIEW("每日复盘"), TASK("待办"), GOAL("目标"), MEMORY("奶蛙记忆"), CHAT("AI 对话")
+    REVIEW("每日复盘"), TASK("待办"), GOAL("目标"), MEMORY("奶蛙记忆"), CHAT("AI 对话"),
+    GROWTH("成长档案"), LIBRARY("资料库"), SKILL("技能"), WORK("委托"), LONG_MEMORY("长期记忆"), FOCUS("专注"), USAGE("模型用量")
 }
 
 // 选择页只列复盘日期。写入前按日期、原记录和版本再次核对，不读取其他日期的正文。
+internal data class OriginalFile(val name: String, val hash: String)
 internal sealed class ExportItem(val kind: ExportKind, val id: String, val label: String) {
     data class Review(val day: LocalDate, val key: String, val revision: Long) :
         ExportItem(ExportKind.REVIEW, key, day.toString())
-    data class Task(val task: LocalTask, val details: String = "") :
+    data class Task(val task: LocalTask, val details: String = "", val files: List<OriginalFile> = emptyList()) :
         ExportItem(ExportKind.TASK, task.id, "${task.date} · ${task.title}")
     data class Goal(val goal: AgentGoal) :
         ExportItem(ExportKind.GOAL, goal.id, goal.title)
@@ -22,6 +24,10 @@ internal sealed class ExportItem(val kind: ExportKind, val id: String, val label
         ExportItem(ExportKind.MEMORY, item.id, item.current.title) {
         init { require(item.memory) }
     }
+    data class Growth(val record: GrowthRecord) : ExportItem(ExportKind.GROWTH,record.id,record.title)
+    data class Document(val doc: KnowledgeItem) : ExportItem(ExportKind.LIBRARY,doc.id,doc.title)
+    data class Note(val type: ExportKind, val key: String, val title: String, val body: String) :
+        ExportItem(type,key,title)
     data class Chat(val thread: ChatThread) :
         ExportItem(ExportKind.CHAT, thread.id, "${thread.title} · ${thread.turns.size} 轮")
 }
@@ -58,6 +64,9 @@ internal fun taskExportDetails(doc: org.json.JSONObject) = buildString {
 }.trimEnd()
 
 private fun ExportItem.text(read: (LocalDate) -> SavedEntry?) = when (this) {
+    is ExportItem.Growth -> record.summary() + "\n" + record.proof
+    is ExportItem.Document -> listOf(doc.title,doc.url,doc.tags,doc.note,doc.fileName).filter(String::isNotBlank).joinToString("\n\n")
+    is ExportItem.Note -> title + "\n\n" + body
     is ExportItem.Review -> {
         val saved = checkNotNull(read(day))
         check(saved.id == key && saved.rev == revision)

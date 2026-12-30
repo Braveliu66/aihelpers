@@ -11,6 +11,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +23,7 @@ import java.time.ZoneId
 import javax.net.ssl.HttpsURLConnection
 
 // 用户自有凭据只随本次确认的 HTTPS 请求发送，不复用校园服务客户端或信任库。
-private suspend fun customPortrait(endpoint: String, key: String, model: String, prompt: String, tags: List<String>) =
+private suspend fun customPortrait(ledger: ModelLedger, endpoint: String, key: String, model: String, prompt: String, tags: List<String>) =
     withContext(Dispatchers.IO) {
         require(compatibleModelUrl(endpoint) && key.isNotBlank() && model.isNotBlank())
         val instruction = """请从用户选择的资料提炼交友倾向，不推断身份、性别、健康或心理诊断。
@@ -31,7 +32,11 @@ private suspend fun customPortrait(endpoint: String, key: String, model: String,
         val body = friendJson("model" to model,"messages" to JSONArray()
             .put(friendJson("role" to "system","content" to instruction))
             .put(friendJson("role" to "user","content" to prompt)))
+        body.put("max_tokens",1024)
+        val api = AssistantConfig(endpoint,model,key)
         val conn = URL(endpoint).openConnection() as HttpsURLConnection
+        val ticket = ledger.begin("交友画像",api,body)
+        var answer: Answer? = null
         try {
             conn.instanceFollowRedirects = false
             conn.useCaches = false
@@ -55,7 +60,11 @@ private suspend fun customPortrait(endpoint: String, key: String, model: String,
                 require(size < buffer.size)
                 String(buffer,0,size)
             }
-            val data = JSONObject(JSONObject(input).getJSONArray("choices").getJSONObject(0)
+            val response = JSONObject(input)
+            val usage = response.optJSONObject("usage")
+            answer = Answer("",tokens=usage?.optInt("total_tokens") ?: 0,
+                inputTokens=usage?.optInt("prompt_tokens") ?: 0,outputTokens=usage?.optInt("completion_tokens") ?: 0)
+            val data = JSONObject(response.getJSONArray("choices").getJSONObject(0)
                 .getJSONObject("message").getString("content"))
             require(data.keys().asSequence().all { it in setOf("friendship","partner","interests") })
             for (group in listOf("friendship","partner")) {
@@ -68,7 +77,10 @@ private suspend fun customPortrait(endpoint: String, key: String, model: String,
                 }
             }
             data
-        } finally { conn.disconnect() }
+        } finally {
+            conn.disconnect()
+            withContext(NonCancellable) { ledger.foreground(ticket,api,answer) }
+        }
     }
 
 private suspend fun sourceText(source: String, day: LocalDate, journal: JournalSession,
@@ -209,7 +221,8 @@ internal fun PortraitEditor(vm: FriendshipViewModel, journal: JournalSession, st
                     val draft = if (custom) {
                         // 自配密钥和所选资料不会发给平台。外发前只重新核对当前设备会话与参与资格。
                         if (!vm.repo.request("status").optBoolean("eligible")) throw ApiError(403)
-                        customPortrait(endpoint,secret,model,text,tags)
+                        try { customPortrait(journal.ledger,endpoint,secret,model,text,tags) }
+                        catch (e: ModelError) { vm.notice = e.hint; return@execute }
                     }
                     else vm.repo.request("portrait/generate","POST",friendJson("consent" to true,"text" to text,
                         "provider" to provider,"sourceCategories" to JSONArray(selected)))

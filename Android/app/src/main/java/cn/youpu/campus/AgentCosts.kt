@@ -50,6 +50,7 @@ internal fun AgentCosts(s: AssistantSession, back: () -> Unit) {
         val daily = if (data.optString("day") == today) data.optLong("daily") else 0L
         val monthly = if (data.optString("month") == today.take(7)) data.optLong("monthly") else 0L
         UsageSummary(data,day) { refresh++ }
+        QuotaPanel(s,data) { snapshot = it }
         ModelPricesPanel(s,data) { snapshot = it }
         AgentGroup {
             Text("后台预算占用 · 含预留",fontWeight = FontWeight.SemiBold)

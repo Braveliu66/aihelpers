@@ -494,6 +494,15 @@ export class TaskBoardStore {
   isDraft(file: Attachment) {
     return this.drafts.has(file)
   }
+  async localOriginal(file: Attachment) {
+    this.assertOpen()
+    const box=this.drafts.get(file) ?? await this.read(file.hash)
+    if (!box) return
+    const bytes=await this.unseal(file.hash,box)
+    this.assertOpen()
+    if (await hash(bytes)!==file.hash) throw Error('原件校验失败')
+    return bytes
+  }
   async download(file: Attachment) {
     const id = file.hash,
       box = this.drafts.get(file) ?? await this.read(id)

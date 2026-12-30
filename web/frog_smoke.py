@@ -1,11 +1,13 @@
 """Edge against the local demo only. No real profiles, accounts or school network."""
 from pathlib import Path
+import os
 
 from playwright.sync_api import expect, sync_playwright
 
 entry = (Path(__file__).parent / 'dist/index.html').resolve().as_uri()
 with sync_playwright() as p:
-    browser = p.chromium.launch(channel="msedge")
+    path = os.getenv("WEB_BROWSER")
+    browser = p.chromium.launch(executable_path=path) if path else p.chromium.launch(channel="msedge")
     page = browser.new_page(viewport={"width": 1350, "height": 900})
     page.set_default_timeout(8000)
     errors = []
@@ -78,6 +80,12 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 1350, "height": 900})
     page.locator(".left").get_by_role("button", name="奶蛙助手", exact=True).click()
     field = page.locator("main .na-compose textarea")
+    page.route("https://api.deepseek.com/chat/completions",lambda route:route.fulfill(
+        headers={"Access-Control-Allow-Origin":"*"},json={"choices":[{"message":{"content":"模型模拟回复"}}]}))
+    page.locator("main .na-wrap .tabs").get_by_text("模型与费用").click()
+    page.get_by_label("API Key").fill("mock-only")
+    page.get_by_text("保存模型",exact=True).click()
+    page.locator("main .na-wrap .tabs").get_by_text("新对话",exact=True).click()
     avatar = page.locator("main .na-reply .frog-avatar").last
     for message, scene in (("不用讲解，听我说就好", "listen"), ("请讲解这道题", "explain"),
                            ("我完成了今天的复习！", "celebrate"), ("我完成了吗？", "reply"),

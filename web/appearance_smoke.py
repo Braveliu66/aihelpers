@@ -9,10 +9,24 @@ base = 'http://127.0.0.1:18009/'
 artifacts = os.environ.get('GLASS_PREVIEWS')
 errors = []
 events = []
+calls = []
 
 
 def fixture(route):
     req = route.request
+    if req.url == 'https://api.deepseek.com/chat/completions':
+        assert req.headers['authorization'] == 'Bearer mock-only'
+        question = req.post_data_json['messages'][-1]['content']
+        assert 'mock-only' not in question
+        calls.append(question)
+        reply = '模型已回答'
+        if question == '我适合哪个方向？':
+            reply = '{"read":["成长档案","目标"]}'
+        if question == '制定学习计划':
+            reply = '{"answer":"明天复习","steps":["复习积分"],"date":"2030-01-02"}'
+        return route.fulfill(headers={'Access-Control-Allow-Origin':'*'},json={
+            'choices':[{'message':{'content':reply}}],
+            'usage':{'prompt_tokens':42,'completion_tokens':12,'total_tokens':54}})
     assert req.url.startswith(base), urlsplit(req.url).hostname
     path = urlsplit(req.url).path
     if not path.startswith('/student/api/v1/'):
@@ -47,6 +61,7 @@ def capture(page, label):
     page.wait_for_timeout(320)
     assert page.locator('main').evaluate('el => el.clientWidth >= el.scrollWidth - 1'), label
     if artifacts:
+        page.locator('.toast').wait_for(state='hidden')
         dest = Path(artifacts)
         dest.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=dest / (label + '.png'),timeout=30000)
@@ -107,12 +122,82 @@ with sync_playwright() as pw, pw.chromium.launch(executable_path=os.environ.get(
     page.locator('main [title="取消引用"]').click()
     field.fill('你好')
     field.press('Enter')
+    page.get_by_label('API Key').fill('mock-only')
+    page.get_by_text('保存模型',exact=True).click()
+    assert not calls and 'mock-only' not in page.evaluate('JSON.stringify(localStorage)')
+    page.get_by_text('返回当前问题',exact=True).click()
+    expect(field).to_have_value('你好')
+    field.press('Enter')
     expect(page.locator('main .na-answer')).to_be_visible()
+    expect(page.locator('main .na-answer')).to_contain_text('模型已回答')
+    assert calls == ['你好']
     capture(page, 'assistant')
+    tabs = page.locator('main .na-wrap .tabs')
+    tabs.get_by_text('成长档案',exact=True).click()
+    capture(page,'growth')
+    page.get_by_label('标题',exact=True).fill('校园机器人项目')
+    page.locator('.frog-settings input[type=file]').set_input_files({
+        'name':'证书.pdf','mimeType':'application/pdf','buffer': b'fixture-proof'})
+    page.get_by_text('仅自己可见',exact=False).click()
+    page.get_by_text('保存经历',exact=True).click()
+    expect(page.get_by_text('校园机器人项目',exact=False)).to_be_visible()
+    tabs.get_by_text('新对话',exact=True).click()
+    field.fill('我适合哪个方向？')
+    field.press('Enter')
+    page.get_by_text('读取并预览',exact=True).click()
+    expect(page.locator('.frog-preview')).to_contain_text('校园机器人项目')
+    expect(page.locator('.frog-preview')).to_contain_text('目标（只读')
+    page.locator('.na-compose').get_by_text('取消',exact=True).click()
+    expect(field).to_have_value('我适合哪个方向？')
+    assert not any('机器人项目' in q for q in calls)
+    field.press('Enter')
+    page.get_by_text('读取并预览',exact=True).click()
+    page.get_by_text('本次允许',exact=True).click()
+    expect(page.locator('main .na-answer')).to_contain_text('模型已回答')
+    assert '机器人项目' in calls[-1] and '证书' not in calls[-1]
+    field.fill('制定学习计划')
+    field.press('Enter')
+    expect(page.locator('main .na-answer').last).to_contain_text('复习积分')
+    page.get_by_text('查看草案',exact=True).click()
+    expect(page.locator('input[value="复习积分"]')).to_be_visible()
+    tabs.get_by_text('个人数据备份',exact=True).click()
+    capture(page,'backup')
+    page.once('dialog',lambda d:d.accept())
+    with page.expect_download() as download:
+        page.get_by_text('导出明文 ZIP',exact=True).click()
+    from zipfile import ZipFile
+    with ZipFile(download.value.path()) as z:
+        assert z.read('成长档案/原件/1-证书.pdf') == b'fixture-proof'
+        assert '校园机器人项目' in z.read('成长档案/经历.md').decode()
+        assert all(b'mock-only' not in z.read(n) for n in z.namelist())
+    tabs.get_by_text('模型与费用',exact=True).click()
+    capture(page,'limits')
+    page.get_by_label('每日次数',exact=True).fill(str(len(calls)))
+    page.get_by_text('保存限额',exact=True).click()
+    expect(page.get_by_text('已保存限额',exact=True)).to_be_visible()
+    tabs.get_by_text('新对话',exact=True).click()
+    field.fill('今天有什么课')
+    field.press('Enter')
+    expect(page.get_by_text('超出模型限额',exact=False)).to_be_visible()
+    expect(field).to_have_value('今天有什么课')
+    assert len(calls) == 5
+    assert 'mock-only' not in page.evaluate('JSON.stringify(localStorage)')
     bar.get_by_text('功能').click()
     page.locator('.directory-grid').get_by_text('学习统计').click()
-    expect(page.locator('.usage-summary strong')).to_have_text('1')
+    expect(page.locator('.usage-summary strong')).to_have_text('3')
+    expect(page.locator('.usage-summary')).to_contain_text('模型请求 5 次')
+    expect(page.locator('.usage-summary')).to_contain_text('5 次费用未知')
     capture(page, 'usage')
+    bar.get_by_text('功能').click()
+    page.locator('.directory-grid').get_by_text('日历',exact=True).click()
+    page.locator('.pl-view').get_by_text('年',exact=True).click()
+    expect(page.locator('.frog-year button')).to_have_count(12)
+    capture(page,'calendar-year')
+    page.get_by_label('上一期').click()
+    page.locator('.frog-year button').nth(1).click()
+    expect(page.locator('.pl-view .on')).to_have_text('月')
+    page.locator('.pl-view').get_by_text('日',exact=True).click()
+    expect(page.locator('.pl-view .on')).to_have_text('日')
     bar.get_by_text('消息').click()
     expect(page.locator('.thread-list')).to_contain_text('周末羽毛球搭子')
     events.append(dict(id=1,room='demo',title='周末羽毛球搭子',kind='chat',created=1800000000,label='收到一条消息'))

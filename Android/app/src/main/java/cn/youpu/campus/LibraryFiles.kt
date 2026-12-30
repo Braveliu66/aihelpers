@@ -52,6 +52,7 @@ internal fun copyLibraryFile(input: InputStream, output: OutputStream, expectedH
 
 internal class LibraryFiles(context: Context, owner: String) {
     private val app = context.applicationContext
+    private val proof = owner.startsWith("growth-")
     private val scope = "library-files-$owner"
     private val directory = File(app.noBackupFilesDir, scope)
 
@@ -91,7 +92,7 @@ internal class LibraryFiles(context: Context, owner: String) {
                 val target = File(directory, hash)
                 if (!target.isDirectory) file.input().use { encrypt(hash, it) }
             }
-            val (text, pages) = if (name.endsWith(".pdf", true)) pdfText(file)
+            val (text, pages) = if (proof) "" to 0 else if (name.endsWith(".pdf", true)) pdfText(file)
                 else file.input().use { extractLibraryText(name, it) } to 0
             LibraryFile(name, file.length(), hash, text, pages)
         }
@@ -117,6 +118,15 @@ internal class LibraryFiles(context: Context, owner: String) {
                 stage.listFiles()?.forEach { it.delete() }
                 stage.delete()
             }
+        }
+    }
+
+    suspend fun removeProof(hash: String) = withContext(Dispatchers.IO) {
+        require(proof && hash.matches(Regex("[a-f0-9]{64}")))
+        fileLock.withLock {
+            val dir = File(directory,hash)
+            dir.listFiles()?.forEach { check(it.delete()) }
+            check(!dir.exists() || dir.delete())
         }
     }
 

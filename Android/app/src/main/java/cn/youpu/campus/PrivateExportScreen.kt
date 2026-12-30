@@ -34,7 +34,37 @@ private suspend fun JournalSession.choices(context: Context, kind: ExportKind): 
             ExportKind.REVIEW -> read { exportReviews() }
             ExportKind.TASK -> read {
                 val docs = taskDocs().associateBy { it.getString("id") }
-                exportTasks().map { ExportItem.Task(it, taskExportDetails(docs.getValue(it.id))) }
+                val progress = studyProgress(docs.values.toList())
+                exportTasks().map { task ->
+                    val doc = docs.getValue(task.id)
+                    val details = listOfNotNull(taskExportDetails(doc),progress[task.id]?.label()?.let { "学习进度　$it" })
+                        .filter(String::isNotBlank).joinToString("\n")
+                    ExportItem.Task(task,details,doc.rows("attachments").map {
+                        OriginalFile(it.getString("name"),it.getString("hash"))
+                    })
+                }
+            }
+            ExportKind.WORK -> read {
+                AgentTaskStore(this).list().map { work ->
+                    ExportItem.Note(kind,work.id,work.kind.title,
+                        listOf(work.keyword,work.status.text,"有效期至 " + work.until.atZone(beijing).toLocalDate())
+                            .filter(String::isNotBlank).joinToString("\n"))
+                }
+            }
+            ExportKind.GROWTH -> read { growthRecords().map(ExportItem::Growth) }
+            ExportKind.LIBRARY -> PersonalLibrary(context,owner,false).search("","all",Int.MAX_VALUE).map(ExportItem::Document)
+            ExportKind.SKILL -> EncryptedFile(context,"agent-library-$owner").load()?.let(::decodeLibrary)
+                .orEmpty().filterNot { it.memory }.map { ExportItem.Note(kind,it.id,it.current.title,it.current.body) }
+            ExportKind.LONG_MEMORY -> EncryptedFile(context,"agent-library-$owner").load()?.optJSONObject("memoryBook")
+                ?.let(::decodeMemory)?.entries.orEmpty().map { ExportItem.Note(kind,it.id,it.kind.label,it.text) }
+            ExportKind.FOCUS -> focus.history(owner).map {
+                val date = java.time.Instant.ofEpochMilli(it.end).atZone(beijing).toLocalDateTime().toString()
+                ExportItem.Note(kind,it.id.toString(),date,"专注 " + it.ms / 1000 + " 秒 · " + if (it.complete) "完成" else "中断")
+            }
+            ExportKind.USAGE -> usageReport(ledger.snapshot(),null).daily.map { (day,u) ->
+                ExportItem.Note(kind,day.toString(),day.toString(),
+                    "调用 " + u.calls + " 次 · Token " + u.tokens + " · 预估 ¥" + amountText(u.cost) +
+                        " · 费用未知 " + u.unknownCost + " 次 · 预留 ¥" + amountText(u.held))
             }
             ExportKind.GOAL -> read { agentGoals().map(ExportItem::Goal) }
             ExportKind.MEMORY -> EncryptedFile(context,"agent-library-$owner").load()?.let(::decodeLibrary)
@@ -62,6 +92,20 @@ internal fun PrivateExportScreen(session: JournalSession, close: () -> Unit) {
                 val n = selected.count { it.kind == type }
                 type.name to (type.label + if (n > 0) " ($n)" else "")
             }
+            val scope = rememberCoroutineScope()
+            var loading by remember { mutableStateOf(false) }
+            TextButton({
+                loading = true
+                scope.launch {
+                    try {
+                        val records = ExportKind.entries.flatMap { session.choices(context,it) }
+                        selected = records
+                        message = if (records.isEmpty()) "暂无可备份资料" else ""
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { message = "部分资料无法读取，请逐类核对。" }
+                    finally { loading = false }
+                }
+            },enabled = !loading) { Text(if (loading) "读取中…" else "全选所有分类 · 含本机原件") }
             LibraryTabs(labels,kind.name) { kind = ExportKind.valueOf(it) }
             key(kind) {
                 var rows by remember { mutableStateOf<List<ExportItem>?>(null) }
@@ -109,7 +153,7 @@ internal fun PrivateExportScreen(session: JournalSession, close: () -> Unit) {
                 }
                 Button({ confirming = true },Modifier.weight(1.5f).mintPress(),enabled = selected.isNotEmpty(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
-                    Text("核对 ${selected.size} 条 · TXT")
+                    Text("核对 ${selected.size} 条 · ZIP")
                 }
             }
         }
@@ -148,17 +192,15 @@ internal fun ConfirmPrivateExport(session: JournalSession, selected: List<Export
                     val current = session.choices(context,kind).associateBy { it.id }
                     check(records.all { current[it.id] == it })
                 }
-                session.read {
-                    failure = "所选复盘无法完整读取，本次全部未写入。"
-                    val text = privateText(selected) { day -> entry(day) }
-                    failure = "验证已过期或账号已切换，未写入资料。"
+                failure = "所选资料未能完整保存，请删除可能残留的文件后重试。"
+                val missing = withContext(Dispatchers.IO) {
                     check(valid())
-                    failure = "所选 ${selected.size} 条资料未能完整保存。请删除可能残留的文件后重试。"
-                    savePrivateText(text,::valid) {
+                    session.writeArchive(context,selected,::valid) {
                         requireNotNull(context.contentResolver.openOutputStream(uri,"wt"))
                     }
                 }
-                finish("已保存 ${selected.size} 条资料。请妥善保管未加密的 TXT 文件。")
+                finish("已保存未加密 ZIP，共 ${selected.size} 条资料。" +
+                    if (missing == 0) "请妥善保管。" else "缺少 $missing 份原件，请查看包内说明。")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { finish(failure) }
         }
@@ -173,9 +215,9 @@ internal fun ConfirmPrivateExport(session: JournalSession, selected: List<Export
             try {
                 picker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "text/plain"
+                    type = "application/zip"
                     putExtra(Intent.EXTRA_LOCAL_ONLY,true)
-                    putExtra(Intent.EXTRA_TITLE,"问小懂个人资料-${LocalDate.now()}.txt")
+                    putExtra(Intent.EXTRA_TITLE,"问小懂个人资料-${LocalDate.now()}.zip")
                 })
             } catch (_: Exception) { finish("无法打开系统文件选择器，未导出。") }
         }
@@ -186,7 +228,7 @@ internal fun ConfirmPrivateExport(session: JournalSession, selected: List<Export
         text={
             LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 item { Text("导出的文件未加密，任何拿到文件的人都能阅读。请妥善保管。",color=MaterialTheme.colorScheme.error) }
-                item { Text("验证后在系统文件选择器中确认本机保存位置。合并为一个 UTF-8 TXT，删除应用内原件不会删除副本。") }
+                item { Text("验证后在系统文件选择器中确认本机保存位置。合并为一个 ZIP，含 Markdown 文字及本机原件，删除应用内原件不会删除副本。") }
                 items(selected) { Text("${it.kind.label} · ${it.label}") }
             }
         },

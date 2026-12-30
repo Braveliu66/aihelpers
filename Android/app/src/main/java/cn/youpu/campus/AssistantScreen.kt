@@ -80,6 +80,7 @@ internal fun AssistantScreen(
                     if (next == "goals") title = ""
                     open(next)
                 },::openLibrary) { selectedTool = it; page = "" }
+                page == "growth" -> GrowthScreen(journal,s,::close) { previous = ""; page = "" }
                 page == "goals" -> AgentPlanScreen(journal,::close,title) { page = "hub" }
                 page == "review" -> RollingReviewScreen(journal,::close)
                 page == "study" -> StudyPlanningScreen(journal,::close)
@@ -157,7 +158,7 @@ private fun ChatHistory(s: AssistantSession, back: () -> Unit) {
 }
 
 @Composable
-private fun ConfirmAction(title: String, detail: String, label: String, dismiss: () -> Unit, confirm: () -> Unit) {
+internal fun ConfirmAction(title: String, detail: String, label: String, dismiss: () -> Unit, confirm: () -> Unit) {
     AlertDialog(onDismissRequest = dismiss,title = { Text(title) },
         text = { Text(detail,Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(confirm) { Text(label) } },
@@ -211,65 +212,10 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
     fun send() {
         val question = (advice?.input ?: s.input).trim()
         if (question.isEmpty() || busy) return
-        if (attachment.isNotEmpty()) {
-            attachPreview = true
-            return
-        }
-        parseProgressReport(question)?.let { progress ->
-            if (advice != null || thread.isolated || selected != null || s.material.isNotBlank()) {
-                s.error = "这条进度没有发送或保存。请在普通对话或待办详情中单独记录。"
-            } else {
-                web = false
-                s.error = ""
-                report = progress
-            }
-            return
-        }
-        if (advice != null) {
-            if (config == null) page("settings") else attachPreview = true
-            return
-        }
-        if (web) { searchPreview = question; return }
-        if (selected != null || s.material.isNotBlank()) {
-            if (config == null) page("settings") else attachPreview = true
-            return
-        }
-        if (!thread.isolated && assignmentRequest(question) != null) {
-            page("new-assignment")
-            return
-        }
-        if (!thread.isolated && question in setOf("我的委托","奶蛙工作台","查看委托","继续委托","继续上次的委托")) {
-            s.input = ""
-            page("hub")
-            return
-        }
-        if (!thread.isolated && Regex("联合规划|多目标|这周排得下|本周时间够|每周复盘").containsMatchIn(question)) {
-            s.input = ""
-            page("review")
-            return
-        }
-        if (!thread.isolated && requestsStudyPicker(question)) {
-            s.input = ""
-            page("study")
-            return
-        }
-        val request = libraryRequest(question)
-        val target = goalTitle(question)
-        if (request != null || target != null) {
-            if (thread.isolated) {
-                s.error = "请在普通对话中管理目标、记忆与技能。"
-                return
-            }
-            s.input = ""
-            if (request != null) library(request.copy(goalId=s.goalId)) else goal(target.orEmpty())
-            return
-        }
-        val action = parseCampusCommand(question,LocalDate.now(beijing))
+        if (config == null) { page("settings"); return }
         when {
-            action is AddTask -> if (thread.isolated) export = action else s.add(action,operation)
-            config == null && s.learnLocally(question) -> Unit
-            config == null && needsPlan(question) && !thread.isolated -> plan(question,-1)
-            config == null -> page("settings")
+            advice != null || attachment.isNotEmpty() || selected != null || s.material.isNotBlank() -> attachPreview = true
+            web -> searchPreview = question
             else -> s.send(model,question,false)
         }
     }
@@ -364,6 +310,26 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
                     turn.answer.sources.forEachIndexed { i, url -> SourceLink("来源 ${i + 1}",url) }
                     if (!thread.isolated && !turn.search && !turn.forgotten && turn.service != "本机" && position == thread.turns.lastIndex) {
                         ReplyActions(turn,busy,library,plan)
+                        val q = turn.question
+                        parseProgressReport(q)?.let { draft ->
+                            TextButton({ report = draft },enabled = !busy) { Text("核对学习进度") }
+                        }
+                        libraryRequest(q)?.let { request ->
+                            TextButton({ library(request.copy(goalId=s.goalId)) },enabled = !busy) { Text("核对记忆与技能") }
+                        }
+                        goalTitle(q)?.let { title ->
+                            TextButton({ goal(title) },enabled = !busy) { Text("核对目标") }
+                        }
+                        if (assignmentRequest(q) != null) TextButton({
+                            s.input = q
+                            page("new-assignment")
+                        },enabled = !busy && s.input.isBlank()) { Text("查看委托草案") }
+                    }
+                    if (!turn.search && !turn.forgotten && turn.service != "本机" && position == thread.turns.lastIndex) {
+                        val task = parseCampusCommand(turn.question,turn.day ?: LocalDate.now(beijing)) as? AddTask
+                        if (task != null) TextButton({ export = task },enabled = !busy && s.input.isBlank()) {
+                            Text("核对待办 · " + task.title)
+                        }
                     }
                 }
             }
@@ -415,7 +381,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         if (s.error.isNotBlank()) Text(s.error,Modifier.padding(horizontal = 16.dp).heightIn(max = 64.dp)
             .verticalScroll(rememberScrollState()),color = colors.error,fontSize = 14.sp)
         if (selected != null) TextButton({ selected = null }) { Text("一次性资料 · ${selected!!.title.take(16)}   ×") }
-        if (advice == null && s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选技能或记忆 · 发送前核对  ×") }
+        if (advice == null && s.material.isNotBlank()) TextButton({ s.material = "" },enabled = !busy) { Text("已选参考资料 · 发送前核对  ×") }
         if (attachment.isNotEmpty()) TextButton({ attachment = ""; attachPreview=false },enabled = !busy) {
             Text("文本附件 · ${attachment.length} 字 · 发送前核对  ×")
         }
@@ -443,7 +409,7 @@ private fun Conversation(model: CampusModel, journal: JournalSession, s: Assista
         }
     }
     export?.let { task ->
-        ConfirmAction("带出独立对话？","${task.day} · ${task.title}\n仅此条写入全局待办，可在首页和待办清单看到。","加入待办",{ export = null }) {
+        ConfirmAction(if (thread.isolated) "带出独立对话？" else "确认添加待办？","${task.day} · ${task.title}\n仅此条写入全局待办，可在首页和待办清单看到。","加入待办",{ export = null }) {
             export = null
             s.add(task,operation)
         }

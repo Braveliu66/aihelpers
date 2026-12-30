@@ -90,6 +90,7 @@ def run(browser):
     page.locator(".home-edit-bar").get_by_text("取消").click()
     page.set_viewport_size({"width":1440,"height":960})
     page.emulate_media(color_scheme="light")
+    expect(page.locator('[data-tile="重要事情"]')).to_be_visible()
     hold(page.locator('[data-tile="重要事情"]'))
     page.mouse.up()
     click("移除重要事情")
@@ -126,8 +127,25 @@ def run(browser):
     expect(page.locator(".new-task input").first).to_have_value("关于期末考试安排的通知")
     click("确认添加")
     click("询问奶蛙")
+    page.evaluate("""() => {
+      const original = window.fetch
+      window.fetch = (url,options) => {
+        if (url !== 'https://api.deepseek.com/chat/completions') return original(url,options)
+        window.fixturePrompt = JSON.parse(options.body).messages.at(-1).content
+        return Promise.resolve(Response.json({choices:[{message:{content:'模拟摘录重点'}}]}))
+      }
+    }""")
     click("提炼这段文字的重点")
-    expect(page.locator(".rail")).to_contain_text("从所选内容摘录的重点")
+    rail = page.locator(".rail")
+    rail.get_by_label('API Key').fill('mock-only')
+    rail.get_by_text('保存模型',exact=True).click()
+    rail.get_by_text('返回当前问题',exact=True).click()
+    rail.locator('button[aria-label="发送"]').click()
+    expect(rail.locator('.frog-preview')).to_contain_text("期末考试")
+    assert not page.evaluate('window.fixturePrompt')
+    rail.get_by_text('本次允许',exact=True).click()
+    expect(rail).to_contain_text("模拟摘录重点")
+    assert '期末考试' in page.evaluate('window.fixturePrompt')
     go("我的收藏")
     expect(page.locator(".saved-line")).to_contain_text("关于期末考试安排")
     go("学习规划")

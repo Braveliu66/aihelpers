@@ -1,3 +1,4 @@
+import { ModelUsageSummary } from './FrogModel'
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   BookOpen,
@@ -115,7 +116,11 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
   const scroller = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     const grid = scroller.current
-    if (!grid || view === '月' || view === '时间轴') return
+    if (!grid) return
+    if (view === '年' || view === '月' || view === '时间轴') {
+      grid.scrollTop = 0
+      return
+    }
     const early = all.filter((s) => s.time && s.date === focus && Number(s.time.slice(0, 2)) < 8)
     const firstHour = Math.min(8, ...early.map((s) => Number(s.time.slice(0, 2))))
     const start = grid.querySelector<HTMLElement>('[data-hour="' + firstHour + '"]')
@@ -138,7 +143,9 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
   const dates = view === '月' ? cells : view === '周' ? range(7).map((i) => move(monday(focus), i)) : [focus]
   const entries = all.filter((s) => visible.includes(kinds[s.kind]))
   const shift = (n: number) => {
-    if (view === '月') {
+    if (view === '年') {
+      setDate(String(Number(focus.slice(0,4))+n)+focus.slice(4,8)+'01')
+    } else if (view === '月') {
       const d = parse(first)
       d.setMonth(d.getMonth() + n)
       setDate(local(d))
@@ -222,7 +229,7 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
             <ChevronLeft />
           </button>
           <strong>
-            {parse(focus).getFullYear()} 年 {parse(focus).getMonth() + 1} 月
+            {parse(focus).getFullYear()} 年 {view!=='年' && (parse(focus).getMonth() + 1)+' 月'}
           </strong>
           <button aria-label="下一期" onClick={() => shift(1)}>
             <ChevronRight />
@@ -233,7 +240,7 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
         </span>
         <div className="pl-line">
           <div className="pl-view">
-            {['日', '周', '月', '时间轴'].map((v) => (
+            {['日', '周', '月', '年', '时间轴'].map((v) => (
               <button className={view === v ? 'on' : ''} key={v} onClick={() => change(v)}>
                 {v}
               </button>
@@ -304,7 +311,16 @@ function Calendar({ host, schoolSlots }: { host: Host; schoolSlots?: Slot[] }) {
             ))}
         </div>
         <section className="pl-gridwrap" ref={scroller}>
-          {view === '时间轴' ? (
+          {view === '年' ? (
+            <div className="frog-year">{range(12).map(i => {
+              const month=focus.slice(0,4)+'-'+String(i+1).padStart(2,'0')
+              const items=entries.filter(s=>s.date.startsWith(month))
+              return <button key={month} onClick={()=>{setDate(month+'-01');change('月')}}>
+                <b>{i+1} 月</b><span>{items.filter(x=>x.kind===3).length} 项待办</span>
+                <small>{items.length} 项安排</small>
+              </button>
+            })}</div>
+          ) : view === '时间轴' ? (
             <div className="pl-timeline">
               <h3>{focus}</h3>
               {[-1, ...range(24)].map((h) => (
@@ -1102,7 +1118,8 @@ function Plans({ host, sub }: { host: Host; sub: string }) {
             <small>{questions[i]} 次</small>
           </div>
         ))}
-        <p className="muted">从本版起，仅统计当前浏览器中已回答的问题。网页没有云端模型用量与费用数据，手机账本保存在手机本机。</p>
+        <ModelUsageSummary days={days} />
+        <p className="muted">本浏览器的问答次数与模型请求分开统计，补查资料可能产生多次请求。预估按调用时单价计算，实际扣款以服务商账单为准。</p>
       </article>}
       <div className="card">
         <h3>每日专注</h3>

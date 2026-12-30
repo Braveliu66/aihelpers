@@ -22,6 +22,8 @@ flowchart TD
     Join["一次读取轮次、本人报名和结果状态"] --> Auth{"教务身份有效且本人资料含有效性别？"}
     Auth -->|否| Stop["提示登录、绑定或同步个人资料"]
     Auth -->|是| Profile["25 题先答 8 题，可标两道重要题，纯搭子免答"]
+    Profile -->|Android 自配画像| Permit["核对资料、资格和本次外发许可"]
+    Permit -->|本机额度允许| ProfileCall["预留后请求指定模型，生成可核对的标签草案"]
     Profile --> Submit["确认资料并报名"]
     Submit -->|截止前退出| Leave["退出当轮"]
     Submit -->|截止| Snapshot["冻结报名与规则，取快照后释放数据库连接"]

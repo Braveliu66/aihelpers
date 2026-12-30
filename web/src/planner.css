@@ -621,3 +621,28 @@
   width: 100%;
   accent-color: var(--green);
 }
+
+.frog-year {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0,1fr));
+  gap: 8px;
+  padding: 10px;
+}
+.frog-year button {
+  display: grid;
+  gap: 5px;
+  padding: 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb,var(--green) 7%,var(--surface));
+  text-align: left;
+  color: inherit;
+}
+.frog-year button:hover, .frog-year button:focus-visible {
+  background: color-mix(in srgb,var(--green) 17%,var(--surface));
+}
+.frog-year b { color: var(--green); }
+.frog-year small { color: var(--muted); }
+@container planner (max-width: 680px) {
+  .frog-year { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .frog-year button { padding: 9px; font-size: 13px; }
+}

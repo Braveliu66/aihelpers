@@ -9,17 +9,20 @@ internal data class ModelUsage(
     val calls: Long = 0, val tokens: Long = 0,
     val input: Long = 0, val output: Long = 0, val missingUsage: Long = 0,
     val cost: Long = 0, val unknownCost: Long = 0, val held: Long = 0,
-    val free: Long = 0, val holds: Long = 0, val missingRate: Long = 0
+    val free: Long = 0, val holds: Long = 0, val missingRate: Long = 0,
+    val reservedTokens: Long = 0, val unpricedHolds: Long = 0
 ) {
     val unsplit get() = tokens - input - output
     operator fun plus(b: ModelUsage) = ModelUsage(calls+b.calls,tokens+b.tokens,
         input+b.input,output+b.output,missingUsage+b.missingUsage,
-        cost+b.cost,unknownCost+b.unknownCost,held+b.held,free+b.free,holds+b.holds,missingRate+b.missingRate)
+        cost+b.cost,unknownCost+b.unknownCost,held+b.held,free+b.free,holds+b.holds,missingRate+b.missingRate,
+        reservedTokens+b.reservedTokens,unpricedHolds+b.unpricedHolds)
 
     fun encode() = JSONObject().put("calls",calls).put("tokens",tokens)
         .put("input",input).put("output",output).put("missing",missingUsage)
         .put("cost",cost).put("unknown",unknownCost).put("held",held)
         .put("free",free).put("holds",holds).put("missingRate",missingRate)
+        .put("reservedTokens",reservedTokens).put("unpricedHolds",unpricedHolds)
 }
 
 internal data class UsageReport(
@@ -62,12 +65,13 @@ internal fun JSONObject.callUsage(): ModelUsage {
     return ModelUsage(1,tokens,optLong("input"),optLong("output"),if (tokens > 0) 0 else 1,
         if (known) amount else 0,if (known) 0 else 1,if (hold) amount.coerceAtLeast(0) else 0,
         if (known && amount == 0L) 1 else 0,if (hold) 1 else 0,
-        if (!hold && !known && optBoolean("missingRate")) 1 else 0)
+        if (!hold && !known && optBoolean("missingRate")) 1 else 0,
+        if (tokens == 0L) optLong("reservedTokens") else 0,if (hold && amount < 0) 1 else 0)
 }
 
 private fun JSONObject.bucketUsage() = ModelUsage(optLong("calls"),optLong("tokens"),
     optLong("input"),optLong("output"),optLong("missing"),optLong("cost"),optLong("unknown"),optLong("held"),
-    optLong("free"),optLong("holds"),optLong("missingRate"))
+    optLong("free"),optLong("holds"),optLong("missingRate"),optLong("reservedTokens"),optLong("unpricedHolds"))
 
 private fun JSONObject.usageDay() = Instant.parse(getString("time")).atZone(beijing).toLocalDate().toString()
 

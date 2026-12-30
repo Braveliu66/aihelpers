@@ -469,20 +469,6 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
         agentContext(library.memory,library.items.orEmpty(),query,goal,omitted,chosenSkills,
             localOnly,planning,isolated=current.isolated || library.busy || library.error.isNotBlank())
 
-    // 没有配置模型时，普通自述也能在明确打开持续更新后留在本机。
-    fun learnLocally(text: String): Boolean {
-        if (busy || current.isolated || !library.memory.policy.permits(MemorySource.CHAT,false)) return false
-        val day = LocalDate.now()
-        val turn = Exchange(text,Answer("已在本机核对这条自述。"),"本机",Thinking.AUTO,day=day,goalId=goalId)
-        if (turn.evidence().extractMemory(false,day).isEmpty() && !turn.evidence().hasMethodFeedback()) return false
-        launch {
-            checkMemoryOwner()
-            saveOrdinary(turn)
-            input = ""
-        }
-        return true
-    }
-
     private suspend fun saveOrdinary(turn: Exchange) {
         val before = library.memory
         val canLearn = !current.isolated && !turn.search && before.policy.permits(MemorySource.CHAT,false)
@@ -520,18 +506,19 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
     }
 
     private suspend fun request(label: String, api: AssistantConfig, body: JSONObject): Answer {
+        val ticket = ledger.begin(label,api,body)
         var answer: Answer? = null
         try {
             answer = askModel(api,body)
             return answer
         } finally {
-            recordCall(label,api,answer)
+            recordCall(ticket,api,answer)
         }
     }
 
-    private suspend fun recordCall(label: String, api: AssistantConfig, answer: Answer?) {
+    private suspend fun recordCall(ticket: String, api: AssistantConfig, answer: Answer?) {
         withContext(NonCancellable) {
-            try { ledger.foreground(label,api,answer) }
+            try { ledger.foreground(ticket,api,answer) }
             catch (_: Exception) { error = "调用记录保存失败，请以服务商账单为准。" }
         }
     }
@@ -564,13 +551,14 @@ internal class AssistantSession(context: Context, private val journal: JournalSe
     private suspend fun stream(label: String, api: AssistantConfig, body: JSONObject, show: Boolean = true): ModelReply {
         if (estimateTokens(body.toString()) >= api.window)
             throw ModelError("本次问题和资料超过模型窗口，请缩小查询范围。")
+        val ticket = ledger.begin(label,api,body)
         var answer: Answer? = null
         try {
             val result = streamModel(api,body) { if (show) partial = it }
             answer = result.answer
             return result
         } finally {
-            recordCall(label,api,answer)
+            recordCall(ticket,api,answer)
         }
     }
 

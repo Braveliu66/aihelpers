@@ -337,7 +337,7 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; font-src 'self' data:; object-src 'none'"
+    "default-src 'self'; connect-src 'self' https://api.deepseek.com https://api.openai.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; font-src 'self' data:; object-src 'none'"
   )
   if (req.headers.host !== authority || (req.headers.origin && req.headers.origin !== origin))
     return res.writeHead(403).end()

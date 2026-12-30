@@ -26,7 +26,7 @@ export const features: Record<string, string[]> = {
   学习规划: ['日历', '待办清单', '目标与规划', '番茄专注', '每日复盘', '学习统计'],
   资料库: ['全部资料', '课程资料', '文件夹', '笔记', '批注', '标签', '集合', '收件箱', '回收站'],
   校园生活: ['闲置集市', ...(isLive ? ['临时组队'] : []), '好物与美食', '经验分享与求助', '同频交友'],
-  奶蛙助手: ['新对话', '历史对话', '独立对话', '记忆', '技能', '关注', '计划草案', '模型与费用'],
+  奶蛙助手: ['新对话', '历史对话', '独立对话', '记忆', '技能', '关注', '计划草案', '成长档案', '个人数据备份', '模型与费用'],
   个人设置: ['账号与身份', '设备', '消息订阅', '隐私授权', '数据同步', '缓存', '导出', '外观'],
 }
 export function Finder({ h }: { h: Host }) {
@@ -270,17 +270,7 @@ function Switch({ checked, label, change }: { checked: boolean; label: string; c
   )
 }
 export function exportCopy(h: Host) {
-  if (!h.board.ready) return h.toast('请等待本机待办加载完成后再导出')
-  const pairs = Object.keys(localStorage)
-      .filter((k) => k.startsWith(storageKey('')) && k !== storageKey('delivered-alerts'))
-    .map((k) => [k.slice(storageKey('').length), JSON.parse(localStorage.getItem(k)!)])
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(
-    new Blob([JSON.stringify({...Object.fromEntries(pairs),tasks:h.tasks,'planner-trash':h.board.all.filter(t=>t.removed),'folders':h.board.all.filter(t=>t.kind&&!t.removed)}, null, 2)], { type: 'application/json' })
-  )
-  link.download = (isLive ? '问小懂-本机记录-' : '问小懂-演示记录-') + day() + '.json'
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 3000)
+  h.go('奶蛙助手','个人数据备份')
 }
 export function Settings({ h, durable, store }: { h: Host; durable: boolean; store: (ok: boolean) => void }) {
   const tab = h.sub || '账号与身份'
@@ -401,7 +391,7 @@ export function Settings({ h, durable, store }: { h: Host; durable: boolean; sto
         )}
         {tab === '隐私授权' && (
           <>
-            <p>授权按用途区分，仅在此原型记录选择。模型外发及付费均关闭。</p>
+            <p>在奶蛙助手选择模型和设置限额。发送问题会调用该模型，附加资料需逐次确认。</p>
             {toggles(['允许助手查询本机课程', '允许助手查询本机待办', '允许复盘引用专注数据'])}
           </>
         )}
@@ -550,10 +540,10 @@ export function Settings({ h, durable, store }: { h: Host; durable: boolean; sto
         )}
         {tab === '导出' && (
           <>
-            <p>导出此演示账号的本机文字记录及设置，包括笔记和对话。文件为明文，不含导入的 PDF 原件。</p>
+            <p>选择本机个人记录、笔记和原件，整理为明文 ZIP。</p>
             <button className="btn" onClick={()=>exportCopy(h)}>
               <Download size={16} />
-              导出 JSON
+              选择备份内容
             </button>
           </>
         )}

@@ -29,5 +29,6 @@ flowchart TB
     Admin["本机管理员"] --> Console["管理服务 · 本机回环"]
     Console --> DB
     Console --> Monitor["本机监控与告警"]
+    Browser -->|当前页面配置且确认外发| ModelClient
     ModelClient["已配置的客户端"] -->|本人授权的输入| Model["外部模型服务"]
     API -->|获准的交友画像| Model

@@ -110,31 +110,69 @@ internal class ModelLedger(private val context: Context, private val owner: Stri
         JSONObject().put("purpose",label).put("model",model)
             .put("time",Instant.now().toString()).put("status",status).put("cost",cost)
 
-    suspend fun foreground(label: String, api: AssistantConfig, ans: Answer?) = usageLock.withLock {
+    suspend fun saveQuota(model: String, quota: JSONObject) = usageLock.withLock {
         val data = read()
+        val limits = data.optJSONObject("quota") ?: JSONObject()
+        if (quota.length() == 0) limits.remove(model) else limits.put(model,quota)
+        save(data.put("quota",limits))
+        snapshotOf(data)
+    }
+
+    suspend fun begin(label: String, api: AssistantConfig, body: JSONObject) = usageLock.withLock {
+        val data = read()
+        val input = body.toString().toByteArray().size + 256
+        val limits = listOf("",api.model).mapNotNull { data.optJSONObject("quota")?.optJSONObject(it) }
+        if (limits.any { it.has("tokens") || it.has("request") || it.has("day") || it.has("month") }) {
+            val maximum = limits.minOf { it.optLong("request",Long.MAX_VALUE) }
+            val available = (maximum-input).coerceIn(1,10_000_000).toInt()
+            body.put("max_tokens",minOf(body.optInt("max_tokens",minOf(api.window/2,4096)),available))
+        }
+        val output = body.optInt("max_tokens",api.window).coerceIn(1,10_000_000)
+        if (input > 10_000_000) throw ModelError("请求过长，请精简内容。")
+        val tokens = input + output
+        val estimated = foregroundCharge(data,api,Answer("",tokens=tokens,inputTokens=input,outputTokens=output))
+        if (!quotaAllows(data,api.model,LocalDate.now(beijing),tokens.toLong(),estimated))
+            throw ModelError("本次请求超出模型限额或费用未知。请在模型与费用中核对限额、费率与未结算记录。")
+        val id = UUID.randomUUID().toString()
+        val price = data.optJSONObject("prices")?.optJSONObject(priceKey(api))
+            ?: ModelPolicy.read(data.optJSONObject("policy")).matchingRates(api)?.encode()?.put("kind","token")
+        appendUsage(data,entry(label,api.model,"已预留",estimated).put("id",id)
+            .put("reservedTokens",tokens).put("price",price))
+        save(data)
+        id
+    }
+
+    suspend fun foreground(id: String, api: AssistantConfig, ans: Answer?) = usageLock.withLock {
+        val data = read()
+        val row = data.rows("log").first { it.optString("id") == id }
+        if (row.optString("status") != "已预留") return@withLock
+        val prices = JSONObject().put("prices",JSONObject().put(priceKey(api),row.optJSONObject("price")))
         val usage = ans?.withUsageTotal()
-        val cost = foregroundCharge(data,api,usage)
-        val row = entry(label,api.model,if (ans == null) "未完成" else "已返回",cost).recordUsage(usage)
-        if (missingForegroundRate(data,api,usage,cost)) row.put("missingRate",true)
-        appendUsage(data,row)
+        val cost = foregroundCharge(prices,api,usage)
+        row.remove("price")
+        row.recordUsage(usage).put("status",if (ans == null) "未完成" else "已返回")
+        if (cost >= 0) row.put("cost",cost)
+        else if (row.getLong("cost") >= 0) row.put("holdOnly",true)
+        else if (missingForegroundRate(prices,api,usage,cost)) row.put("missingRate",true)
         save(data)
     }
 
     // 先落盘预留。断网、进程中断或缺用量都不自动退款或重复付费。
-    suspend fun reserve(policy: ModelPolicy, id: String, amount: Long, today: LocalDate) = usageLock.withLock {
+    suspend fun reserve(policy: ModelPolicy, id: String, amount: Long, today: LocalDate, tokens: Int) = usageLock.withLock {
         val data = read()
         val day = today.toString()
         if (data.optString("day") > day) return@withLock false
         val month = day.take(7)
         val spent = if (data.optString("day") == day) data.optLong("daily") else 0
         val monthSpent = if (data.optString("month") == month) data.optLong("monthly") else 0
-        if (!data.mayReserve(policy.version,id) ||
+        if (!quotaAllows(data,requireNotNull(policy.background).model,today,tokens.toLong(),amount) ||
+            !data.mayReserve(policy.version,id) ||
             !policy.limits.accepts(amount,spent,monthSpent)) return@withLock false
         val seen = data.optJSONObject("seen") ?: JSONObject()
         data.put("pending",policy.version)
         data.put("seen",seen.put(id,day)).put("day",day).put("month",month)
             .put("daily",spent+amount).put("monthly",monthSpent+amount)
-        appendUsage(data,entry("后台建议",requireNotNull(policy.background).model,"已预留",amount).put("id",id))
+        appendUsage(data,entry("后台建议",requireNotNull(policy.background).model,"已预留",amount).put("id",id).put("reservedTokens",tokens))
         save(data)
         true
     }
@@ -204,7 +242,7 @@ class AdviceWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 val next = insightCandidate(app,owner)
                 return next?.key == candidate.key && next.source == candidate.source && next.text == candidate.text
             }
-            if (!valid() || !ledger.reserve(policy,key,amount,today)) return Result.success()
+            if (!valid() || !ledger.reserve(policy,key,amount,today,input+512)) return Result.success()
             var answer: Answer? = null
             try {
                 answer = askModel(api,body)

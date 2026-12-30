@@ -440,6 +440,7 @@ export function TaskBoard({ host, goals }: { host: Host; goals: Goals }) {
       <div className={'td-nav' + (drawer ? ' td-drawer' : '')}>
         <div className="td-pair">
           <h3>待办清单</h3>
+          <button className="btn" onClick={() => host.go('学习规划', '日历')}>日历视图</button>
           <button className="td-small" aria-label="收起菜单" onClick={() => setDrawer(false)}>
             <X />
           </button>
