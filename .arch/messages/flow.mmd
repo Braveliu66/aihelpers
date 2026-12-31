@@ -24,6 +24,7 @@ title: 消息中心 · 到达、阅读和提醒分开处理
 %% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | newerStatusNeverRevivesOldMaintenance | 读过、删除或撤回新状态后不回退旧维护公告
 %% @test Android/app/src/test/java/cn/youpu/campus/ServiceNoticeTest.kt | delayedNoticeRequiresFreshAdministratorSync | 补发管理员提醒前必须成功核对公告
 %% @test Android/app/src/test/java/cn/youpu/campus/MessageTest.kt | deletedConversationStaysHiddenUntilANewerChatArrives | 移除会话后只因新聊天恢复
+%% @test Android/app/src/test/java/cn/youpu/campus/NewYearTest.kt | evePreviewDoesNotConsumeMidnightShow | 12 月 31 日可手动放烟花，元旦仍自动播放
 %% @test Android/app/src/test/java/cn/youpu/campus/NewYearTest.kt | alertOnceAtMidnightWithOneHourForDelayedDelivery | 零点提醒每年一次，首小时内可补送
 %% @test Android/app/src/test/java/cn/youpu/campus/MessageTest.kt | notificationPromptIsOnlyForTheFirstUseOfANewInstall | 新装首次才提示，升级、已授权和已提示保留原选择
 flowchart TD
@@ -42,9 +43,11 @@ flowchart TD
     Inbox -->|Android 长按通知确认删除| Delete["按原消息规则同步删除，取消本机提醒"]
     Inbox -->|Android 长按会话确认删除| Hide["按本机账号记录最新可见聊天位置，保留聊天和关系"]
     Hide -->|出现更新的聊天消息| Inbox
-    NY["Android 元旦零点，之前不预告"] -->|权限允许且非免打扰| Holiday["当年一次新年通知，首小时内可补送"]
+    NY["Android 当地时间元旦零点"] -->|权限允许且非免打扰| Holiday["当年一次新年通知，首小时内可补送"]
     Holiday -->|点开| Fireworks["应用内播放烟花，可随时关闭"]
     NY -->|前台或元旦首次打开| Fireworks
+    Invite["Android 首页跨年倒计时或元旦重播入口"] -->|手动播放| Fireworks
+    Fireworks -->|轻点年份| Wish["爱心烟花，再点换一句祝福"]
     Inbox -->|打开详情| Open["复核原内容权限"]
     Open -->|允许| Detail["展示详情并记录相应阅读状态"]
     Detail -->|Android 指定收件人打开采集验证通知| Challenge["服务端核对接收人、有效期与步骤，仅接受一次回答"]

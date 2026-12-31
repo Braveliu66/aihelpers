@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.time.ZonedDateTime
+import java.util.Locale
 
 private const val NEW_YEAR_CHANNEL = "new-year"
 private const val OPEN_NEW_YEAR = "cn.youpu.campus.NEW_YEAR"
@@ -19,7 +20,28 @@ private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPD
 private val clockRevision = mutableIntStateOf(0)
 private val newYearLock = Mutex()
 
-internal fun LocalDate.fireworksYear(): Int? = if (dayOfYear == 1) year else null
+internal fun LocalDate.fireworksYear(): Int? = when (dayOfYear) {
+    1 -> year
+    lengthOfYear() -> year + 1
+    else -> null
+}
+
+internal fun ZonedDateTime.countdownTo(year: Int): String {
+    val midnight = LocalDate.of(year, 1, 1).atStartOfDay(zone)
+    val seconds = (midnight.toEpochSecond() - toEpochSecond()).coerceAtLeast(0)
+    return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
+private val wishes = listOf(
+    "愿你早八不迟到，晚霞不缺席",
+    "愿你想选的课，刚好有余量",
+    "愿威海的风，吹来你的好消息",
+    "愿你看海的路上，总有好朋友同行",
+    "愿每个努力的夜晚，都有回音",
+    "愿你有奔赴山海的勇气，也有睡懒觉的周末"
+)
+
+internal fun nextNewYearWish(current: String?) = wishes.filterNot { it == current }.random()
 
 internal fun LocalDate.autoFireworks(shown: Int) = dayOfYear == 1 && year > shown
 internal fun ZonedDateTime.newYearAlertDue(sent: Int) = dayOfYear == 1 && hour == 0 && year > sent
@@ -28,6 +50,10 @@ internal fun ZonedDateTime.nextNewYear(): ZonedDateTime = LocalDate.of(year + 1,
 internal class NewYearState {
     var today by mutableStateOf(LocalDate.now())
     var playing by mutableStateOf(false)
+
+    fun close(startedOn: LocalDate) {
+        if (startedOn == today) playing = false
+    }
 
     fun openFrom(intent: Intent) {
         if (intent.action == OPEN_NEW_YEAR && LocalDate.now().dayOfYear == 1) playing = true
@@ -114,8 +140,9 @@ internal fun NewYearGreeting(state: NewYearState) {
             }
         }
     }
-    val year = state.today.fireworksYear() ?: return
-    if (state.playing) key(state.today) {
-        NewYearFireworks(year) { state.playing = false }
+    val date = state.today
+    val year = date.fireworksYear() ?: return
+    if (state.playing) key(date) {
+        NewYearFireworks(year, eve = date.year != year) { state.close(date) }
     }
 }

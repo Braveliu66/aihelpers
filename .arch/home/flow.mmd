@@ -23,6 +23,7 @@ title: 首页 · 本机先显示，按栏目核对
 %% @adr docs/decisions/ADR-0015-学生界面与消息送达.md
 %% @test Android/app/src/test/java/cn/youpu/campus/CampusWidgetTest.kt | widgetPrivacyHidesLabelsWithoutChangingSourceRecords | 桌面遮挡正文不改源记录
 %% @test Android/app/src/test/java/cn/youpu/campus/CampusWidgetTest.kt | widgetsDoNotAcceptStaleOrPausedTaskActions | 待办失效后不执行桌面旧动作
+%% @test Android/app/src/test/java/cn/youpu/campus/NewYearTest.kt | countdownRoundsUpAndStopsAtLocalMidnight | 跨年倒计时向上取整到秒，当地零点结束
 flowchart TD
     Enter["打开首页或回到前台"] --> Scope["识别本机身份与可用范围"]
     Scope --> Layout["读取布局、常用入口和本机待办"]
@@ -39,7 +40,7 @@ flowchart TD
     Temp -->|不改保存的布局| Show
     Facts --> Show
     Hide --> Show
-    Show -->|Android 仅 1 月 1 日| Holiday["首页可重播元旦烟花"]
+    Show -->|Android 12 月 31 日至 1 月 1 日| Holiday["跨年倒计时可放烟花，元旦可重播"]
     Show -->|查看或修改| Owner["到所属业务处理并回显结果"]
     Show -->|长按编辑| Draft["调整卡片、顺序与宽度"]
     Draft -->|鸿蒙拖动到两侧或上下边缘| Resize["半幅配对或整行横幅，落单暂时铺满"]

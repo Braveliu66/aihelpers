@@ -2,6 +2,11 @@
 
 这里记录待发布变更和已发布版本的链接。产品发布后以 GitHub Releases 为准。研发规范版本与产品版本分别编号。
 
+## [问小懂 Android 0.35](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.35)
+
+- 12 月 31 日首页新增跨年倒计时。点「放烟花」，再轻点年份，即可点亮爱心烟花、换一句校园祝福。
+- 元旦零点在前台自动播放，提前观看不影响零点那一场。1 月 1 日可从首页重播。关闭系统动画时保留静态祝福。
+
 ## [问小懂 Android 0.34](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.34)
 
 - 修复部分手机上奶蛙显示回复时闪退，以及校园资讯、校招和实习信息因时间格式无法加载的问题。
