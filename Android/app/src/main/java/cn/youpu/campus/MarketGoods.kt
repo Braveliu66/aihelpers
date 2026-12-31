@@ -36,7 +36,7 @@ internal fun preparePhoto(resolver: ContentResolver, uri: Uri): ByteArray {
             if (edge > 1280) decoder.setTargetSampleSize((edge + 1279) / 1280)
         }
     } else {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
         resolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, options) }
         while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1280) options.inSampleSize *= 2
         options.inJustDecodeBounds = false

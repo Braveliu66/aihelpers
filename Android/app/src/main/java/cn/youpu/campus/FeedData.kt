@@ -7,6 +7,7 @@ import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.Dispatchers
@@ -45,8 +46,11 @@ internal fun validArticleLink(url: String) = runCatching {
 
 internal val beijing = ZoneId.of("Asia/Shanghai")
 
-internal fun deadlineLabel(until: String?, fair: Boolean, now: Instant): String? {
-    val end = until?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+// 旧版 Android 的 Instant.parse 只接受 Z，服务端和旧缓存中还会出现 +00:00 等偏移。
+internal fun parseApiInstant(value: String): Instant = OffsetDateTime.parse(value).toInstant()
+
+internal fun deadlineLabel(end: Instant?, fair: Boolean, now: Instant): String? {
+    if (end == null) return null
     if (now >= end) return if (fair) "已结束" else "已截止"
     val last = end.minusMillis(1).atZone(beijing).toLocalDate()
     val days = ChronoUnit.DAYS.between(now.atZone(beijing).toLocalDate(), last)
@@ -85,8 +89,8 @@ internal class Article(v: JSONObject) {
     val publisher = v.optional("publisher")
     val summary = v.optional("summary")
     val body = v.optional("body")
-    val until = v.optional("activeUntil")
-    val date = Instant.parse(v.getString("publishedAt")).atZone(beijing).toLocalDate()
+    val until = v.optional("activeUntil")?.let(::parseApiInstant)
+    val date = parseApiInstant(v.getString("publishedAt")).atZone(beijing).toLocalDate()
     val facts = buildMap {
         val f = v.getJSONObject("facts")
         for (k in factNames.keys + "meetingUrl") {

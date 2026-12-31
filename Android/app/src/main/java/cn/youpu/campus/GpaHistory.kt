@@ -27,7 +27,7 @@ internal fun gpaHistory(rows: List<JSONObject>): List<GpaSnapshot> {
             val entry = if (i == history.length()) row else history.optJSONObject(i) ?: continue
             val data = entry.optJSONObject("data") ?: continue
             if (data.average() == null && schoolRank(data) == null) continue
-            val checked = runCatching { Instant.parse(entry.getString("checkedAt")) }.getOrNull() ?: continue
+            val checked = runCatching { parseApiInstant(entry.getString("checkedAt")) }.getOrNull() ?: continue
             timeline[checked] = JSONObject(data,fields)
         }
     }
@@ -146,7 +146,7 @@ internal fun gpaOverview(rows: List<JSONObject>, text: String, query: CampusQuer
         if (items.size > 1) append(" · 按时间升序，与前一条已核实记录比较，缺失不补值")
         if (scope != "history") {
             val checked = rows.filter { row -> selected.any { it.second === row.optJSONObject("data") } }
-                .mapNotNull { runCatching { Instant.parse(it.getString("checkedAt")) }.getOrNull() }.minOrNull()
+                .mapNotNull { runCatching { parseApiInstant(it.getString("checkedAt")) }.getOrNull() }.minOrNull()
             append(" · 教务核实 ${checked?.let(stamp::format) ?: "时间未知"}")
         }
     }

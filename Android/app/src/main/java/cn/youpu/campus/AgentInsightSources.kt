@@ -27,7 +27,7 @@ internal fun InsightReport.sameCard(old: InsightReport?) = old != null && notes 
     state.revision == old.state.revision && state.data.optString("advice") == old.state.data.optString("advice")
 
 private val shortTime = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(beijing)
-private fun checked(value: String) = runCatching { shortTime.format(Instant.parse(value)) }.getOrDefault("待核实")
+private fun checked(value: String) = runCatching { shortTime.format(parseApiInstant(value)) }.getOrDefault("待核实")
 
 // 公开文章仅保留当次首页内存副本。数据库只保存编号和版本，主动分析不改已读状态。
 internal class InsightFeedCache {
@@ -79,7 +79,7 @@ private suspend fun publicFacts(
         }
         val article = Article(item)
         if (status[article.channel] != "ready") continue
-        val expires = article.until?.let(Instant::parse)
+        val expires = article.until
         cache.put(id,revision)
         if (expires != null && expires <= now) continue
         result.add(InsightFact(source,id,article.title,article.preview(),checked=article.date.toString()+" 发布",
@@ -237,7 +237,7 @@ internal suspend fun refreshInsights(model: CampusModel, journal: JournalSession
             week.dates.getOrNull(today.dayOfWeek.value-1) == today.format(DateTimeFormatter.ofPattern("MM/dd")))
         val batch = requireNotNull(model.academics.cached(owner,"rooms")).getJSONObject("batch")
         val stamp = batch.getString("checked_at")
-        require(batch.getString("term") == week.term && Instant.parse(stamp).atZone(beijing).toLocalDate() == today)
+        require(batch.getString("term") == week.term && parseApiInstant(stamp).atZone(beijing).toLocalDate() == today)
         val day = today.dayOfWeek.value - 1
         withContext(Dispatchers.Default) {
             val rooms = roomEntries(roomsForWeek(batch,week.number)).filter {

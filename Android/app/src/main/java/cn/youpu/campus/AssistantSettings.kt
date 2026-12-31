@@ -1,5 +1,7 @@
 package cn.youpu.campus
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -35,37 +37,49 @@ internal class ApiEditor(val saved: AssistantConfig?, main: Boolean) {
     }.getOrNull()
 }
 
-internal fun pastedModelKey(raw: CharSequence?) =
-    raw?.toString()?.trim()?.takeIf { value -> value.isNotEmpty() && value.all { it.code in 33..126 } }
+// 复制的文本边缘可能混入零宽空格或 BOM。不要把密钥中间的空白、换行拼接起来。
+internal fun pastedModelKey(raw: CharSequence?) = raw?.toString()
+    ?.trim { it.isWhitespace() || it == '\u200B' || it == '\uFEFF' || it == '\u2060' }
+    ?.takeIf { value -> value.isNotEmpty() && value.all { it.code in 33..126 } }
+
+private fun clipboardText(context: Context): CharSequence? {
+    // 只在用户点击时取文本，不读取剪贴板 URI。
+    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+    return clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+}
 
 @Composable
-internal fun ModelKeyField(value: String, label: String, change: (String) -> Unit) {
+internal fun ModelKeyField(value: String, label: String, readClip: (Context) -> CharSequence? = ::clipboardText,
+                           change: (String) -> Unit) {
     val context = LocalContext.current
     var show by remember { mutableStateOf(false) }
-    var invalid by remember { mutableStateOf(false) }
+    var error by remember(value,label) { mutableStateOf<String?>(null) }
     fun paste(raw: CharSequence?) {
         val key = pastedModelKey(raw)
-        invalid = key == null
+        error = when {
+            key != null -> null
+            raw.isNullOrBlank() -> "未读到剪贴板文字。请重新复制，或点进输入框用键盘粘贴。"
+            raw.toString().trimStart().startsWith("Bearer ",ignoreCase = true) -> "请只粘贴密钥本身，去掉开头的 Bearer 和空格。"
+            raw.trim().any { it.isWhitespace() } -> "请输入单行密钥，密钥中间不能含空格或换行。"
+            else -> "密钥含不可见字符或非英文符号。请从服务商页面复制完整的原始密钥。"
+        }
         if (key != null) change(key)
     }
-    OutlinedTextField(value,{ if (it.isEmpty()) { change(""); invalid = false } else paste(it) },
+    OutlinedTextField(value,{ if (it.isEmpty()) { change(""); error = null } else paste(it) },
         Modifier.fillMaxWidth(),label = { Text(label) },
-        singleLine = true, isError = invalid,
+        singleLine = true, isError = error != null,
         visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text,
             capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
         trailingIcon = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton({
-                    // 只接收用户主动粘贴的文本，不访问剪贴板内的 URI。
-                    val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
-                    paste(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text)
+                    paste(try { readClip(context) } catch (_: SecurityException) { null })
                 }) { Text("粘贴") }
                 TextButton({ show = !show }) { Text(if (show) "隐藏" else "显示") }
             }
         })
-    if (invalid) Text("请输入单行密钥，不能含空格或换行。", color = MaterialTheme.colorScheme.error,
-        style = MaterialTheme.typography.bodySmall)
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 }
 
 @Composable

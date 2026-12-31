@@ -190,7 +190,7 @@ internal object AgentCoordinator {
         }.getOrNull()
         val detail = listOfNotNull(article.preview(), date?.toString()).filter { it.isNotBlank() }.distinct().joinToString(" · ")
         return InsightFact(source,article.id,article.title,detail,date,revision=article.revision.toString(),
-            expires=article.until?.let(Instant::parse),occupied=listOfNotNull(period),audience=article.facts["audience"])
+            expires=article.until,occupied=listOfNotNull(period),audience=article.facts["audience"])
     }
 }
 

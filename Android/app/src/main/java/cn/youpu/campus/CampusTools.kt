@@ -27,7 +27,7 @@ private enum class Tone(val color: Color) {
     Coral(Color(0xFFE05C60)), Violet(Color(0xFF8963DC))
 }
 
-private data class Tool(val name: String, val icon: Int, val tone: Tone, val aliases: String = "")
+private data class Tool(val name: String, val icon: Int, val tone: Tone, val aliases: String = "", val url: String? = null)
 
 // 跳转仍用已有名称，搜索别名只参与查找，不写入旧首页布局或通知目标。
 private val toolGroups = linkedMapOf(
@@ -48,7 +48,7 @@ private val toolGroups = linkedMapOf(
         Tool("校园资讯", Art.mint_megaphone, Tone.Orange, "通知 公告 新闻"),
         Tool("校招信息", Art.mint_briefcase_business, Tone.Blue, "招聘 就业"),
         Tool("AI 日报", Art.mint_newspaper, Tone.Violet, "AI日报 人工智能"),
-        Tool("校园知识库", Art.mint_book_open, Tone.Jade)),
+        Tool("校园知识库", Art.mint_book_open, Tone.Jade, url = "https://hitwh.space/")),
     "校园生活" to listOf(
         Tool("活动日历", Art.mint_calendar_days, Tone.Jade, "校园活动 文化素质 创新学分 讲座 志愿服务 报名"),
         Tool("闲置集市", Art.mint_shopping_bag, Tone.Orange, "二手 交易"),
@@ -56,9 +56,12 @@ private val toolGroups = linkedMapOf(
         Tool("任务委托", Art.mint_list_checks, Tone.Blue, "跑腿 搬运 代购 辅导 接单 互助"),
         Tool("同频交友", Art.mint_users_round, Tone.Violet, "匹配"),
         Tool("好物分享", Art.mint_gift, Tone.Coral, "美食"),
-        Tool("经验分享", Art.mint_messages_square, Tone.Jade, "求助 讨论"))
+        Tool("经验分享", Art.mint_messages_square, Tone.Jade, "求助 讨论"),
+        Tool("哈小工", Art.mint_panels_top_left, Tone.Blue, url = "https://haxiaogong.online/"),
+        Tool("哈威工具箱", Art.mint_layout_grid, Tone.Orange, url = "https://jumaoqaq.cn/index.html"))
 )
 private val byName = toolGroups.values.flatten().associateBy { it.name }
+internal fun toolUrl(name: String) = byName[name]?.url
 internal val tools = byName.values.map { it.name to it.icon }
 internal fun commonTools(raw: String?) = raw?.split(',')?.filter { it in byName }?.distinct()?.take(4)
     ?: byName.keys.take(4)

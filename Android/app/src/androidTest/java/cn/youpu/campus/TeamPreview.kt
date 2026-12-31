@@ -121,7 +121,7 @@ private fun Instrumentation.previewStep(step:String){
     sendStatus(0,Bundle().apply { putString(Instrumentation.REPORT_KEY_STREAMRESULT,"\nPREVIEW $step\n") })
 }
 
-private fun Instrumentation.previewNode(match:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo {
+internal fun Instrumentation.previewNode(match:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo {
     fun find(item:AccessibilityNodeInfo):AccessibilityNodeInfo? {
         if(match(item)) return item
         for(i in 0 until item.childCount) item.getChild(i)?.let { find(it)?.let { found -> return found } }
