@@ -44,7 +44,7 @@ internal suspend fun assistantFeedAnswer(source: CampusSource, keyword: String, 
 private fun articleAnswer(source: CampusSource, filter: FeedFilter, page: JSONObject): CampusAnswer {
     val now = Instant.now()
     val items = page.items().map(::Article).filter {
-        !filter.activeOnly || it.until == null || Instant.parse(it.until) > now
+        !filter.activeOnly || it.until == null || it.until > now
     }.take(5)
     if (items.isEmpty()) return CampusAnswer("本次未查到可展示的${source.label}，请在对应栏目核对更新情况。")
     return CampusAnswer("${source.label} · 按发布日节选",items.map {

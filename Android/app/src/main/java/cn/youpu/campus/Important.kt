@@ -142,7 +142,7 @@ internal suspend fun loadImportant(model: CampusModel, owner: String, records: M
         }
         withContext(Dispatchers.Default) {
             for (a in notices.values) {
-                val until = a.until?.let { Instant.parse(it).toEpochMilli() }
+                val until = a.until?.toEpochMilli()
                 val deadline = until?.takeUnless { "eventDate" in a.facts }
                 val watched = followed.any { it.id == a.id }
                 val id = readOwner("article",a.id)

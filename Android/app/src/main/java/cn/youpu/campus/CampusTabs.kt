@@ -165,6 +165,16 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
         initialMessage = null
         dialog = ""
         if (guest && BuildConfig.STUDENT_API && name in listOf("考试安排", "空闲教室", "查成绩", "教务个人数据", "校园资讯", "校招信息")) return leaveGuest()
+        toolUrl(name)?.let { url ->
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, "未找到可打开链接的应用", Toast.LENGTH_SHORT).show()
+            } catch (_: SecurityException) {
+                Toast.makeText(context, "系统限制了打开此链接", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         when (name) {
             "课程表" -> openSchedule()
             "数据统计" -> site = "statistics"
@@ -205,12 +215,6 @@ private fun CampusContent(model: CampusModel, guest: Boolean, owner: String, app
             "待办清单" -> site = "tasks"
             "番茄专注" -> context.startActivity(android.content.Intent(context, FocusActivity::class.java))
             "AI 日报" -> if (daily == null) dialog = "登录后查看" else site = "daily"
-            "校园知识库" -> try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://hitwh.space/"))
-                    .addCategory(Intent.CATEGORY_BROWSABLE))
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(context, "未找到可打开链接的应用", Toast.LENGTH_SHORT).show()
-            }
             "校园资讯", "校招信息" -> if (guest || model.preview) dialog = "本校学生专享" else {
                 model.campusDenied = false
                 site = if (name == "校园资讯") "today" else "employment"

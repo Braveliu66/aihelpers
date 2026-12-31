@@ -1,7 +1,6 @@
 package cn.youpu.campus
 
 import org.json.JSONObject
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -11,7 +10,7 @@ private val dayTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 private val clockTime = DateTimeFormatter.ofPattern("HH:mm")
 private val calendarDay = Regex("""(?:(\d{4})[年/\-])?(\d{1,2})[月/\-](\d{1,2})[日号]?""")
 private val weekday = Regex("(下|本|这)?(?:周|星期)([一二三四五六日天])")
-private fun JSONObject.checked(field: String) = runCatching { Instant.parse(getString(field)).atZone(beijing) }.getOrNull()
+private fun JSONObject.checked(field: String) = runCatching { parseApiInstant(getString(field)).atZone(beijing) }.getOrNull()
 private fun JSONObject.watchKey(): String {
     val scope = valueOfField("scope") ?: return ""
     val key = valueOfField("key") ?: return ""

@@ -40,9 +40,18 @@ class ModelUsageTest {
 
     @Test fun pastedKeysMustContainOnlyVisibleCharactersAndNeverClearStoredInput() {
         assertEquals("demo_key-123",pastedModelKey("  demo_key-123\r\n"))
-        listOf(null,"", "  ", "line1\nline2", "two words","not\u0000valid").forEach {
+        listOf(null,"", "  ", "line1\nline2", "two words","not\u0000valid", "one\u200Btwo", "密钥").forEach {
             assertNull(pastedModelKey(it))
         }
+    }
+
+    @Test fun copiedKeyMayHaveInvisibleFormattingAtTheEdges() {
+        val key = "demo_" + "abc-DEF.123".repeat(18)
+        val cleaned = pastedModelKey("\uFEFF \u200B$key\u200B\r\n")
+        assertEquals(key,cleaned)
+        val editor = ApiEditor(null,true)
+        editor.secret = requireNotNull(cleaned)
+        assertEquals(key,editor.build()?.secret)
     }
 
     @Test fun completeSplitCanBeSummedWithoutRelaxingBackgroundVerification() {

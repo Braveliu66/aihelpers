@@ -45,6 +45,8 @@ private suspend fun <T> CampusModel.cachedFeed(path: String, read: (JSONObject) 
 
 private fun message(e: Exception): String {
     if (e is CancellationException) throw e
+    if (e is java.time.format.DateTimeParseException || e is org.json.JSONException)
+        return "资讯数据格式异常，请稍后刷新。"
     return when ((e as? ApiError)?.status) {
         401 -> "请登录或重新验证账号"
         403 -> "仅限本校学生查看，请先关联教务身份"
@@ -133,8 +135,8 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
         status = items.associate { it.getString("channel") to it.getString("state") }
         checked = items.mapNotNull { item ->
             item.optional("checkedAt")?.let { time ->
-                item.getString("channel") to Instant.parse(time).atZone(beijing)
-                    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+                item.getString("channel") to parseApiInstant(time).atZone(beijing)
+                    .format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
             }
         }.toMap()
     }
@@ -169,7 +171,7 @@ internal fun FeedScreen(model: CampusModel, site: String, initialArticle: String
             } else if (!hasPreview) rows = previous
         } finally { if (isActive) loading = false }
     }
-    val visible = if (filter.activeOnly) rows.filter { it.until == null || Instant.parse(it.until) > now } else rows
+    val visible = if (filter.activeOnly) rows.filter { it.until == null || it.until > now } else rows
     val warnings = (if (filter.channel.isEmpty()) tabs.filter { it.isNotEmpty() } else listOf(filter.channel)).mapNotNull { key ->
         notices[status[key]]?.let { notice ->
             channels[key] + " · " + notice + checked[key]?.let { "（上次更新 $it）" }.orEmpty()

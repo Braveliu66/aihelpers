@@ -73,7 +73,7 @@ class AssistantFeedSnapshotTest {
 
     @Test fun cachedInternshipCannotOutliveItsApplicationDeadline() = runBlocking {
         val result = assistantFeedAnswer(CampusSource.JOBS,"","校招",false,{ true },{
-            page("internship","已结束","2020-01-01T00:00:00Z")
+            page("internship","已结束","2020-01-01T00:00:00.123456+08:00")
         }) { error("unexpected network request") }
         assertTrue(result.rows.isEmpty())
         assertFalse(result.attachable)

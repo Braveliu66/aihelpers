@@ -20,9 +20,9 @@ private val symbols = mapOf(
     "leq" to "≤", "geq" to "≥", "neq" to "≠", "approx" to "≈"
 )
 private val command = Regex("""\\([A-Za-z]+) ?""")
-private val power = Regex("""([_^])(?:\{([0-9+-]+)}|([0-9]))""")
-private val fraction = Regex("""\\frac\{([^{}]+)}\{([^{}]+)}""")
-private val radical = Regex("""\\sqrt\{([^{}]+)}""")
+private val power = Regex("""([_^])(?:\{([0-9+-]+)\}|([0-9]))""")
+private val fraction = Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}""")
+private val radical = Regex("""\\sqrt\{([^{}]+)\}""")
 internal fun formulaText(source: String): String {
     val text = command.replace(source.trim()) { symbols[it.groupValues[1]] ?: it.value }
     val roots = radical.replace(text) { "√(" + it.groupValues[1] + ")" }

@@ -3,8 +3,27 @@ package cn.youpu.campus
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
+import org.json.JSONObject
 
 class FeedTest {
+    @Test fun articleTimesPreserveOffsetsAndRejectInvalidDeadlinesBeforeRendering() {
+        val item = JSONObject("""{"id":"a","revision":1,"title":"示例","channel":"job","link":"","facts":{},
+            "publishedAt":"2026-12-31T16:00:00.123456+00:00"}""")
+        val original = Article(item)
+        assertEquals(LocalDate.of(2027,1,1), original.date)
+        assertNull(original.until)
+        assertNull(Article(item.put("activeUntil",JSONObject.NULL)).until)
+        val end = Instant.parse("2026-12-31T16:00:00.123456Z")
+        for (stamp in listOf(end.toString(), "2027-01-01T00:00:00.123456+08:00", "2026-12-31T11:00:00.123456-05:00")) {
+            assertEquals(end, Article(item.put("activeUntil",stamp)).until)
+        }
+        for (invalid in listOf("2026-12-31T16:00:00", "2026-02-30T12:00:00Z")) {
+            assertThrows(DateTimeParseException::class.java) { Article(item.put("activeUntil",invalid)) }
+        }
+    }
+
     @Test fun freshPageReusesUnchangedCardsAndDropsWithdrawnArticles() {
         fun article(id: String, title: String = id, revision: Int = 1) = Article(org.json.JSONObject()
             .put("id",id).put("title",title).put("revision",revision).put("channel","notice")
@@ -52,8 +71,8 @@ class FeedTest {
 
     @Test fun effectiveAndExpired() {
         val now = Instant.parse("2026-12-24T08:00:00Z")
-        assertEquals("今天截止", deadlineLabel("2026-12-24T16:00:00Z", false, now))
-        assertEquals("已结束", deadlineLabel("2026-12-24T16:00:00+08:00", true, now))
+        assertEquals("今天截止", deadlineLabel(parseApiInstant("2026-12-24T16:00:00Z"), false, now))
+        assertEquals("已结束", deadlineLabel(parseApiInstant("2026-12-24T16:00:00+08:00"), true, now))
         assertNull(deadlineLabel(null, false, now))
     }
 

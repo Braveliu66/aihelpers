@@ -2,6 +2,12 @@
 
 这里记录待发布变更和已发布版本的链接。产品发布后以 GitHub Releases 为准。研发规范版本与产品版本分别编号。
 
+## [问小懂 Android 0.34](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-v0.34)
+
+- 修复部分手机上奶蛙显示回复时闪退，以及校园资讯、校招和实习信息因时间格式无法加载的问题。
+- 粘贴 API Key 时清理首尾常见不可见字符，分别提示剪贴板不可用和输入格式错误。修复 Android 8 闲置集市选图可能失败的问题。
+- 「功能 → 校园生活」新增哈小工、哈威工具箱，点击后由系统浏览器打开。已安装 0.31 至 0.33 的用户可在「我的 → 检查更新」中升级。
+
 ## [问小懂管理 Android 0.6](https://github.com/Braveliu66/wenxiaodong/releases/tag/android-admin-v0.6)
 
 - 超级管理员可以在「待审核 → 服务器资源」查看 Windows 整机、问小懂容器和 API 服务的最新用量。支持 10 分钟实时曲线、24 小时和 7 天趋势。

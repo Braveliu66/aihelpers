@@ -91,7 +91,18 @@ class HomeLayoutTest {
         assertEquals(listOf("任务委托"), searchTools("跑腿"))
         assertEquals(listOf("任务委托"), searchTools("代购"))
         assertEquals(listOf("任务委托"), commonTools("任务委托"))
-        assertEquals(22, searchTools("").distinct().size)
+        assertEquals(24, searchTools("").distinct().size)
+    }
+
+    @Test fun campusLifeSitesAreSearchableAndPinnable() {
+        assertEquals(listOf("哈小工"), searchTools("哈小工"))
+        assertEquals(listOf("哈威工具箱"), searchTools("工具箱"))
+        assertEquals(listOf("哈威工具箱","哈小工"), commonTools("哈威工具箱,哈小工"))
+        assertEquals("https://haxiaogong.online/", toolUrl("哈小工"))
+        assertEquals("https://jumaoqaq.cn/index.html", toolUrl("哈威工具箱"))
+        assertEquals("https://hitwh.space/", toolUrl("校园知识库"))
+        assertNull(toolUrl("校园资讯"))
+        assertNull(toolUrl("https://example.org/"))
     }
 
     @Test fun compactCardsFillGapsAndSnapToEitherRow() {
