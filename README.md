@@ -2,6 +2,8 @@
 
 面向在校学生的个人助理，从哈尔滨工业大学（威海）的校园信息和个人规划做起。
 
+项目代码采用 [Apache License 2.0](LICENSE)。第三方依赖和素材遵循各自的许可条款。
+
 **[当前项目状态](docs/00-当前项目状态.md)** 记录当前目标、最近一次实际结果和下一步。查架构可从[系统架构](docs/02-系统架构.md)按业务找主流程、关键机制、源码和验收。涉及整体架构时加看[系统边界](.arch/context.mmd)和[业务依赖](.arch/domains.mmd)。
 
 **架构工作台 2.0**　Windows 双击 [open.cmd](docs/architecture/open.cmd)，首次需 Node.js 22 和 npm 联网下载 Mermaid。可沿依赖看源码和验证结果、对照三端、复核 Git 变更，在沙盘试改后导出提案。页面离线运行，图源、代码或报告变动后重新生成。其他系统、命令和证据口径见[工作台指南](docs/architecture/README.md)。
